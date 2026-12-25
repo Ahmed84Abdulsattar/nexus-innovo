@@ -77,7 +77,7 @@ export const modelSchema = z.object({
     versionNo: z.number().int().min(1).max(INT4_MAX),
     delivery: modelDeliverySchema,
     /** When the worker made this version current. Nobody publishes (ADR 0026). */
-    publishedAt: z.iso.datetime(),
+    currentSince: z.iso.datetime(),
     georeference: orNull(georeferenceSchema),
   }),
 });
@@ -89,19 +89,32 @@ export type ModelList = z.infer<typeof modelListSchema>;
 // ---- POST /v1/projects/{projectId}/models/{modelId}/access ----
 
 export const MODEL_URN_MAX = 2000;
+/** A URN is base64url with no padding (as the Autodesk viewer takes it): no `=`, `+`, `/`, `:` or space. */
+export const MODEL_URN_PATTERN = /^[A-Za-z0-9_-]+$/;
 export const MODEL_REGION_MAX = 20;
 
 /**
+ * `bim.model_version.provider_ref` of an `aps_viewable` version (ADR 0025): where Autodesk keeps the viewable. The
+ * worker writes it when it makes the version, and the API reads it for the access answer. Strict: it never holds a
+ * token, a secret or anything else.
+ */
+export const apsProviderRefSchema = z.strictObject({
+  /** The viewable of the file version, as Autodesk names it. */
+  urn: z.string().min(1).max(MODEL_URN_MAX).regex(MODEL_URN_PATTERN),
+  /** The Autodesk region of the hub, as the hub gives it. */
+  region: z.string().min(1).max(MODEL_REGION_MAX),
+});
+export type ApsProviderRef = z.infer<typeof apsProviderRefSchema>;
+
+/**
  * The live answer (ADR 0025): the browser gives the URN and the short-lived token to the Autodesk viewer, which
- * streams the model from Autodesk. Never log the token, store it or put it in an address.
+ * streams the model from Autodesk. `urn` and `region` are the version's `provider_ref`. Never log the token, store
+ * it or put it in an address.
  */
 export const modelAccessApsSchema = z.object({
   delivery: z.literal('aps_viewable'),
   versionId: z.uuid(),
-  /** The viewable of the file version, as Autodesk names it. */
-  urn: z.string().min(1).max(MODEL_URN_MAX),
-  /** The Autodesk region of the hub, as the hub gives it. */
-  region: z.string().min(1).max(MODEL_REGION_MAX),
+  ...apsProviderRefSchema.shape,
   token: z.string().min(1),
   expiresAt: z.iso.datetime(),
 });

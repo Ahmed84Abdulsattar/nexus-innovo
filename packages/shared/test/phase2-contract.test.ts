@@ -725,18 +725,51 @@ describe('spatial: buildings, levels and zones', () => {
 
   it('every sample plan belongs to its own building, and no building mixes a plan with "not read yet"', () => {
     const buildings = example('GET /v1/projects/{projectId}/buildings 200')['items'] as Json[];
+    const models = example('GET /v1/projects/{projectId}/models 200')['items'] as Json[];
+    const currentVersionOf = new Map(
+      models.map((model) => [model['id'], (model['currentVersion'] as Json)['id']]),
+    );
+    // Every sample building has a listed model, and a model names its building.
+    for (const building of buildings) {
+      const model = models.find((item) => item['id'] === building['modelId']) as Json;
+      expect(model['buildingId']).toBe(building['id']);
+      expect(model['levelCount']).toBe((building['levels'] as Json[]).length);
+      // An outline is placed by the model's georeference, so the two go together in the samples.
+      const footprint = (building['shape'] as Json)['footprint'];
+      expect((model['currentVersion'] as Json)['georeference'] === null).toBe(footprint === null);
+    }
+    // A shape is read from a version after that version became current, and each sample has its own heading.
+    let checked = 0;
+    for (const building of buildings) {
+      const model = models.find((item) => item['id'] === building['modelId']) as Json;
+      const version = model['currentVersion'] as Json;
+      const shape = building['shape'] as Json;
+      // Only where the shape was read from the current version; a shape can stay on an older one.
+      if (shape['sourceVersionId'] !== version['id']) continue;
+      checked += 1;
+      expect(Date.parse(String(shape['updatedAt']))).toBeGreaterThanOrEqual(
+        Date.parse(String(version['currentSince'])),
+      );
+    }
+    expect(checked).toBe(buildings.length);
+    const headings = models
+      .map((model) => (model['currentVersion'] as Json)['georeference'] as Json | null)
+      .filter((georeference) => georeference !== null)
+      .map((georeference) => georeference['headingDeg']);
+    expect(new Set(headings).size).toBe(headings.length);
     let plans = 0;
     for (const building of buildings) {
       const levels = building['levels'] as Json[];
-      const shape = building['shape'] as Json;
       const reasons = new Set(levels.map((level) => level['planMissing']));
       for (const level of levels) {
         const plan = level['plan'] as Json | null;
         if (plan === null) continue;
         plans += 1;
-        // The building's own model, and the version its shape was read from.
+        // The building's own model, and that model's current version. Not `shape.sourceVersionId`: a shape can
+        // stay on an older version, and the viewer always opens the current one.
         expect(plan['modelId']).toBe(building['modelId']);
-        expect(plan['versionId']).toBe(shape['sourceVersionId']);
+        expect(plan['versionId']).toBe(currentVersionOf.get(plan['modelId']));
+        expect(currentVersionOf.has(plan['modelId'])).toBe(true);
       }
       // The views of a version are read in one go: all read, or none yet.
       if (reasons.has('not_read_yet')) expect([...reasons]).toEqual(['not_read_yet']);
@@ -897,6 +930,16 @@ describe('bim: models and their delivery to the viewer', () => {
     expect(component('Model', 'properties', 'currentVersion', 'required')).toEqual(
       Object.keys(shared.modelSchema.shape.currentVersion.shape),
     );
+    // `currentSince`, not a publish time: nobody publishes (ADR 0026).
+    expect(typeof version['currentSince']).toBe('string');
+    refuses(shared.modelSchema, { ...model, currentVersion: without(version, 'currentSince') });
+    expect(
+      shared.modelSchema.parse({ ...model, currentVersion: { ...version, publishedAt: AT } })
+        .currentVersion,
+    ).not.toHaveProperty('publishedAt');
+    expect(component('Model', 'properties', 'currentVersion', 'properties')).not.toHaveProperty(
+      'publishedAt',
+    );
     // A georeference the worker read from the model.
     accepts(shared.modelSchema, {
       ...model,
@@ -949,6 +992,49 @@ describe('bim: models and their delivery to the viewer', () => {
       expect(component(name, 'properties', key, 'minLength')).toBe(1);
     }
     refuses(shared.modelAccessApsSchema, { ...aps, region: '' });
+    // The stored `provider_ref` of an `aps_viewable` version is the URN and the region, and nothing else.
+    const providerRef = { urn: aps['urn'], region: aps['region'] };
+    strictCase(shared.apsProviderRefSchema, providerRef);
+    refuses(shared.apsProviderRefSchema, { ...providerRef, token: aps['token'] });
+    refuses(shared.apsProviderRefSchema, { urn: aps['urn'] });
+    refuses(shared.apsProviderRefSchema, { ...providerRef, urn: '' });
+    // A URN is unpadded base64url, here and in the YAML: nothing that could change the viewer call.
+    expect(component('ModelAccessAps', 'properties', 'urn', 'pattern')).toBe(
+      shared.MODEL_URN_PATTERN.source,
+    );
+    for (const urn of ['dXJuOmFkc2s', 'a', 'A-b_9', 'x'.repeat(2000)]) {
+      accepts(shared.apsProviderRefSchema, { ...providerRef, urn });
+      accepts(shared.modelAccessApsSchema, { ...aps, urn });
+    }
+    for (const urn of [
+      'dXJuOmFkc2s=',
+      'dXJu+mFkc2s',
+      'dXJu/mFkc2s',
+      'urn:adsk.wipprod:fs.file:vf.x?version=1',
+      'dXJu OmFkc2s',
+      'dXJuOmFkc2s\n',
+      '../dXJu',
+      'dXJu%2F',
+      'x'.repeat(2001),
+    ]) {
+      refuses(shared.apsProviderRefSchema, { ...providerRef, urn });
+      refuses(shared.modelAccessApsSchema, { ...aps, urn });
+    }
+    // The access answer is exactly: the kind, the version, the provider_ref, a token and its expiry.
+    expect(Object.keys(shared.modelAccessApsSchema.shape)).toEqual([
+      'delivery',
+      'versionId',
+      ...Object.keys(shared.apsProviderRefSchema.shape),
+      'token',
+      'expiresAt',
+    ]);
+    expect(component('ModelAccessAps', 'required')).toEqual(
+      Object.keys(shared.modelAccessApsSchema.shape),
+    );
+    expect(Object.keys(component('ModelAccessAps', 'properties') as Json)).toEqual(
+      Object.keys(shared.modelAccessApsSchema.shape),
+    );
+    expect(enumOf('ProblemCodePhase2')).toContain('model_host_unavailable');
     refuses(shared.modelAccessArcgisSchema, { ...sceneLayer, token: '' });
     refuses(shared.modelAccessApsSchema, sceneLayer);
     refuses(shared.modelAccessArcgisSchema, aps);
