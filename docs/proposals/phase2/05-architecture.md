@@ -2336,56 +2336,24 @@ The contract is `openapi-phase2.yaml` in this folder. This section is the short 
 
 ### 12.4 The model viewer
 
-Build one wrapper in `apps/web/src/components/map/arcgis/`, beside the map adapter (hard rule 7). Pages never import a viewer library.
-
-**ADR 0025: the model panel comes first.** The default model is `aps_viewable`, shown by the Autodesk viewer in a panel on the project page (frontend package F-3b). The wrapper above is for a GLB file (the fallback) and, later, a scene layer.
+**ADR 0025: the model panel.** A model is `aps_viewable`, shown by the Autodesk viewer in a panel on the project page (frontend package F-3b). Pages never import a viewer library. **The full guide for the frontend is `docs/11-frontend-guide.md`, "Model panel, the Autodesk viewer" (P2-40);** the points below are its short form.
 
 1. One wrapper, `<ModelViewer>`, in `apps/web/src/components/model-viewer/`. **Only its `aps/` folder loads Autodesk's script or uses `Autodesk.*`**, the twin of hard rule 7. The script comes from Autodesk's address, pinned to a version. The version (the 8 preview or a pinned 7) is set by the spike, P2-41a. Use only what is safe in viewer 8.
 2. Load nothing of Autodesk's until the panel is opened. Then call `POST …/access`. The access answer is `{ delivery, versionId, urn, region, token, expiresAt }`. Give the viewer the URN and the token through its token callback. Ask again one minute before `expiresAt`.
 3. Open on the default 3D view with the camera above the model. The floor rail comes from our API (`levels[]`). The viewer's own levels panel is not shown.
-4. A floor click isolates that level in 3D through `Autodesk.AEC.LevelsExtension`, inside `aps/`, matched to our level by name and elevation. "2D" loads `level.plan` (a sheet or a view) in the same viewer, with the same token. A level with no plan shows "No plan for this floor yet".
-5. Never put the token in the page address, in storage or in a log. A 503, or a script that does not load, shows "Could not load the model" with "Try again". A 404 means the model is gone: close the panel.
+4. A floor click isolates that level in 3D through `Autodesk.AEC.LevelsExtension`, inside `aps/`, matched to our level by `level.modelLevelGuid` (by the exact name only when that is null, Q507); when there is not one single match nothing is isolated. "2D" loads `level.plan` by its `viewableGuid` in the same viewer, with the same token, after checking `plan.versionId` against the access answer's `versionId` (when they differ, read the buildings again). A level with no plan shows "No plan for this floor yet".
+5. Never put the token in the page address, in storage or in a log. A 503, or a script that does not load, shows "Model unavailable" with "Try again". A 404 means the model is gone: close the panel.
 6. Do not use `Autodesk.DataVisualization`, `viewer.impl` or three.js objects: version 8 removes them.
 7. A click on a zone that belongs to a building opens the same panel. From P2-48, a click on a building's floor slice on a map opens it too, at that floor's 2D view (section 7.2a). These are the only ties to the map.
 8. Send the timing marks of `06` section 8.5 for this viewer too.
 
-The full guide is finished in P2-40. The shapes are in the OpenAPI file from P2-37. Until then the mock and the spike's dev URN are the contract.
+The shapes are in the OpenAPI file (P2-37) and the guide is in `docs/11` (P2-40). Until P2-38 is built the mock and the spike's dev URN are the contract.
 
-**The other two access shapes (a GLB file, and a scene layer when a project has one):**
-
-1. `GET /projects/{projectId}/models` gives each model with `currentVersion { id, versionNo, delivery, georeference, parts[] }`.
-2. `POST /projects/{projectId}/models/{modelId}/access` gives one of two shapes. Branch on `delivery` only inside the wrapper.
-
-| `delivery` | Answer | What the wrapper does |
-|---|---|---|
-| `arcgis_scene_layer` | `{ serviceUrl, token, expiresAt }` | Add a `BuildingSceneLayer` for `serviceUrl`. Register the token for that one address only. Show the Overview sublayer first. Use the layer's own level filter with `level.arcgisLevelValue`. |
-| `blob_glb` | `{ baseUrl, ticket, expiresAt }` | The wrapper downloads each of `parts[]` itself from `baseUrl + part.path` with the browser's `fetch`, sending `Authorization: Bearer <ticket>`, and hands the bytes to the SDK through a request interceptor whose `before` returns them (`06` section 6.1; TV-8 is the open check). The ticket is never put in the address: the route refuses it there. Use the default cache mode, so the browser asks before every use and gets a 304. `part.sizeBytes` is the served size, for a real progress bar. Place the parts with `georeference`. A part has `levelId` or null (the shell). Load the shell, then the picked level, never every level. |
-
-1. Ask for access again one minute before `expiresAt`. A 404 then, or a 401 or 404 on a later content request, means access is gone: remove the model from the view.
-2. Never put a token or a ticket in the page address, in storage or in a log.
-3. A 503 `model_host_unavailable` means ArcGIS did not answer. Show "Could not load the model" with "Try again".
-4. Element picking exists only for `arcgis_scene_layer`. `GET …/models/{modelId}/element-links?keys=` returns the links for picked element keys. With no link, show the element's own attributes from the layer, as the model holds them.
-
-**Drawings that are not in Forma (P2-32, when asked).** A drawing in Forma is `level.plan` in the model panel, above. A level's other drawings are PDFs. Until the tiles of P2-36c exist, "Open original" downloads the whole PDF with the Entra token and opens it in the browser's own reader in a new tab (`06` section 7.5). From P2-36c the drawing panel shows tiles in a deep-zoom viewer. Send `?v=<planVersion>`: it names the version. The answer is `private, no-cache`, so the browser keeps the file and asks before each use. Do not try to lay a drawing over the map: it has no coordinates.
+**The other access shape (ADR 0026, P2-01d).** The GLB shape (`blob_glb`, a ticket and `parts[]`) is gone. `arcgis_scene_layer` (`{ delivery, versionId, serviceUrl, token, expiresAt }`) stays in the OpenAPI file and is **not built** (route A1, P2-21): the wrapper shows "Model unavailable" for any `delivery` other than `aps_viewable`. Element links are not built either (P2-43). The stored PDF drawings (P2-32) are not built: a floor's drawing is `level.plan`.
 
 **Sign-out.** Call `POST /v1/session/sign-out` before the Microsoft sign-out. Its answer tells the browser to empty its cache for the API's origin (`06` section 6.6, rule C-7). It does not empty the Autodesk viewer's own cache.
 
-**Zones.** The admin draws a polygon with the map's sketch tool, inside the map adapter folder. Send it as GeoJSON in WGS 84.
-
-**Admin flow for a model from Forma** (all under `/admin/projects/{projectId}`):
-
-| Step | Call | Notes |
-|---|---|---|
-| 1 | `PUT …/bim-source` | Link the Nexus project to a Forma project (once). |
-| 2 | `GET …/bim-source/items`, `PATCH …/bim-source/items/{itemId}` | Browse the folders as they are. Track a model file. That makes the model. |
-| 3 | `POST …/models/{modelId}/versions` | **`aps_viewable` (ADR 0025): `delivery` and `sourceVersionId`. Nothing is uploaded or published elsewhere.** For a scene layer, after it is published: `delivery`, the `arcgis` block with `credentialRef`, and `sourceVersionId`. |
-| 4 | `POST …/versions/{versionId}/submit` | Then poll `GET …/versions/{versionId}` until `status` is `ready` or `failed`. Show `checkReport`, with the levels found. |
-| 5 | `POST …/versions/{versionId}/publish` | Send `expectedCurrentVersionId`. 409 `model_version_changed` means somebody else published: read again. |
-| 6 | The plan link routes of P2-30 | **ADR 0025:** list the sheets and views of the tracked file, and give one to each level. |
-
-For a GLB version, between steps 3 and 4: `PUT …/files/{fileId}/blocks/{blockNo}` (raw bytes, at most 8 MiB a block, work out the SHA-256 while reading the file), then `POST …/files/{fileId}/complete`.
-
-`AdminModel.newerSourceVersion` is set when Forma has a version newer than the published one. Show "Newer source version available".
+**Zones (ADR 0026).** Nobody draws a zone: the worker reads zones from the model, and the frontend only shows `GET …/zones`. **There is no admin flow for a model** either: the worker links the project, finds the file and makes the version. What a sync could not show is on the integration health screen (`notShown[]`).
 
 ### 12.5 The CCTV player
 

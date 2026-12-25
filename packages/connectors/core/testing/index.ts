@@ -6,6 +6,8 @@
  *   checks behind them;
  * - synthetic connectors, for job tests with no vendor;
  * - synthetic fixtures, one set per interface, the model source one shaped like Autodesk's answers.
+ *   `fixtures/autodesk-viewer.ts` adds what the viewer route reads: a manifest, the level data, a token answer
+ *   and a 429 (P2-40).
  *
  * It can never run in an app:
  * - a lint rule forbids importing it from the `src` folder of every app and every package;
@@ -25,3 +27,4 @@ export * from './synthetic-model-source-connector.js';
 export * from './fixtures/daily-facts.js';
 export * from './fixtures/cameras.js';
 export * from './fixtures/autodesk.js';
+export * from './fixtures/autodesk-viewer.js';

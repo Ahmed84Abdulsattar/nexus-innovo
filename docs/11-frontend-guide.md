@@ -295,6 +295,59 @@ Support colours are darkened in light where the original fails 3:1 on white. `--
   - `pnpm mock:api:smoke` starts the mock on a free port, calls every operation once for each status and each named example the file documents, and checks the status, the content type, the JSON body against the schema, and that the body is the example where the file has one. CI runs it too. `--verbose` prints every check.
   - A problem of the file that is already reported to the architect is listed in `scripts/mock-api/known-issues.json` (smoke) or `scripts/mock-api/.redocly.lint-ignore.yaml` (lint), so that only new problems fail. A smoke entry names the check as the script prints it: `METHOD path status`, or `METHOD path status example=<name>` for a named example. In `expect` it lists a piece of the text of each problem it covers. A problem in that check that no text covers still fails the run. So does an entry or a text that matches nothing any more. Remove the entry in the change that fixes the file.
 
+## Model panel, the Autodesk viewer (phase 2, P2-40, package F-3b; proposal, not built)
+
+**Who builds what.** The frontend team builds this. The backend delivers the API (`docs/proposals/phase2/openapi-phase2.yaml`), the mock (`pnpm mock:api`) and this guide. The rules behind it are ADR 0025, ADR 0026 and `docs/proposals/phase2/05-architecture.md` section 12.4. The token endpoint itself is P2-38; until it is built, the mock is the contract.
+
+- **What the user sees.** A panel on the project page with the real model of a building, streamed from Autodesk in Autodesk's own viewer: the whole model from above, a floor rail, and a 3D and 2D flip per floor. Nexus stores no model file and draws nothing itself. The panel is read-only.
+- **Where the code lives.** One wrapper, `<ModelViewer>`, in `apps/web/src/components/model-viewer/`. **Only its `aps/` folder loads Autodesk's script or uses `Autodesk.*`**, the twin of hard rule 7. Pages use `<ModelViewer>` and never a viewer library. The script comes from Autodesk's address, pinned to a version (the spike P2-41a sets which). Do not use `Autodesk.DataVisualization`, `viewer.impl` or three.js objects: viewer 8 removes them.
+- **Load nothing of Autodesk's until the panel is opened.** The project page, the map and the building shapes must work with the Autodesk script never loaded.
+- **The three calls.** All read Nexus only; the browser reaches Autodesk only through the viewer.
+  1. `GET /v1/projects/{projectId}/buildings`: the buildings, each with `modelId` and its `levels[]`. The floor rail is `levels[]` in the order sent. The viewer's own levels panel is not shown.
+  2. `GET /v1/projects/{projectId}/models`: the models that can be opened. A building whose `modelId` is null, or is not in this list, has no model: show no "Open model" action for it.
+  3. `POST /v1/projects/{projectId}/models/{modelId}/access`: `{ delivery, versionId, urn, region, token, expiresAt }`. Call it when the panel opens, never before.
+- **The access answer.**
+  - Give `urn` and `token` to the viewer through its token callback, and `region` to the viewer's start options. Nothing else goes to Autodesk.
+  - `delivery` is always `aps_viewable` today. Branch on it only inside the wrapper. `arcgis_scene_layer` is in the file and **not built**: for any other value show "Model unavailable" and do not guess.
+  - `urn` is unpadded base64url (`^[A-Za-z0-9_-]+$`). Pass it as it is: do not encode, decode or build one.
+  - The answer is `no-store`. Keep it in memory only, for this panel.
+- **The token.**
+  - **Never** put it in the page address, in `localStorage`, `sessionStorage` or IndexedDB, in a TanStack Query cache that is persisted, in a log, in an error report or in a timing mark. It lives in a variable inside `aps/`.
+  - **Refresh:** ask `POST …/access` again one minute before `expiresAt`, and hand the new token to the viewer's token callback. The API never hands out a token with less than 15 minutes left, so one timer per open panel is enough. Stop the timer when the panel closes.
+  - Many users share one token per model version on the server. Do not call access in a loop, on every render or for a panel that is closed: it is rate-limited per user (429 with `Retry-After`).
+- **The re-read rule.** A level's `plan.versionId` is the model version its view belongs to. The access answer has `versionId` too.
+  - When they are equal, load the view.
+  - When they differ, a new version became current in between: read `GET …/buildings` (and `…/models`) again first, then use the new `plan`. Never load an old `viewableGuid` into a new version.
+  - The same holds after a token refresh: if the refreshed answer names another `versionId`, read the buildings again and reload the model. Tell the user with one line, "The model was updated."
+- **3D.** Open on the default 3D view with the camera above the model. A click on a floor of the rail isolates that level through `Autodesk.AEC.LevelsExtension`, inside `aps/`. Match our level to the viewer's level by `modelLevelGuid`, the level's own id inside the model. Only when `modelLevelGuid` is null, match by the level `name`, exactly as sent. When there is not one single match, isolate nothing and keep the whole model: never pick the nearest name or elevation (Q507).
+- **2D: how the panel uses `plan`.** Each level has `plan` and `planMissing`; exactly one of them is null.
+  - `plan` is `{ modelId, versionId, viewableGuid, name, role: '2d', kind }`. "2D" loads that viewable **by `viewableGuid`** in the same viewer, with the same URN and token. `name` is the label, as Autodesk names it. `kind` (`sheet` or `view`) is for a small label only.
+  - `plan.modelId` says which model to open. It is the building's own model.
+  - **Never pick a view by its name**, and never list the model's other sheets to choose from: the worker ties a view to a level only from the model's own data (ADR 0026 decision 7). `views[]` on a model version is left out of the API for now.
+  - With `plan: null`, the 2D button of that floor is off and the text below is shown. 3D still works.
+- **Empty and error states.** Use these texts as written, so every screen says the same thing.
+
+  | When | What to show |
+  |---|---|
+  | The building has no `modelId`, or the model is not in `GET …/models` | No "Open model" action. The building shape on the map stays. |
+  | `planMissing: no_model` | "No model for this building yet" |
+  | `planMissing: no_2d_view_for_level` | "No plan for this floor yet" |
+  | `planMissing: not_read_yet` | "Plans are being read. Try again in a few minutes." |
+  | `POST …/access` answers 503 `model_host_unavailable`, or Autodesk's script or the model does not load | "Model unavailable", with "Try again". The map and the shapes are not affected. |
+  | `POST …/access` answers 404 | The model is gone, or the project is out of scope: close the panel and read the buildings again. No error page. |
+  | `POST …/access` answers 429 | Wait the `Retry-After` seconds, then try once. Show "Model unavailable" with "Try again" if it fails again. |
+  | The floor cannot be matched in the viewer | Keep the whole model, with the line "This floor cannot be shown alone." |
+
+  "Try again" calls `POST …/access` once more. It never reloads the page.
+- **Ties to the map.** A click on a building's floor slice on a map opens this panel at that floor (see "Building shapes on the maps"): the 2D view when the level has a `plan`, otherwise the floor in 3D. A click on a zone that belongs to a building opens the panel at the zone's level. These are the only ties: the model is not drawn on the ArcGIS map.
+- **Sign-out.** Drop the token variable and unload the viewer on sign-out. The Autodesk viewer keeps its own cache; Nexus does not empty it.
+- **Timing marks.** Send the marks of `docs/proposals/phase2/06-model-loading-performance.md` section 8.5 for this viewer. No token, URN or name in a mark.
+- **Building against the mock.**
+  - `GET …/buildings` and `GET …/models` give four sample buildings with their four models. Building A has a plan on every floor (two sheets and a view). Building B is `not_read_yet`. Building C mixes a plan with `no_2d_view_for_level`. Building D has a plan and no outline.
+  - `POST …/access` gives the `autodeskViewer` example. **Its URN and token are not real**, so the Autodesk viewer cannot load them: build the states and the wiring against the mock, and use the spike's dev URN (P2-41a) to see a real model.
+  - `Prefer: code=503` on `POST …/access` gives the `model_host_unavailable` problem, and `Prefer: code=404` the "gone" case.
+- **Tests the frontend should have.** The token is in no storage and no address after the panel opens and closes. One access call per open panel, and one more near `expiresAt` (fake timers). A differing `versionId` triggers a re-read and not a load. Each row of the table above. A page that never opens the panel requests nothing from an Autodesk host.
+
 ## Building shapes on the maps (phase 2, P2-48, package F-8; proposal, not built)
 
 **Who builds what.** The frontend team builds this. The backend delivers three things: the API (`docs/proposals/phase2/openapi-phase2.yaml`), the mock (`pnpm mock:api`, with four sample buildings) and this guide. The rules behind it are in `docs/proposals/phase2/05-architecture.md` section 7.2a.
