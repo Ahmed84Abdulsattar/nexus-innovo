@@ -613,7 +613,7 @@ BEGIN
     END IF;
     -- A parent that is not found is refused too: the rule is never skipped.
     IF placed AND (NOT has_parent OR parent_source IS NOT DISTINCT FROM 'bim') THEN
-      RAISE EXCEPTION '%: a building of the model takes only rows of the model, written by the worker (docs/06 section 3)', TG_TABLE_NAME
+      RAISE EXCEPTION '%: the parent building was not found or is a model building, which takes only rows of the model, written by the worker (docs/06 section 3)', TG_TABLE_NAME
         USING ERRCODE = 'insufficient_privilege';
     END IF;
     RETURN NEW;
@@ -625,7 +625,7 @@ BEGIN
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF placed AND (NOT has_parent OR parent_source IS DISTINCT FROM 'bim') THEN
-    RAISE EXCEPTION '%: the worker places a row only in a building of the model (docs/06 section 3)', TG_TABLE_NAME
+    RAISE EXCEPTION '%: the parent building was not found or is not a model building (docs/06 section 3)', TG_TABLE_NAME
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF TG_TABLE_NAME = 'level' THEN
@@ -645,6 +645,38 @@ CREATE TRIGGER level_source_guard BEFORE INSERT OR UPDATE ON core.level
   FOR EACH ROW EXECUTE FUNCTION core.spatial_source_guard();
 CREATE TRIGGER zone_source_guard BEFORE INSERT OR UPDATE ON core.zone
   FOR EACH ROW EXECUTE FUNCTION core.spatial_source_guard();
+
+-- The other side of the zone-project rule (migration worker_only), for every session: a level cannot move to a
+-- building of another project, and a building cannot move to another project, while a live zone would then be in
+-- the wrong project (SQLSTATE 23514).
+CREATE FUNCTION core.zone_parent_project_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  -- For EVERY session. The rule "a zone on a level is in the project of that level's building" is checked on the zone
+  -- by core.spatial_source_guard; this is the other side: the level moves to another building, or the building to
+  -- another project. Retired zones are not counted: they are history.
+  IF TG_TABLE_NAME = 'level' THEN
+    IF EXISTS (SELECT 1 FROM core.zone z JOIN core.building b ON b.id = NEW.building_id
+                WHERE z.level_id = NEW.id AND z.retired_at IS NULL AND z.project_id <> b.project_id) THEN
+      RAISE EXCEPTION 'level: a live zone on this level is in another project than the new building (docs/06 section 3)'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  ELSE
+    IF EXISTS (SELECT 1 FROM core.level l JOIN core.zone z ON z.level_id = l.id
+                WHERE l.building_id = NEW.id AND z.retired_at IS NULL AND z.project_id <> NEW.project_id) THEN
+      RAISE EXCEPTION 'building: a live zone on a level of this building is in another project than the new one (docs/06 section 3)'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER level_zone_project_guard BEFORE UPDATE OF building_id ON core.level
+  FOR EACH ROW WHEN (NEW.building_id IS DISTINCT FROM OLD.building_id) EXECUTE FUNCTION core.zone_parent_project_guard();
+CREATE TRIGGER building_zone_project_guard BEFORE UPDATE OF project_id ON core.building
+  FOR EACH ROW WHEN (NEW.project_id IS DISTINCT FROM OLD.project_id) EXECUTE FUNCTION core.zone_parent_project_guard();
 
 -- ---- Asset types. Maps source type names to an icon/category. ----
 -- New source types are inserted automatically as 'generic' until an admin maps them.
@@ -1051,54 +1083,7 @@ CREATE TABLE core.project_module (
 CREATE TRIGGER project_module_touch BEFORE UPDATE ON core.project_module
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 
--- The API feeds two modules itself: 'materials' (an applied import) and 'site_layout' (a published model version).
--- Its column grants (db/roles.sql) cannot say "only these rows" and there is no row-level security, so for an API
--- session (role membership, the 0011 pattern) this trigger refuses any other module, any feed kind but 'static' (an API
--- session can never make a pin blink), and a last_data_at that is cleared, moved back or set more than 5 minutes in the
--- future. SQLSTATE 42501.
--- Worker, migrator and superuser sessions pass. A login must not be a member of both app roles: it would count as the API.
-CREATE FUNCTION core.project_module_api_guard() RETURNS trigger
-LANGUAGE plpgsql
-SET search_path = pg_catalog, pg_temp
-AS $$
-DECLARE
-  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
-BEGIN
-  IF to_regrole('nexus_api') IS NULL
-     OR NOT (
-       (pg_has_role(current_user, 'nexus_api', 'MEMBER')
-        AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
-       OR
-       (pg_has_role(session_user, 'nexus_api', 'MEMBER')
-        AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')))
-     ) THEN
-    RETURN NEW;
-  END IF;
-  -- The OLD test is defence in depth: the API's column grants do not let it change module_key or feed_kind, so OLD
-  -- equals NEW there today. It keeps a row of another module closed even if a later grant widens the columns.
-  IF NEW.module_key NOT IN ('materials', 'site_layout') OR NEW.feed_kind <> 'static'
-     OR (TG_OP = 'UPDATE' AND (OLD.module_key NOT IN ('materials', 'site_layout') OR OLD.feed_kind <> 'static')) THEN
-    RAISE EXCEPTION 'core.project_module: the API writes only the static rows of materials and site_layout; every other module is the worker''s (docs/06 section 3)'
-      USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  IF TG_OP = 'UPDATE' AND OLD.last_data_at IS NOT NULL
-     AND (NEW.last_data_at IS NULL OR NEW.last_data_at < OLD.last_data_at) THEN
-    RAISE EXCEPTION 'core.project_module: last_data_at only moves forward (docs/06 section 3)'
-      USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  -- The API stamps the time itself (an import applied, a version published), so it is never ahead of the clock. A time
-  -- in the future could not be corrected by the API afterwards (forward only). 5 minutes allow for clock differences.
-  -- clock_timestamp(), not now(): now() is the start of the transaction, so a long one would refuse a correct time.
-  IF NEW.last_data_at > clock_timestamp() + interval '5 minutes'
-     AND (TG_OP = 'INSERT' OR NEW.last_data_at IS DISTINCT FROM OLD.last_data_at) THEN
-    RAISE EXCEPTION 'core.project_module: last_data_at is more than 5 minutes in the future (docs/06 section 3)'
-      USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  RETURN NEW;
-END $$;
-
-CREATE TRIGGER project_module_api_guard BEFORE INSERT OR UPDATE ON core.project_module
-  FOR EACH ROW EXECUTE FUNCTION core.project_module_api_guard();
+-- The worker is the only writer (migration worker_only, ADR 0026): the API reads. There is no API guard trigger.
 
 CREATE TABLE access.role (
   code             text PRIMARY KEY,      -- admin, leadership, project_manager, site_user, viewer
@@ -2187,10 +2172,14 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- A reason belongs to a failed version, and stays on one that was retired from failed. Nothing else carries one.
-  IF NEW.failure_reason IS NOT NULL AND NEW.status <> 'failed'
-     AND NOT (NEW.status = 'retired' AND OLD.status IN ('failed', 'retired')
-              AND NEW.failure_reason IS NOT DISTINCT FROM OLD.failure_reason) THEN
+  -- A reason belongs to a failed version. A version that is retired from failed keeps the reason it had: it is not
+  -- changed and not cleared, at the retirement or after it. Nothing else carries one.
+  IF NEW.status = 'retired' AND OLD.status IN ('failed', 'retired') THEN
+    IF NEW.failure_reason IS DISTINCT FROM OLD.failure_reason THEN
+      RAISE EXCEPTION 'bim.model_version: a retired version keeps the failure reason it had, or none (docs/06 section 3)'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+  ELSIF NEW.failure_reason IS NOT NULL AND NEW.status <> 'failed' THEN
     RAISE EXCEPTION 'bim.model_version: only a failed version has a failure reason (status "%"; docs/06 section 3)', NEW.status
       USING ERRCODE = 'insufficient_privilege';
   END IF;

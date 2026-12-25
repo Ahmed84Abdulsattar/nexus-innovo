@@ -1,12 +1,12 @@
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
-import { FEED_KINDS, MODULE_FEATURE_FLAGS, MODULE_FEED_KINDS, MODULE_KEYS } from '@nexus/shared';
+import { FEED_KINDS, MODULE_FEATURE_FLAGS, MODULE_KEYS } from '@nexus/shared';
 
 /**
  * P2-02: the module keys and feed kinds are written twice, in `packages/shared/src/schemas/modules.ts` (zod) and in
  * the CHECKs of `core.project_module` (migration 0026), so this test compares them. It also checks that every
- * feature flag a module names exists, and that the modules an API session may write are the static ones.
+ * feature flag a module names exists. The API writes no module row (P2-52, ADR 0026), so there is no API case.
  */
 describe.skipIf(testDatabaseAdminUrl === undefined)(
   'core.project_module mirrors the shared module lists',
@@ -51,18 +51,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         [names],
       );
       expect(rows).toEqual([...names].sort().map((key) => ({ key, enabled: false })));
-    });
-
-    it('an API session may write exactly the static modules', async () => {
-      const { rows } = await admin.query<{ def: string }>(
-        `SELECT pg_get_functiondef('core.project_module_api_guard()'::regprocedure) AS def`,
-      );
-      const lists = [...rows[0]!.def.matchAll(/module_key NOT IN \(([^)]*)\)/g)].map((m) =>
-        quoted(m[1]!),
-      );
-      const staticModules = MODULE_KEYS.filter((key) => MODULE_FEED_KINDS[key] === 'static').sort();
-      expect(lists.length).toBeGreaterThan(0);
-      for (const list of lists) expect(list).toEqual(staticModules);
     });
   },
 );
