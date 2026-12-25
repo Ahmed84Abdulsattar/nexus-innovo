@@ -2,6 +2,7 @@ import type { Database } from '@nexus/db';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
 import { eventPageSchema, unreadCountSchema } from '@nexus/shared';
 import type { CompiledQuery } from 'kysely';
+import os from 'node:os';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DB } from '../src/common/db/database.module.js';
@@ -19,6 +20,8 @@ import { repeatedPeriodScans, sharedBuffers } from './helpers/plan-checks.js';
  * `pnpm --filter @nexus/api test:perf`. Two users: leadership (all projects) and the project manager (20 projects).
  */
 const P95_LIMIT_MS = 300;
+/** A quarter of the pool's `statement_timeout` (5 s). Measured: 489 ms for leadership (2026-12-25). */
+const FORCED_PLAN_LIMIT_MS = 1_250;
 const EVENTS = 1_000_000;
 const PROJECTS = 500;
 const ASSETS_PER_PROJECT = 40;
@@ -122,6 +125,7 @@ describe.skipIf(!enabled)(
         `SELECT count(*)::int AS n FROM core.asset_project_period`,
       );
       report.push(`periods: ${String(periods.rows[0]?.n)}`);
+      report.push(`processor: ${os.cpus()[0]?.model ?? 'unknown'} x ${String(os.cpus().length)}`);
     }, 900_000);
     afterAll(async () => {
       console.info(report.join('\n'));
@@ -240,6 +244,7 @@ describe.skipIf(!enabled)(
     }
 
     /** `n` bell events of these projects' assets, stored now (received_at = now()), 1 to 20 days old. */
+    /** Unread bell events of the last 1 to 6 days: inside the list's default window (7 days) as well. */
     async function addLateEvents(
       tag: string,
       n: number,
@@ -248,7 +253,7 @@ describe.skipIf(!enabled)(
       await admin.query(
         `INSERT INTO events.event (occurred_at, source_system, external_id, asset_id, category, source_state, title,
                                    message, payload)
-         SELECT now() - interval '1 day' - (g % 20) * interval '1 day' - g * interval '1 minute', 'datoms',
+         SELECT now() - interval '1 day' - (g % 4) * interval '1 day' - g * interval '1 minute', 'datoms',
                 'sc-late-' || $1 || '-' || g, a.id, (ARRAY['fault','violation','maintenance'])[1 + g % 3], 'violation',
                 'Late rule', 'Late event', '{"entityType":"asset","ruleParams":[]}'::jsonb
            FROM generate_series(1, $2::int) g
@@ -326,56 +331,26 @@ describe.skipIf(!enabled)(
       });
     }, 600_000);
 
-    // INVESTIGATION (P1-PERF-20K, trimmed before the end): how the period join behaves when the planner is pushed.
-    it('investigation: the period join under forced plans, with and without a covering index', async () => {
-      const count = await countStatement('leadership');
-      const from = /e\.occurred_at >= (\$\d+)::timestamptz/.exec(count.sql)?.[1] as string;
-      const bounded = {
-        ...count,
-        sql: count.sql.replaceAll(
-          'r.occurred_at = e.occurred_at)',
-          `r.occurred_at = e.occurred_at AND r.occurred_at >= ${from}::timestamptz)`,
-        ),
-      };
-      expect(bounded.sql).not.toBe(count.sql);
+    /**
+     * The statement timeout of the pool is 5 s. The costly shape would be one full scan of the periods for every
+     * unread event (seen once on 5,000 periods, with a condition that is no longer in the statement: the fixture
+     * `unread-count-periods-rescanned.txt`). Here the planner is pushed away from hash and merge joins, so that it
+     * must reach the periods once per event: it does so by `asset_project_period_asset_idx`, and the whole statement
+     * stays under a quarter of the timeout.
+     */
+    it('nested loops only: the periods are reached by their index, far under the statement timeout', async () => {
       const nestedOnly = ['enable_hashjoin = off', 'enable_mergejoin = off'];
-      const noSeq = [...nestedOnly, 'enable_seqscan = off'];
-      const noIndex = [
-        ...nestedOnly,
-        'enable_indexscan = off',
-        'enable_bitmapscan = off',
-        'enable_indexonlyscan = off',
-      ];
-      const round = async (label: string): Promise<void> => {
-        await explain(`INVESTIGATION ${label}: as is`, count);
-        await explain(`INVESTIGATION ${label}: nested loops only`, count, nestedOnly);
-        await explain(`INVESTIGATION ${label}: nested loops only, no seq scan`, count, noSeq);
-        await explain(`INVESTIGATION ${label}: bound`, bounded);
-        await explain(`INVESTIGATION ${label}: bound, nested loops only`, bounded, nestedOnly);
-      };
-      await round('today');
-      // What one full scan of the periods costs, and one index probe: the price of one surviving event either way.
-      const oneAsset = (
-        await admin.query<{ asset_id: string }>(
-          `SELECT asset_id FROM core.asset_project_period LIMIT 1`,
-        )
-      ).rows[0]?.asset_id;
-      const probe: CompiledQuery = {
-        sql: `SELECT pp.project_id FROM core.asset_project_period pp
-               WHERE pp.asset_id = $1::uuid AND now() >= pp.valid_from AND (pp.valid_to IS NULL OR now() < pp.valid_to)`,
-        parameters: [oneAsset],
-        query: count.query,
-        queryId: count.queryId,
-      };
-      await explain('INVESTIGATION one period lookup: as is', probe);
-      await explain('INVESTIGATION one period lookup: no index', probe, noIndex.slice(2));
-      await admin.query(
-        `CREATE INDEX asset_project_period_cover_idx ON core.asset_project_period (asset_id, valid_from)
-           INCLUDE (project_id, valid_to)`,
-      );
-      await admin.query('VACUUM ANALYZE core.asset_project_period');
-      await round('covering index');
-      await explain('INVESTIGATION covering index: one period lookup', probe);
-    }, 900_000);
+      for (const user of USERS) {
+        const name = `nested loops only: unread count, ${user}`;
+        const plan = await explain(name, await countStatement(user), nestedOnly);
+        expect(repeatedPeriodScans(plan), name).toEqual([]);
+        expect(
+          plan.some((l) => l.includes('asset_project_period_asset_idx')),
+          name,
+        ).toBe(true);
+        const ms = Number(/Execution Time: ([\d.]+) ms/.exec(plan.join('\n'))?.[1]);
+        expect(ms, name).toBeLessThan(FORCED_PLAN_LIMIT_MS);
+      }
+    }, 600_000);
   },
 );

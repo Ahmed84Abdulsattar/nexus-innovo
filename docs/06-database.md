@@ -294,6 +294,19 @@ Same command, dataset and laptop as 6c (PostgreSQL 16, shared_buffers 128 MB, ot
 
 Closed-bucket rollups, 300 assets: a 5-minute bucket 463 ms (median of 5, 409 to 519), the hourly close 970 ms, a Dubai day close 1.5 s; scaled linearly to 5,000 assets about 7.7 s, 16.2 s and 25.6 s, under the 30 s trigger of `12` §2. Sizes: `packet` 3.0 M rows 2.93 GB (1,041 bytes a row), `rollup_5m` 1,014 MB, `rollup_1h` 1.16 GB, `rollup_1d` 604 MB, `event` 543 MB; `packet_ts_idx` 20 MB.
 
+**The bell at the design target** (P1-PERF-20K, `apps/api/test/events-20k-perf.test.ts`, GitHub runner, 2026-12-25): 500 projects, 20,000 assets, 20,040 project periods, 1,000,000 events over 180 days, about 129,000 bell events in the 30 days of the count. p95 of 40 requests, in ms, limit 300:
+
+| Case | Count, leadership | List, leadership | Count, PM (20 projects) | List, PM |
+| --- | --- | --- | --- | --- |
+| Nothing read (the count stops at 100) | 11.2 | 17.0 | 14.5 | 23.0 |
+| Every bell event read one by one | 155.0 | 99.4 | 52.3 | 23.2 |
+| + 2,000 unread events of a retired project, no `ANALYZE` | 167.8 | 121.5 | 54.6 | 23.6 |
+
+- The same count on 5,000 periods takes the same time (146.6 and 170.6 ms in the same run): the periods are read once and hashed (1.5 ms for 20,040 rows), so their number hardly matters. The cost is the events of the window and the user's read rows.
+- **The period join.** Its condition is plain `timestamptz` comparisons, and `asset_project_period_asset_idx (asset_id, valid_from)` serves it (`Index Cond: asset_id = e.asset_id AND valid_from <= e.occurred_at`, 3 buffers a lookup). The planner prefers one hash of all periods because the join meets every event of the window. Kept from hash and merge joins, it uses the index 127,082 times and the count takes 489 ms. An index `(asset_id, valid_from) INCLUDE (project_id, valid_to)` was tried: no plan the planner chooses uses it, and the forced plan gains 13% (425 ms). It was not added.
+- **Known weak shape.** When the planner expects one unread event, a nested loop with a full scan of the periods costs it nearly the same as one with the index (PostgreSQL treats plans within 1% as equal), and it may keep the scan. Then every unread event that is really there pays one scan: about 0.6 ms on 5,000 periods, about 2.3 ms on 20,000. This was seen once, with a condition that is no longer in the statement, and in no case of the tests since. `plan-checks.ts` fails the perf tests if it comes back.
+- **`Seq Scan on project` once per unread event** is normal in these plans (the table is 510 rows, 10 pages): 0.007 ms a scan on 110 projects, 0.035 ms on 510, so 2,000 unread events of a retired project add 14 ms and 70 ms. It is not in the shape check. An index would not be used for a table this small.
+
 To run it today the benchmark database needs `GRANT TEMPORARY ON DATABASE <name> TO nexus_migrator` after `pnpm db:migrate`: `migrate.ts` revokes `TEMPORARY` from `PUBLIC` and the seed makes its temporary tables as `nexus_migrator` (a seed fix is planned).
 
 ## 6a. Sizing estimates (from the benchmark's measured row sizes)

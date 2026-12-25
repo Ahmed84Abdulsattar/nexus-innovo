@@ -2,6 +2,7 @@ import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@ne
 import type { Database } from '@nexus/db';
 import { eventPageSchema, unreadCountSchema } from '@nexus/shared';
 import type { CompiledQuery } from 'kysely';
+import os from 'node:os';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DB } from '../src/common/db/database.module.js';
@@ -49,6 +50,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
   const report: string[] = [];
 
   beforeAll(async () => {
+    // The p95 figures differ by about 1.5 times between runners (docs/14): the report says which one this was.
+    report.push(`processor: ${os.cpus()[0]?.model ?? 'unknown'} x ${String(os.cpus().length)}`);
     db = await createTestDatabase({ seed: true });
     admin = new pg.Client({ connectionString: db.adminUrl });
     await admin.connect();

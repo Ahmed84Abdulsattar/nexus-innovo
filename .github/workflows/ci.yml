@@ -64,10 +64,10 @@ jobs:
           git diff --exit-code -- apps/api/openapi.json apps/web/src/api/schema.d.ts
 
   # The tests, split over five parallel runners: all of them together on one runner passed the
-  # 25-minute limit. Measured on 2026-12-25, whole job: web, api, api-perf and rest about 3.5 min
-  # each, db 1 min. db is short and still stays a part of its own. Each part builds what it needs
+  # 25-minute limit. Measured on 2026-12-25, whole job: web, api and rest about 3.5 min each,
+  # api-perf 5 min (with the 20,000 asset case of P1-PERF-20K), db 1 min. db is short and still stays a part of its own. Each part builds what it needs
   # (turbo `^build`). fail-fast is off so one red part does not hide the others.
-  # api-perf (P1-FLAKE-FIX): the response time tests of the API (`apps/api/test/*-perf.test.ts`, six files), one file
+  # api-perf (P1-FLAKE-FIX): the response time tests of the API (`apps/api/test/*-perf.test.ts`, seven files), one file
   # at a time on a runner and a PostgreSQL of their own. In the api part they shared both with a hundred other test
   # files, and their p95 figures doubled (docs/14). The api part leaves them out (apps/api/vitest.config.ts).
   test:
