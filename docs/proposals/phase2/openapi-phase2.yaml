@@ -654,12 +654,57 @@ paths:
                     kind: building
                     buildingId: 0193a7c2-0000-7000-8000-0000000000b1
                     buildingCount: 1
-                    levelCount: 14
+                    levelCount: 3
                     currentVersion:
                       id: 0193a7c2-0000-7000-8000-0000000000e7
                       versionNo: 7
                       delivery: aps_viewable
-                      publishedAt: '2027-01-12T05:10:00Z'
+                      currentSince: '2027-01-11T05:10:00Z'
+                      georeference:
+                        anchor: { latitude: 25.0451, longitude: 55.2623, heightM: 4.2 }
+                        headingDeg: 12.5
+                        scale: 1
+                  - id: 0193a7c2-0000-7000-8000-0000000000d2
+                    name: Building B model
+                    kind: building
+                    buildingId: 0193a7c2-0000-7000-8000-0000000000b2
+                    buildingCount: 1
+                    levelCount: 1
+                    currentVersion:
+                      id: 0193a7c2-0000-7000-8000-0000000000e8
+                      versionNo: 2
+                      delivery: aps_viewable
+                      currentSince: '2027-01-11T05:40:00Z'
+                      georeference:
+                        anchor: { latitude: 25.0452, longitude: 55.2624, heightM: 4.2 }
+                        headingDeg: 101.25
+                        scale: 1
+                  - id: 0193a7c2-0000-7000-8000-0000000000d3
+                    name: Building C model
+                    kind: building
+                    buildingId: 0193a7c2-0000-7000-8000-0000000000b3
+                    buildingCount: 1
+                    levelCount: 3
+                    currentVersion:
+                      id: 0193a7c2-0000-7000-8000-0000000000e9
+                      versionNo: 4
+                      delivery: aps_viewable
+                      currentSince: '2027-01-11T06:15:00Z'
+                      georeference:
+                        anchor: { latitude: 25.0453, longitude: 55.2625, heightM: 4.2 }
+                        headingDeg: 347
+                        scale: 1
+                  - id: 0193a7c2-0000-7000-8000-0000000000d4
+                    name: Building D model
+                    kind: building
+                    buildingId: 0193a7c2-0000-7000-8000-0000000000b4
+                    buildingCount: 1
+                    levelCount: 1
+                    currentVersion:
+                      id: 0193a7c2-0000-7000-8000-0000000000ea
+                      versionNo: 1
+                      delivery: aps_viewable
+                      currentSince: '2027-01-11T07:05:00Z'
                       georeference: null
         '404':
           $ref: '#/components/responses/NotFound'
@@ -1896,7 +1941,7 @@ components:
       additionalProperties: false
       properties:
         bottomM: { type: number, minimum: -100000, maximum: 100000, multipleOf: 0.01 }
-        topM: { type: number, minimum: -100000, maximum: 102000, multipleOf: 0.01, description: 'At most the largest elevation plus the largest building height: the last floor can close at the ground level plus `shape.heightM`.' }
+        topM: { type: number, minimum: -100000, maximum: 101000, multipleOf: 0.01, description: 'At most the largest elevation plus the largest building height: the last floor can close at the ground level plus `shape.heightM`.' }
     GeoJsonPosition:
       type: array
       description: '`[longitude, latitude]` in WGS 84, in degrees. Two numbers, no height. Stored with 7 decimals.'
@@ -2017,7 +2062,7 @@ components:
         heightM:
           type: [number, 'null']
           minimum: 0.01
-          maximum: 2000
+          maximum: 1000
           multipleOf: 0.01
           description: |
             The building's physical height in metres, a size and not an elevation. The worker stores it from
@@ -2214,7 +2259,11 @@ components:
           description: GeoJSON Polygon or MultiPolygon, WGS 84. Null = no outline.
     Georeference:
       type: [object, 'null']
-      description: Where the model sits on the earth, as the worker read it from the model's own georeference. Null = the model gives none, or it is not read yet. Nobody types it.
+      description: |
+        Where the model sits on the earth, as the worker read it from the model's own georeference. Null = the
+        model gives none, or it is not read yet. Nobody types it. `anchor.heightM` is a height on the earth
+        (of the model's origin), not the building's base above the ground: for drawing a shape use
+        `shape.baseElevationM` and `shape.drawOffsetM` of the building, never this value.
       required: [anchor, headingDeg, scale]
       properties:
         anchor:
@@ -2242,21 +2291,24 @@ components:
         levelCount: { type: integer }
         currentVersion:
           type: object
-          required: [id, versionNo, delivery, publishedAt, georeference]
+          required: [id, versionNo, delivery, currentSince, georeference]
           properties:
             id: { type: string, format: uuid }
             versionNo: { type: integer, format: int32, minimum: 1, maximum: 2147483647 }
             delivery: { $ref: '#/components/schemas/ModelDelivery' }
-            publishedAt: { type: string, format: date-time, description: 'When the worker made this version current. Nobody publishes (ADR 0026).' }
+            currentSince: { type: string, format: date-time, description: 'When the worker made this version current. Nobody publishes (ADR 0026), so this is not a publish time.' }
             georeference: { $ref: '#/components/schemas/Georeference' }
     ModelAccessAps:
       type: object
-      description: The live answer. The browser gives the URN and the token to the Autodesk viewer, which streams the model from Autodesk.
+      description: |
+        The live answer. The browser gives the URN and the token to the Autodesk viewer, which streams the
+        model from Autodesk. `urn` and `region` are the stored `provider_ref` of the version, written by the
+        worker when it made the version (ADR 0025); the API adds only the token and its expiry.
       required: [delivery, versionId, urn, region, token, expiresAt]
       properties:
         delivery: { const: aps_viewable }
         versionId: { type: string, format: uuid }
-        urn: { type: string, minLength: 1, maxLength: 2000, description: 'The viewable of the file version, as Autodesk names it.' }
+        urn: { type: string, minLength: 1, maxLength: 2000, pattern: '^[A-Za-z0-9_-]+$', description: 'The viewable of the file version, as Autodesk names it: base64url with no padding. Nothing else is taken, so it is safe in the viewer call.' }
         region: { type: string, minLength: 1, maxLength: 20, description: 'The Autodesk region of the hub, as the hub gives it.' }
         token: { type: string, minLength: 1, description: 'A short-lived Autodesk viewer token. Give it to the viewer''s token callback only. Never log it, store it or put it in an address.' }
         expiresAt: { type: string, format: date-time, description: 'Never less than 15 minutes ahead when handed out.' }

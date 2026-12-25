@@ -350,7 +350,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       }
       await api.query(`UPDATE core.project_source SET feeds_fields = false, unlinked_at = now(), unlink_reason = 'r' WHERE id = $1`, [link.rows[0]!.id]);
       expect(await sqlState(api.query(`DELETE FROM core.project_source WHERE id = $1`, [link.rows[0]!.id]))).toBe('42501');
-      await api.query(`UPDATE core.building SET name = 'B2', bim_ref = '{}' WHERE id = $1`, [b.rows[0]!.id]);
+      // Buildings are synced from the model by the worker; the API only reads them (migration 0028, ADR 0026).
+      expect(await sqlState(api.query(`UPDATE core.building SET name = 'B2', bim_ref = '{}' WHERE id = $1`, [b.rows[0]!.id]))).toBe('42501');
       expect(await sqlState(api.query(`UPDATE core.building SET external_id = 'q' WHERE id = $1`, [b.rows[0]!.id]))).toBe('42501');
       expect(await sqlState(api.query(`UPDATE core.building SET project_id = project_id WHERE id = $1`, [b.rows[0]!.id]))).toBe('42501');
       // Admin-created rows can still be inserted.

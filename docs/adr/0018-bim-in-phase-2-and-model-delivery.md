@@ -82,7 +82,7 @@
 
 ## Consequences
 
-- New schema `bim`. Migrations in demo order: `0027_spatial_phase2`, `0028_bim`, `0030_bim_source` (the catalogue and `bim.floor_plan`).
+- New schema `bim`. Migrations in demo order: `0028_spatial_phase2`, `0029_bim`, `0030_bim_source` (the catalogue and `bim.floor_plan`).
 - The unique name rules of `core.zone`, `core.building` and `core.level` become unique among live rows only, so a retired name can be used again.
 - New API modules `bim` and `spatial`. New worker jobs `bim-source-sync` and `bim-check`. A `BlobStore`, a ticket helper and an `ArcGisTokenBroker` in the API.
 - **A person publishes each model version.** That person, the ArcGIS Pro seat and the ArcGIS Online organisation are needed before any real model can be shown. The steps live in `docs/runbooks/bim-conversion.md`. Whether Pro can publish on a schedule is not verified.

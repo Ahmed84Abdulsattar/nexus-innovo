@@ -612,7 +612,7 @@ There is **no conversion by Nexus**. Model Derivative gives no glTF, so the work
 
 #### What a version holds
 
-- A version records its `delivery`: `aps_viewable` (ADR 0025: the URN, the region and the source version are in `provider_ref`; `sourceVersionId` is required), `arcgis_scene_layer` (the host, item, service address and credential reference are in `provider_ref`), `blob_glb`, or `none`.
+- A version records its `delivery`: `aps_viewable` (ADR 0025: the URN and the region are in `provider_ref`; `sourceVersionId` is required), or `arcgis_scene_layer` (not built, route A1: the host, item, service address and credential reference are in `provider_ref`). The kinds `blob_glb` and `none` are gone (ADR 0026, P2-01d): nobody uploads a GLB, and a version becomes current only when its viewable is ready.
 - An `aps_viewable` version and a scene layer version have no files. A GLB version has its GLB files (a shell and, if wanted, one per level).
 - An optional `sourceVersionId` says which Forma version it shows.
 - The setting `bim.delivery_allowed` lists what admins may use.
@@ -858,7 +858,6 @@ erDiagram
     uuid project_id FK
     uuid building_id FK "nullable"
     text kind
-    uuid current_version_id FK "nullable"
   }
   BIM_MODEL_VERSION {
     uuid id PK
@@ -977,11 +976,11 @@ erDiagram
 | Migration | Holds | Needed by |
 |---|---|---|
 | `0026_project_module` | `core.project_module`. Feature flags `project.trips` and `project.cctv`. The description of `project.bim` changes to "Site layout: model, floor plans, zones (phase 2)". A backfill of the `equipment` and `energy` rows from the stored packets. | Blink, modules list |
-| `0027_spatial_phase2` | Source system `bim`. `core.zone`, `core.building` and `core.level`: each unique name rule becomes a unique index among rows that are not retired (section 8.5). `core.zone` gains `created_by`, `updated_by`, `updated_at`. `integration.link_todo.entity_type` also accepts `camera`, `material_status` and `bim_source_project`. | Zones, levels |
-| `0028_bim` | Schema `bim` with `model`, `model_version`, `file`, `element_link`. Settings `bim.*`. | Model registry |
-| `0029_materials` | Schema `materials` and its four tables. Source system `materials_sheet`. Settings `materials.*`. | Materials upload |
+| `0028_spatial_phase2` | Source system `bim`. `core.zone`, `core.building` and `core.level`: each unique name rule becomes a unique index among rows that are not retired (section 8.5). `core.zone` gains `created_by`, `updated_by`, `updated_at`. `integration.link_todo.entity_type` also accepts `camera`, `material_status` and `bim_source_project`. | Zones, levels |
+| `0029_bim` | Schema `bim` with `model`, `model_version`, `file`, `element_link`. Settings `bim.*`. | Model registry |
+| `0029_materials` (not built; it takes the next free number when it is, by the rule below) | Schema `materials` and its four tables. Source system `materials_sheet`. Settings `materials.*`. | Materials upload |
 | `0030_bim_source` | Source system `autodesk_forma` ("Autodesk Forma"), not enabled. Tables `bim.source_project`, `bim.source_item`, `bim.source_version` (with `derivative_state`), `bim.source_view`, `bim.source_level`, and `bim.floor_plan` as a link (ADR 0025). `bim.model_version` gains `source_version_id`. Settings `bim.source_*`. | The bim connector, floor plans |
-| The P2-37 migration (ADR 0025). No number here: it takes the next free one when it merges. It needs only `0028_bim`. | `bim.model_version.delivery` also accepts `aps_viewable`. Settings `bim.delivery_allowed` and `bim.autodesk_token_timeout_ms`. | The Autodesk viewer |
+| The P2-37 migration (ADR 0025). No number here: it takes the next free one when it merges. It needs only `0029_bim`. | `bim.model_version.delivery` also accepts `aps_viewable`. Settings `bim.delivery_allowed` and `bim.autodesk_token_timeout_ms`. | The Autodesk viewer |
 | `0031_daily_facts` | Schemas `trips` and `manpower`, each with `daily_count` (plain tables). `integration.daily_fact_day`. Settings `trips.*` and `manpower.*`. No source system row: each vendor's row comes with its connector. | Trips, manpower |
 | `0032_media` | Schema `media` with `camera` and `stream_session` (monthly partitions). Settings `cctv.*` and `retention.stream_session_days`. **Grants `cctv.view` to `leadership`, `project_manager`, `site_user` and `viewer`** (Ahmed, 2026-12-22; ADR 0022). | CCTV |
 
@@ -1023,7 +1022,7 @@ One row per project, module and source. The read model behind the blink and the 
 
 ### 8.5 Spatial tables (exist; changes only)
 
-| Table | Change (migration 0027) | Why |
+| Table | Change (migration 0028) | Why |
 |---|---|---|
 | `core.zone` | Drop `UNIQUE (project_id, name)`. Add a unique index on (`project_id`, `level_id`, `name`) with `NULLS NOT DISTINCT`, `WHERE retired_at IS NULL`. Add `created_by`, `updated_by`, `updated_at`. | Two levels can each have a "Room 101". A retired zone must not block its name. Zones are now drawn by an admin. |
 | `core.building` | Drop `UNIQUE (project_id, name)`. Add the same unique index `WHERE retired_at IS NULL`. | A retired building must not block its name for good. |
@@ -1041,7 +1040,7 @@ A zone boundary is one GeoJSON Polygon or MultiPolygon in WGS 84, at most 2,000 
 
 ### 8.5a Building shape columns (P2-48, ADR 0026)
 
-The columns are added by migration `0027_spatial_phase2` (P2-05, with the changes of P2-52). Section 7.2a has the rules. **Only the worker writes them. The API reads.**
+The columns are added by migration `0028_spatial_phase2` (P2-05, with the changes of P2-52). Section 7.2a has the rules. **Only the worker writes them. The API reads.**
 
 | Table | Column | Type | Rule |
 |---|---|---|---|
@@ -1057,7 +1056,7 @@ The columns are added by migration `0027_spatial_phase2` (P2-05, with the change
 | `core.level` | `elevation_source` (Q480) | text, null | `model` or `legacy`. Null exactly when `elevation_m` is null, both ways (a CHECK). The worker writes `model`. Rows that had an elevation before this migration are backfilled to `legacy`; the worker replaces them when the model gives a value, and nothing writes `legacy`. |
 | `core.level` | `height_m` | numeric(6,2), null | The floor's own height, from the model's level data when it gives one. Above 0. Used for the last floor's slice only. |
 
-- **The precisions are a proposal** that fits the limits of the API (`numeric(8,2)`, `(7,2)`, `(6,2)`). The migration is the authority; if 0027 has other precisions, the limits in the OpenAPI file follow it.
+- **The precisions are a proposal** that fits the limits of the API (`numeric(8,2)`, `(7,2)`, `(6,2)`). The migration is the authority; if 0028 has other precisions, the limits in the OpenAPI file follow it.
 - **Not added (ADR 0026):** `shape_updated_by`. Nobody changes a shape.
 - **Making a version current** (P2-50) upserts `core.building` and `core.level`, writes `elevation_m` with `elevation_source = 'model'` only where the model gives a value with a known unit, and leaves both columns alone where it gives none. It does not touch the shape columns; the shape fill (P2-48b) does, afterwards.
 - **Grants:** the worker role may update these columns. The API role may not.
@@ -1077,7 +1076,7 @@ The columns are added by migration `0027_spatial_phase2` (P2-05, with the change
 | `building_id` | uuid → `core.building` | Null for a `site` model. Set at the first publish of a `building` model. |
 | `kind` | text NOT NULL | CHECK in (`building`, `site`). |
 | `name` | text NOT NULL | Given by the admin. |
-| `current_version_id` | uuid → `bim.model_version` | Null until the first publish. |
+| ~~`current_version_id`~~ | — | **Not built (P2-05 review, 2026-12-25):** the current version of a model is its one `ready` version (`model_version_current_uq`). |
 | `retired_at`, `retired_by` | timestamptz, uuid | Set by "retire model". |
 | `created_by` | uuid NOT NULL → `access.app_user` | |
 | `created_at`, `updated_at` | timestamptz NOT NULL | |
@@ -1093,10 +1092,10 @@ The columns are added by migration `0027_spatial_phase2` (P2-05, with the change
 | `model_id`, `project_id` | uuid NOT NULL | FK (`model_id`, `project_id`) → `bim.model` (`id`, `project_id`). The project is copied so every query can use `withProjectScope` without a join. |
 | `version_no` | int NOT NULL | 1, 2, 3 … per model. |
 | `status` | text NOT NULL | CHECK in (`draft`, `submitted`, `checking`, `ready`, `failed`, `published`, `superseded`, `retired`, `expired`). Section 10.1. |
-| `delivery` | text NOT NULL | CHECK in (`aps_viewable`, `arcgis_scene_layer`, `blob_glb`, `none`). `aps_viewable` is added by the P2-37 migration (ADR 0025). |
+| `delivery` | text NOT NULL | CHECK in (`aps_viewable`, `arcgis_scene_layer`). `aps_viewable` is added by the P2-37 migration (ADR 0025). `blob_glb` and `none` are gone (ADR 0026, P2-01d). |
 | `provider_ref` | jsonb | Scene layer versions only: `{"host", "itemId", "serviceUrl", "credentialRef"}`. `credentialRef` is the name of the project's ArcGIS credential in Key Vault. Never a token or a secret. **`aps_viewable` versions (ADR 0025):** `{"urn", "region"}`, copied from the source version at creation. For this kind `source_version_id` must be set (CHECK). |
 | `source_version_id` | uuid → `bim.source_version` | Optional. The Forma version this one shows. Added by migration 0030. |
-| `georeference` | jsonb | GLB versions only: `{"anchor": {"latitude", "longitude", "heightM"}, "headingDeg", "scale"}`. A scene layer carries its own position. |
+| `georeference` | jsonb | `aps_viewable` versions: `{"anchor": {"latitude", "longitude", "heightM"}, "headingDeg", "scale"}`, read by the worker from the model's own georeference; null when the model gives none. (It was for GLB versions, which are gone, ADR 0026.) A scene layer carries its own position. |
 | `manifest` | jsonb NOT NULL | The level list (may be empty for a scene layer) and the file list, as submitted. At most 1 MB. |
 | `check_report` | jsonb | Written by the worker: per file result, the levels read from a scene layer, counts, warnings. |
 | `check_claimed_at`, `check_attempts` | timestamptz, int NOT NULL DEFAULT 0 | The job queue fields (section 11.3). |
@@ -1177,9 +1176,9 @@ The columns are added by migration `0027_spatial_phase2` (P2-05, with the change
 - **Indexes:** (`asset_id`) `WHERE asset_id IS NOT NULL`. (`zone_id`) `WHERE zone_id IS NOT NULL`.
 - The table and its read endpoint are built with the registry. The admin screen that makes links waits for test T4 of `02` (are element ids stable between publishes).
 
-**Settings added by ADR 0025 (the P2-37 migration):** `bim.delivery_allowed` becomes `["aps_viewable","blob_glb"]` (`arcgis_scene_layer` is added back when P2-21 is built for a project), and `bim.autodesk_token_timeout_ms` = 5000. The rule "never hand out a token with less than 15 minutes left" is fixed in code, not a setting.
+**Settings added by ADR 0025 (the P2-37 migration):** `bim.delivery_allowed` becomes `["aps_viewable"]` (ADR 0026: `blob_glb` is gone; `arcgis_scene_layer` is added back when P2-21 is built for a project), and `bim.autodesk_token_timeout_ms` = 5000. The rule "never hand out a token with less than 15 minutes left" is fixed in code, not a setting.
 
-**Settings (deploy-only):** `bim.delivery_allowed` = `["arcgis_scene_layer","blob_glb"]`, `bim.max_file_bytes` = 524288000, `bim.max_version_bytes` = 2147483648, `bim.max_files_per_version` = 200, `bim.upload_block_bytes` = 8388608, `bim.model_ticket_seconds` = 600, `bim.arcgis_host` = `"online"`, `bim.arcgis_token_timeout_ms` = 5000, `bim.draft_expiry_days` = 7, `bim.max_plan_bytes` = 52428800.
+**Settings (deploy-only):** `bim.delivery_allowed` = `["arcgis_scene_layer","blob_glb"]` (**superseded: it is `["aps_viewable"]`**, ADR 0026 and the P2-37 migration), `bim.max_file_bytes` = 524288000, `bim.max_version_bytes` = 2147483648, `bim.max_files_per_version` = 200, `bim.upload_block_bytes` = 8388608, `bim.model_ticket_seconds` = 600, `bim.arcgis_host` = `"online"`, `bim.arcgis_token_timeout_ms` = 5000, `bim.draft_expiry_days` = 7, `bim.max_plan_bytes` = 52428800.
 
 **Clean-up.**
 
@@ -2308,7 +2307,7 @@ The contract is `openapi-phase2.yaml` in this folder. This section is the short 
 | Overview tab, Sources box (7.1) | `GET /projects/{projectId}/overview` | `modules[]` has `sourceName`, `lastDataAt`, `stale`. |
 | Site layout: levels list (7.2) | `GET /projects/{projectId}/buildings` | Buildings with their levels, in `sortOrder`, with `plan` and `planMissing` per level. |
 | Building shapes on the site map and, zoomed in, on the portfolio map (7.2a) | `GET /projects/{projectId}/buildings`, `GET /config` | Each building's `shape` and each level's `slice`, filled by the worker from the model. The scale comes from `arcgis.buildingShapes`. The portfolio map is 2D and shows flat outlines only. Guide: `docs/11-frontend-guide.md`, "Building shapes on the maps". |
-| Site layout: zones | `GET /projects/{projectId}/zones` | GeoJSON boundaries, `kind` as typed by the admin, `levelId` or null. |
+| Site layout: zones | `GET /projects/{projectId}/zones` | GeoJSON boundaries, `kind` as the model gives it, `levelId` or null. |
 | Site layout: drawings of a level | `GET /projects/{projectId}/levels/{levelId}/plans`, then `GET /projects/{projectId}/plans/{planId}/content?v=` | A PDF, shown in a drawing panel. Not on the map. |
 | Site layout: model box and 3D view | `GET /projects/{projectId}/models`, then `POST …/models/{modelId}/access` | Section 12.4. |
 | Equipment and Energy tabs (7.3, 7.4) | Built endpoints | Unchanged. |
@@ -2341,7 +2340,7 @@ Build one wrapper in `apps/web/src/components/map/arcgis/`, beside the map adapt
 **ADR 0025: the model panel comes first.** The default model is `aps_viewable`, shown by the Autodesk viewer in a panel on the project page (frontend package F-3b). The wrapper above is for a GLB file (the fallback) and, later, a scene layer.
 
 1. One wrapper, `<ModelViewer>`, in `apps/web/src/components/model-viewer/`. **Only its `aps/` folder loads Autodesk's script or uses `Autodesk.*`**, the twin of hard rule 7. The script comes from Autodesk's address, pinned to a version. The version (the 8 preview or a pinned 7) is set by the spike, P2-41a. Use only what is safe in viewer 8.
-2. Load nothing of Autodesk's until the panel is opened. Then call `POST …/access`. The third access shape is `{ urn, region, token, expiresAt }`. Give the viewer the URN and the token through its token callback. Ask again one minute before `expiresAt`.
+2. Load nothing of Autodesk's until the panel is opened. Then call `POST …/access`. The access answer is `{ delivery, versionId, urn, region, token, expiresAt }`. Give the viewer the URN and the token through its token callback. Ask again one minute before `expiresAt`.
 3. Open on the default 3D view with the camera above the model. The floor rail comes from our API (`levels[]`). The viewer's own levels panel is not shown.
 4. A floor click isolates that level in 3D through `Autodesk.AEC.LevelsExtension`, inside `aps/`, matched to our level by name and elevation. "2D" loads `level.plan` (a sheet or a view) in the same viewer, with the same token. A level with no plan shows "No plan for this floor yet".
 5. Never put the token in the page address, in storage or in a log. A 503, or a script that does not load, shows "Could not load the model" with "Try again". A 404 means the model is gone: close the panel.
@@ -2704,6 +2703,6 @@ Each is recorded as "Answered (orchestrator)" in `docs/open-questions.md`.
 | A-10 | `materials.status_label` lets an admin pick a tone for a status word. | Like `telemetry.status_map`. Nexus never guesses what a word means. |
 | A-11 | Playback is in the contract and switched off. | It follows a person through a day. |
 | A-12 | Each camera has an `enabled` switch, off at first. | A per-camera stop, and an H.265 sub-stream would not play. |
-| A-13 | Migrations are numbered in the order the demo needs them: 0026 project module, 0027 spatial, 0028 bim, 0029 materials, 0030 bim source, 0031 daily facts, 0032 media. | A later number must not wait for a part that is a stretch. |
+| A-13 | Migrations are numbered in the order the demo needs them: 0026 project module, 0027 open visibility, **0028 spatial, 0029 bim** (as merged with P2-05), then materials, bim source, daily facts and media, each with the next free number when its task merges. | A later number must not wait for a part that is a stretch. |
 | A-14 | `APP_ENV` gains the value `demo`: production checks on secrets, local addresses allowed. | The demo serves production builds on a laptop. |
 | A-15 | One Nexus project may link several Forma projects. A Forma project links to one Nexus project. | Large sites are sometimes split in the source. |
