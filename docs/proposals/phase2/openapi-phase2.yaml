@@ -1941,7 +1941,7 @@ components:
       additionalProperties: false
       properties:
         bottomM: { type: number, minimum: -100000, maximum: 100000, multipleOf: 0.01 }
-        topM: { type: number, minimum: -100000, maximum: 102000, multipleOf: 0.01, description: 'At most the largest elevation plus the largest building height: the last floor can close at the ground level plus `shape.heightM`.' }
+        topM: { type: number, minimum: -100000, maximum: 101000, multipleOf: 0.01, description: 'At most the largest elevation plus the largest building height: the last floor can close at the ground level plus `shape.heightM`.' }
     GeoJsonPosition:
       type: array
       description: '`[longitude, latitude]` in WGS 84, in degrees. Two numbers, no height. Stored with 7 decimals.'
@@ -2062,7 +2062,7 @@ components:
         heightM:
           type: [number, 'null']
           minimum: 0.01
-          maximum: 2000
+          maximum: 1000
           multipleOf: 0.01
           description: |
             The building's physical height in metres, a size and not an elevation. The worker stores it from

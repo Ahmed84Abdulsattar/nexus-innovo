@@ -858,7 +858,6 @@ erDiagram
     uuid project_id FK
     uuid building_id FK "nullable"
     text kind
-    uuid current_version_id FK "nullable"
   }
   BIM_MODEL_VERSION {
     uuid id PK
@@ -1023,7 +1022,7 @@ One row per project, module and source. The read model behind the blink and the 
 
 ### 8.5 Spatial tables (exist; changes only)
 
-| Table | Change (migration 0027) | Why |
+| Table | Change (migration 0028) | Why |
 |---|---|---|
 | `core.zone` | Drop `UNIQUE (project_id, name)`. Add a unique index on (`project_id`, `level_id`, `name`) with `NULLS NOT DISTINCT`, `WHERE retired_at IS NULL`. Add `created_by`, `updated_by`, `updated_at`. | Two levels can each have a "Room 101". A retired zone must not block its name. Zones are now drawn by an admin. |
 | `core.building` | Drop `UNIQUE (project_id, name)`. Add the same unique index `WHERE retired_at IS NULL`. | A retired building must not block its name for good. |
@@ -1057,7 +1056,7 @@ The columns are added by migration `0028_spatial_phase2` (P2-05, with the change
 | `core.level` | `elevation_source` (Q480) | text, null | `model` or `legacy`. Null exactly when `elevation_m` is null, both ways (a CHECK). The worker writes `model`. Rows that had an elevation before this migration are backfilled to `legacy`; the worker replaces them when the model gives a value, and nothing writes `legacy`. |
 | `core.level` | `height_m` | numeric(6,2), null | The floor's own height, from the model's level data when it gives one. Above 0. Used for the last floor's slice only. |
 
-- **The precisions are a proposal** that fits the limits of the API (`numeric(8,2)`, `(7,2)`, `(6,2)`). The migration is the authority; if 0027 has other precisions, the limits in the OpenAPI file follow it.
+- **The precisions are a proposal** that fits the limits of the API (`numeric(8,2)`, `(7,2)`, `(6,2)`). The migration is the authority; if 0028 has other precisions, the limits in the OpenAPI file follow it.
 - **Not added (ADR 0026):** `shape_updated_by`. Nobody changes a shape.
 - **Making a version current** (P2-50) upserts `core.building` and `core.level`, writes `elevation_m` with `elevation_source = 'model'` only where the model gives a value with a known unit, and leaves both columns alone where it gives none. It does not touch the shape columns; the shape fill (P2-48b) does, afterwards.
 - **Grants:** the worker role may update these columns. The API role may not.
@@ -1077,7 +1076,7 @@ The columns are added by migration `0028_spatial_phase2` (P2-05, with the change
 | `building_id` | uuid → `core.building` | Null for a `site` model. Set at the first publish of a `building` model. |
 | `kind` | text NOT NULL | CHECK in (`building`, `site`). |
 | `name` | text NOT NULL | Given by the admin. |
-| `current_version_id` | uuid → `bim.model_version` | Null until the first publish. |
+| ~~`current_version_id`~~ | — | **Not built (P2-05 review, 2026-12-25):** the current version of a model is its one `ready` version (`model_version_current_uq`). |
 | `retired_at`, `retired_by` | timestamptz, uuid | Set by "retire model". |
 | `created_by` | uuid NOT NULL → `access.app_user` | |
 | `created_at`, `updated_at` | timestamptz NOT NULL | |
@@ -2704,6 +2703,6 @@ Each is recorded as "Answered (orchestrator)" in `docs/open-questions.md`.
 | A-10 | `materials.status_label` lets an admin pick a tone for a status word. | Like `telemetry.status_map`. Nexus never guesses what a word means. |
 | A-11 | Playback is in the contract and switched off. | It follows a person through a day. |
 | A-12 | Each camera has an `enabled` switch, off at first. | A per-camera stop, and an H.265 sub-stream would not play. |
-| A-13 | Migrations are numbered in the order the demo needs them: 0026 project module, 0027 spatial, 0028 bim, 0029 materials, 0030 bim source, 0031 daily facts, 0032 media. | A later number must not wait for a part that is a stretch. |
+| A-13 | Migrations are numbered in the order the demo needs them: 0026 project module, 0027 open visibility, **0028 spatial, 0029 bim** (as merged with P2-05), then materials, bim source, daily facts and media, each with the next free number when its task merges. | A later number must not wait for a part that is a stretch. |
 | A-14 | `APP_ENV` gains the value `demo`: production checks on secrets, local addresses allowed. | The demo serves production builds on a laptop. |
 | A-15 | One Nexus project may link several Forma projects. A Forma project links to one Nexus project. | Large sites are sometimes split in the source. |
