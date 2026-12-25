@@ -89,6 +89,8 @@ export type ModelList = z.infer<typeof modelListSchema>;
 // ---- POST /v1/projects/{projectId}/models/{modelId}/access ----
 
 export const MODEL_URN_MAX = 2000;
+/** A URN is base64url with no padding (as the Autodesk viewer takes it): no `=`, `+`, `/`, `:` or space. */
+export const MODEL_URN_PATTERN = /^[A-Za-z0-9_-]+$/;
 export const MODEL_REGION_MAX = 20;
 
 /**
@@ -98,7 +100,7 @@ export const MODEL_REGION_MAX = 20;
  */
 export const apsProviderRefSchema = z.strictObject({
   /** The viewable of the file version, as Autodesk names it. */
-  urn: z.string().min(1).max(MODEL_URN_MAX),
+  urn: z.string().min(1).max(MODEL_URN_MAX).regex(MODEL_URN_PATTERN),
   /** The Autodesk region of the hub, as the hub gives it. */
   region: z.string().min(1).max(MODEL_REGION_MAX),
 });

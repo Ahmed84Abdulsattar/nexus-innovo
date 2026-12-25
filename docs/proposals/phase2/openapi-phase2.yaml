@@ -674,10 +674,10 @@ paths:
                       id: 0193a7c2-0000-7000-8000-0000000000e8
                       versionNo: 2
                       delivery: aps_viewable
-                      currentSince: '2027-01-12T05:10:00Z'
+                      currentSince: '2027-01-11T05:40:00Z'
                       georeference:
                         anchor: { latitude: 25.0452, longitude: 55.2624, heightM: 4.2 }
-                        headingDeg: 12.5
+                        headingDeg: 101.25
                         scale: 1
                   - id: 0193a7c2-0000-7000-8000-0000000000d3
                     name: Building C model
@@ -689,10 +689,10 @@ paths:
                       id: 0193a7c2-0000-7000-8000-0000000000e9
                       versionNo: 4
                       delivery: aps_viewable
-                      currentSince: '2027-01-13T05:10:00Z'
+                      currentSince: '2027-01-11T06:15:00Z'
                       georeference:
                         anchor: { latitude: 25.0453, longitude: 55.2625, heightM: 4.2 }
-                        headingDeg: 12.5
+                        headingDeg: 347
                         scale: 1
                   - id: 0193a7c2-0000-7000-8000-0000000000d4
                     name: Building D model
@@ -704,7 +704,7 @@ paths:
                       id: 0193a7c2-0000-7000-8000-0000000000ea
                       versionNo: 1
                       delivery: aps_viewable
-                      currentSince: '2027-01-14T05:10:00Z'
+                      currentSince: '2027-01-11T07:05:00Z'
                       georeference: null
         '404':
           $ref: '#/components/responses/NotFound'
@@ -2259,7 +2259,11 @@ components:
           description: GeoJSON Polygon or MultiPolygon, WGS 84. Null = no outline.
     Georeference:
       type: [object, 'null']
-      description: Where the model sits on the earth, as the worker read it from the model's own georeference. Null = the model gives none, or it is not read yet. Nobody types it.
+      description: |
+        Where the model sits on the earth, as the worker read it from the model's own georeference. Null = the
+        model gives none, or it is not read yet. Nobody types it. `anchor.heightM` is a height on the earth
+        (of the model's origin), not the building's base above the ground: for drawing a shape use
+        `shape.baseElevationM` and `shape.drawOffsetM` of the building, never this value.
       required: [anchor, headingDeg, scale]
       properties:
         anchor:
@@ -2304,7 +2308,7 @@ components:
       properties:
         delivery: { const: aps_viewable }
         versionId: { type: string, format: uuid }
-        urn: { type: string, minLength: 1, maxLength: 2000, description: 'The viewable of the file version, as Autodesk names it.' }
+        urn: { type: string, minLength: 1, maxLength: 2000, pattern: '^[A-Za-z0-9_-]+$', description: 'The viewable of the file version, as Autodesk names it: base64url with no padding. Nothing else is taken, so it is safe in the viewer call.' }
         region: { type: string, minLength: 1, maxLength: 20, description: 'The Autodesk region of the hub, as the hub gives it.' }
         token: { type: string, minLength: 1, description: 'A short-lived Autodesk viewer token. Give it to the viewer''s token callback only. Never log it, store it or put it in an address.' }
         expiresAt: { type: string, format: date-time, description: 'Never less than 15 minutes ahead when handed out.' }
