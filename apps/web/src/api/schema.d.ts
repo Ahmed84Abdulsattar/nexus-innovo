@@ -938,6 +938,10 @@ export interface components {
                     longitude: number;
                     zoom: number;
                 };
+                buildingShapes: {
+                    portfolioMinScale: number;
+                    portfolioMaxProjects: number;
+                };
             };
             enums: {
                 projectStates: {

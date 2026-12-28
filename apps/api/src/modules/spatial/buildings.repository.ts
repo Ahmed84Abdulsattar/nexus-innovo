@@ -16,6 +16,7 @@ import { projectModuleIsOpen } from '../../common/db/project-gate.js';
 import { CURRENT_VERSION_DELIVERIES, CURRENT_VERSION_STATUS } from '../bim/current-version.js';
 import { buildingShapeOf } from './building-shape.js';
 import { levelPlanOf, PLAN_LINK_READER, type PlanLinkReader } from './level-plan.js';
+import { OncePerInterval } from './shape-warnings.js';
 
 export const BUILDINGS_REPOSITORY = Symbol('BUILDINGS_REPOSITORY');
 
@@ -77,6 +78,8 @@ function arcgisLevelValueOf(stored: string | null): number | null {
 @Injectable()
 export class PostgresBuildingsRepository implements BuildingsRepository {
   private readonly logger = new Logger(PostgresBuildingsRepository.name);
+  /** The warn line below is written at most once per building per hour in this process (shape-warnings.ts). */
+  private readonly shapeWarnings = new OncePerInterval();
 
   constructor(
     @Inject(DB) private readonly db: Database,
@@ -120,7 +123,8 @@ export class PostgresBuildingsRepository implements BuildingsRepository {
       // The shape columns as stored, and the slices worked out from the stored levels (P2-48a).
       const { shape, slices, refused } = buildingShapeOf(b, stored);
       // The safety nets (P2-48a review, N3): a stored value that the answer could not give as stored. One line
-      // per building, with the names of the columns and never a value.
+      // per building, with the names of the columns and never a value, and at most once an hour: the list is
+      // polled by many users, and one bad row must not flood the log.
       const notAsStored: string[] = [...refused];
       if (rows.some((l, i) => l.elevation_m !== null && stored[i]!.elevationM === null)) {
         notAsStored.push('level.elevation_m');
@@ -128,7 +132,7 @@ export class PostgresBuildingsRepository implements BuildingsRepository {
       if (rows.some((l, i) => l.height_m !== null && stored[i]!.heightM === null)) {
         notAsStored.push('level.height_m');
       }
-      if (notAsStored.length > 0) {
+      if (notAsStored.length > 0 && this.shapeWarnings.allow(b.id)) {
         this.logger.warn(
           `Building ${b.id}: stored values not answered as stored (${notAsStored.join(', ')})`,
         );

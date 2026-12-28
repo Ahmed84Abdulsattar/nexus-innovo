@@ -5,6 +5,12 @@ import {
   isLocalHost,
   requireTlsUnlessLocal,
 } from '@nexus/db';
+import {
+  BUILDING_SHAPES_MAX_PROJECTS_MAX,
+  BUILDING_SHAPES_MAX_PROJECTS_MIN,
+  BUILDING_SHAPES_MIN_SCALE_MAX,
+  BUILDING_SHAPES_MIN_SCALE_MIN,
+} from '@nexus/shared';
 import { z } from 'zod';
 import { devModeProblems } from './dev-mode-guards.js';
 
@@ -152,6 +158,30 @@ const envSchema = z
       z.string().trim().optional(),
     ),
     /**
+     * Building shapes on the portfolio map (P2-48a), served by GET /v1/config as `arcgis.buildingShapes`. Not
+     * secrets. The portfolio map shows the outlines only when its scale is closer than 1 to MIN_SCALE and at most
+     * MAX_PROJECTS projects are in view. The bounds are the contract's (`buildingShapesConfigSchema`): a value
+     * outside them stops the API at start, it is never clipped.
+     */
+    MAP_BUILDING_SHAPES_MIN_SCALE: z.preprocess(
+      blankToUndefined,
+      z.coerce
+        .number()
+        .int()
+        .min(BUILDING_SHAPES_MIN_SCALE_MIN)
+        .max(BUILDING_SHAPES_MIN_SCALE_MAX)
+        .default(10_000),
+    ),
+    MAP_BUILDING_SHAPES_MAX_PROJECTS: z.preprocess(
+      blankToUndefined,
+      z.coerce
+        .number()
+        .int()
+        .min(BUILDING_SHAPES_MAX_PROJECTS_MIN)
+        .max(BUILDING_SHAPES_MAX_PROJECTS_MAX)
+        .default(4),
+    ),
+    /**
      * Autodesk (P2-38, ADR 0025): the APS application and its service account, for the viewer token of model
      * access. All optional HERE: with none of them the API starts and model access answers 503
      * `model_host_unavailable`. Secrets: Key Vault in Azure, never logged. Only
@@ -276,6 +306,8 @@ export interface AppConfig {
   arcgis: {
     /** A credential (referrer-restricted, but still): never log it. Undefined when not configured. */
     apiKey: string | undefined;
+    /** When the maps show building shapes (P2-48a), served by GET /v1/config. */
+    buildingShapes: { portfolioMinScale: number; portfolioMaxProjects: number };
   };
   autodesk: {
     /**
@@ -348,7 +380,13 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
         ipPerMinute: e.RATE_LIMIT_IP_PER_MINUTE,
       },
     },
-    arcgis: { apiKey: e.ARCGIS_API_KEY },
+    arcgis: {
+      apiKey: e.ARCGIS_API_KEY,
+      buildingShapes: {
+        portfolioMinScale: e.MAP_BUILDING_SHAPES_MIN_SCALE,
+        portfolioMaxProjects: e.MAP_BUILDING_SHAPES_MAX_PROJECTS,
+      },
+    },
     autodesk: {
       env: {
         AUTODESK_CLIENT_ID: e.AUTODESK_CLIENT_ID,
