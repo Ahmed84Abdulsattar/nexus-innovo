@@ -137,11 +137,8 @@ for (const [width, height] of [
       test(`side panel: hostile values fit, and a refresh keeps the scroll position ${new Date(moment).toISOString()}`, async ({
         page,
       }) => {
-        const realNow = Date.now;
         Date.now = () => moment;
-        test.info().annotations.push({ type: 'moment', description: String(moment) });
         await page.clock.install({ time: moment });
-        void realNow;
         const state = await open(page, `/projects/${PROJECT.id}?asset=${CRANE.id}`);
         const root = phone
           ? page.getByRole('dialog', { name: CRANE.name })
@@ -150,6 +147,8 @@ for (const [width, height] of [
         expect(await sideways(page)).toBeLessThanOrEqual(0);
         // Each element whose content is wider than its box, described, so a failure says which one and why:
         // where it is, its text, both widths, its font, and whether fonts or animations were still on their way.
+        // A shown element with text and no width at all counts too: a name squeezed to 0 px by a long value
+        // passed here, and failed only at the minutes whose time text left it 1 to 3 px (P1-FLAKE-NAV).
         const spill = await root.locator('dl, dt, dd').evaluateAll((all) => {
           const path = (el: Element) => {
             const parts: string[] = [];
@@ -164,7 +163,11 @@ for (const [width, height] of [
               `${face.family} ${face.weight} ${face.unicodeRange.slice(0, 14)} ${face.status}`,
           );
           return all
-            .filter((el) => el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0)
+            .filter((el) => {
+              if (el.getClientRects().length === 0) return false;
+              if (el.clientWidth === 0) return (el.textContent ?? '').trim() !== '';
+              return el.scrollWidth > el.clientWidth + 1;
+            })
             .map((el) => ({
               selector: path(el),
               text: (el.textContent ?? '').slice(0, 80),
