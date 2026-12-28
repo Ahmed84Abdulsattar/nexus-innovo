@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
 import { buildingListSchema, modelListSchema, type Building, type Model } from '@nexus/shared';
 import pg from 'pg';
@@ -10,6 +11,7 @@ import {
   addModel,
   addProject,
   addVersion,
+  setShape,
   KNOWN_DELIVERY,
   setSiteLayoutFlag,
   siteLayoutStatements,
@@ -253,6 +255,40 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         }
       });
 
+      it('answers a stored NaN elevation as not known, and logs the building with no value (P2-48a)', async () => {
+        // PostgreSQL's numeric takes NaN, and the column has no CHECK that refuses it.
+        const level = await addLevel(admin, id['charlie'], {
+          name: 'Not a number',
+          sortOrder: 1,
+          elevationM: Number.NaN,
+        });
+        const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+        try {
+          const stored = await admin.query<{ nan: boolean }>(
+            `SELECT elevation_m = 'NaN'::numeric AS nan FROM core.level WHERE id = $1`,
+            [level],
+          );
+          expect(stored.rows[0]?.nan).toBe(true);
+          const charlie = await buildingNamed('Charlie');
+          expect(charlie.levels).toHaveLength(1);
+          expect(charlie.levels[0]).toMatchObject({
+            elevationM: null,
+            elevationSource: null,
+            slice: null,
+            sliceMissing: 'elevation',
+          });
+          const lines = warn.mock.calls
+            .map(([message]) => String(message))
+            .filter((message) => message.includes(id['charlie']!));
+          expect(lines).toHaveLength(1);
+          expect(lines[0]).toContain('level.elevation_m');
+          expect(lines[0]).not.toMatch(/NaN/);
+        } finally {
+          warn.mockRestore();
+          await admin.query(`UPDATE core.level SET retired_at = now() WHERE id = $1`, [level]);
+        }
+      });
+
       it('names the model of a building only when that model has a current version', async () => {
         const items = await buildings(A);
         const modelOf = Object.fromEntries(items.map((b) => [b.name, b.modelId]));
@@ -345,7 +381,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         }
       });
 
-      it('sends the shape and the slices as "not worked out yet" (P2-48a works them out)', async () => {
+      it('a building whose shape the worker has not written is not_read_yet, with its slices worked out (P2-48a)', async () => {
         const alpha = await buildingNamed('Alpha');
         expect(alpha.shape).toEqual({
           footprint: null,
@@ -359,22 +395,261 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           groundLevelElevationM: 0,
           drawOffsetM: 0,
           display: 'none',
-          missing: ['footprint', 'base_elevation', 'height', 'level_elevation'],
+          // The last level has its own height, and two floors have a slice: no `height` here.
+          missing: ['footprint', 'base_elevation', 'level_elevation'],
           updatedAt: null,
         });
+        // Exactly one of the two is null on every level: a slice, or the reason there is none (Q530, point 1).
         for (const level of alpha.levels) {
-          expect(level.slice).toBeNull();
-          expect(level.sliceMissing).toBeNull();
+          expect((level.slice === null) !== (level.sliceMissing === null), level.name).toBe(true);
         }
-        // A building whose levels all have an elevation lists no level_elevation.
+        const byId = new Map(alpha.levels.map((l) => [l.id, l]));
+        // The last level closes with its own height. The mezzanine has no elevation.
+        expect(byId.get(id['alphaL2'])).toMatchObject({
+          slice: { bottomM: 7.2, topM: 10.8 },
+          sliceMissing: null,
+        });
+        expect(byId.get(id['alphaL1b'])).toMatchObject({ slice: null, sliceMissing: 'elevation' });
+        // L01 and the mezzanine share a sort order, so the id decides which comes first. "The next level" goes by
+        // that order: whichever stands before the mezzanine has no top, the other one has.
+        const order = alpha.levels.map((l) => l.id);
+        const mezzanineFirst = order.indexOf(id['alphaL1b']) < order.indexOf(id['alphaL1a']);
+        expect(byId.get(id['alphaL0'])).toMatchObject(
+          mezzanineFirst
+            ? { slice: null, sliceMissing: 'next_level_unknown' }
+            : { slice: { bottomM: 0, topM: 3.6 }, sliceMissing: null },
+        );
+        expect(byId.get(id['alphaL1a'])).toMatchObject(
+          mezzanineFirst
+            ? { slice: { bottomM: 3.6, topM: 7.2 }, sliceMissing: null }
+            : { slice: null, sliceMissing: 'next_level_unknown' },
+        );
+
+        // A building whose only level has nothing to close it: no slice, and the height is what is missing.
         const only = await addBuilding(admin, EMPTY, 'All elevations known');
         await addLevel(admin, only, { name: 'L00', sortOrder: 1, elevationM: 0 });
         try {
           const [b] = await buildings(EMPTY);
-          expect(b?.shape.missing).toEqual(['footprint', 'base_elevation', 'height']);
+          expect(b?.shape.missing).toEqual([
+            'footprint',
+            'base_elevation',
+            'height',
+            'top_level_height',
+          ]);
+          expect(b?.levels[0]).toMatchObject({ slice: null, sliceMissing: 'height' });
         } finally {
           await admin.query(`UPDATE core.building SET retired_at = now() WHERE id = $1`, [only]);
         }
+      });
+
+      it('gives the stored shape: the four display values, the kind, the version and the time (P2-48a)', async () => {
+        const project = await addProject(admin, 'P2-48a shapes');
+        const SQUARE = {
+          type: 'Polygon',
+          coordinates: [
+            [
+              [55.262, 25.045],
+              [55.2625, 25.045],
+              [55.2625, 25.0453],
+              [55.262, 25.0453],
+              [55.262, 25.045],
+            ],
+          ],
+        };
+        const WRITTEN = '2027-01-11T08:42:00.000Z';
+
+        // "Slices": an outline, a height, and three levels; the last one is closed by the building's height.
+        const slices = await addBuilding(admin, project, 'A slices');
+        const model = await addModel(admin, project, { name: 'Slices model', buildingId: slices });
+        const version = await addVersion(admin, project, model, { versionNo: 1 });
+        for (const [name, sortOrder, elevationM] of [
+          ['L00', 1, 0],
+          ['L01', 2, 3.6],
+          ['L02', 3, 7.2],
+        ] as const) {
+          await addLevel(admin, slices, { name, sortOrder, elevationM });
+        }
+        // A retired level between two live ones is not there (row 23 of the slice table).
+        const gone = await addLevel(admin, slices, { name: 'Gone', sortOrder: 2, elevationM: 1.8 });
+        await admin.query(`UPDATE core.level SET retired_at = now() WHERE id = $1`, [gone]);
+        await setShape(admin, slices, {
+          footprint: SQUARE,
+          heightM: 10.8,
+          sourceVersionId: version,
+          updatedAt: WRITTEN,
+        });
+
+        // "Block": an outline that is a bounding box, a height, and no level with an elevation.
+        const block = await addBuilding(admin, project, 'B block');
+        await addLevel(admin, block, { name: 'Ground', sortOrder: 1 });
+        await setShape(admin, block, {
+          footprint: SQUARE,
+          footprintKind: 'bounding_box',
+          heightM: 9,
+          sourceVersionId: version,
+          updatedAt: WRITTEN,
+        });
+
+        // "Outline": an outline and nothing else.
+        const outline = await addBuilding(admin, project, 'C outline');
+        await setShape(admin, outline, {
+          footprint: SQUARE,
+          sourceVersionId: version,
+          updatedAt: WRITTEN,
+        });
+
+        // "None", with the stored reason: the model has no georeference. The height is stored all the same.
+        const none = await addBuilding(admin, project, 'D none');
+        await setShape(admin, none, {
+          missingReason: 'no_georeference',
+          heightM: 12,
+          sourceVersionId: version,
+          updatedAt: WRITTEN,
+        });
+
+        // A stored outline that is not the contract's form (the database checks only its type and size).
+        const broken = await addBuilding(admin, project, 'E broken');
+        await setShape(admin, broken, {
+          footprint: { type: 'Polygon', coordinates: [] },
+          sourceVersionId: version,
+          updatedAt: WRITTEN,
+        });
+
+        const byName = new Map((await buildings(project)).map((b) => [b.name, b]));
+
+        expect(byName.get('A slices')?.shape).toEqual({
+          footprint: SQUARE,
+          footprintSource: 'model',
+          footprintKind: 'outline',
+          footprintMissingReason: null,
+          sourceVersionId: version,
+          baseElevationM: null,
+          heightM: 10.8,
+          groundLevelElevationM: 0,
+          drawOffsetM: 0,
+          display: 'slices',
+          missing: ['base_elevation'],
+          updatedAt: WRITTEN,
+        });
+        expect(
+          byName.get('A slices')?.levels.map((l) => [l.name, l.slice, l.sliceMissing]),
+        ).toEqual([
+          ['L00', { bottomM: 0, topM: 3.6 }, null],
+          ['L01', { bottomM: 3.6, topM: 7.2 }, null],
+          ['L02', { bottomM: 7.2, topM: 10.8 }, null],
+        ]);
+
+        expect(byName.get('B block')?.shape).toMatchObject({
+          footprint: SQUARE,
+          footprintKind: 'bounding_box',
+          heightM: 9,
+          groundLevelElevationM: null,
+          drawOffsetM: 0,
+          display: 'block',
+          missing: ['base_elevation', 'level_elevation'],
+        });
+        expect(byName.get('B block')?.levels[0]).toMatchObject({
+          slice: null,
+          sliceMissing: 'elevation',
+        });
+
+        expect(byName.get('C outline')?.shape).toMatchObject({
+          footprint: SQUARE,
+          heightM: null,
+          display: 'outline',
+          missing: ['base_elevation', 'height'],
+        });
+
+        expect(byName.get('D none')?.shape).toEqual({
+          footprint: null,
+          footprintSource: null,
+          footprintKind: null,
+          footprintMissingReason: 'no_georeference',
+          sourceVersionId: version,
+          baseElevationM: null,
+          heightM: 12,
+          groundLevelElevationM: null,
+          drawOffsetM: 0,
+          display: 'none',
+          missing: ['footprint', 'georeference', 'base_elevation'],
+          updatedAt: WRITTEN,
+        });
+
+        // Never a made-up box: the outline that cannot be drawn is answered as none, and the list still comes.
+        expect(byName.get('E broken')?.shape).toMatchObject({
+          footprint: null,
+          footprintSource: null,
+          footprintKind: null,
+          footprintMissingReason: 'geometry_invalid',
+          display: 'none',
+        });
+      });
+
+      it('a sync, then a read: new levels give new slices, and the stored shape stays (P2-48a)', async () => {
+        const project = await addProject(admin, 'P2-48a sync then read');
+        const tower = await addBuilding(admin, project, 'Tower');
+        const model = await addModel(admin, project, { name: 'Tower model', buildingId: tower });
+        const v1 = await addVersion(admin, project, model, { versionNo: 1 });
+        const l0 = await addLevel(admin, tower, { name: 'L00', sortOrder: 1, elevationM: 0 });
+        const l1 = await addLevel(admin, tower, {
+          name: 'L01',
+          sortOrder: 2,
+          elevationM: 3.6,
+          heightM: 3.6,
+        });
+        const read = async () => (await buildings(project))[0]!;
+
+        const before = await read();
+        expect(before.shape.footprintMissingReason).toBe('not_read_yet');
+        expect(before.levels.map((l) => [l.elevationSource, l.slice])).toEqual([
+          ['model', { bottomM: 0, topM: 3.6 }],
+          ['model', { bottomM: 3.6, topM: 7.2 }],
+        ]);
+
+        // The worker writes the shape of version 1.
+        await setShape(admin, tower, {
+          footprint: {
+            type: 'Polygon',
+            coordinates: [
+              [
+                [55.1, 25.1],
+                [55.1005, 25.1],
+                [55.1005, 25.1003],
+                [55.1, 25.1],
+              ],
+            ],
+          },
+          heightM: 7.2,
+          sourceVersionId: v1,
+          updatedAt: '2027-01-11T08:42:00.000Z',
+        });
+        expect((await read()).shape).toMatchObject({ display: 'slices', sourceVersionId: v1 });
+
+        // A newer version becomes current and its levels are written: one floor more, the old top floor gone.
+        await admin.query(`UPDATE bim.model_version SET status = 'superseded' WHERE id = $1`, [v1]);
+        await addVersion(admin, project, model, {
+          versionNo: 2,
+          readyAt: '2027-01-12T05:00:00.000Z',
+        });
+        await admin.query(`UPDATE core.level SET retired_at = now() WHERE id = $1`, [l1]);
+        await addLevel(admin, tower, { name: 'L01', sortOrder: 2, elevationM: 4.2 });
+        await addLevel(admin, tower, { name: 'L02', sortOrder: 3, elevationM: 8.4 });
+
+        const after = await read();
+        // The slices are those of the new levels. The last floor has no own height: the building's stored top
+        // (0 + 7.2) is not above it, so it has no slice. Nothing is stretched.
+        expect(after.levels.map((l) => [l.id === l0, l.name, l.slice, l.sliceMissing])).toEqual([
+          [true, 'L00', { bottomM: 0, topM: 4.2 }, null],
+          [false, 'L01', { bottomM: 4.2, topM: 8.4 }, null],
+          [false, 'L02', null, 'height'],
+        ]);
+        // The shape is still the one read from version 1, and says so.
+        expect(after.shape).toMatchObject({
+          sourceVersionId: v1,
+          heightM: 7.2,
+          display: 'slices',
+          missing: ['base_elevation', 'top_level_height'],
+        });
       });
 
       it('answers an empty list for a project with no building', async () => {

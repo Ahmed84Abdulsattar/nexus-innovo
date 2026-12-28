@@ -2,9 +2,8 @@ import { buildingShapeSchema, type LevelPlan } from '@nexus/shared';
 import { describe, expect, it } from 'vitest';
 import { etagOf, ifNoneMatchHits } from '../src/common/http/conditional-get.js';
 import {
-  groundLevelElevationOf,
-  shapeNotWorkedOut,
-  sliceNotWorkedOut,
+  buildingShapeOf,
+  type StoredBuildingShape,
 } from '../src/modules/spatial/building-shape.js';
 import { levelPlanOf, NoPlanLinks, type PlanLinks } from '../src/modules/spatial/level-plan.js';
 
@@ -80,52 +79,287 @@ describe('levelPlanOf: the 2D plan of a level, or why it has none', () => {
   });
 });
 
-describe('the shape and the slices until P2-48a works them out', () => {
-  it('is the contract\'s "not read yet" shape, and a valid one', () => {
-    const shape = shapeNotWorkedOut([0, 3.6]);
+describe('buildingShapeOf: the stored shape of a building, and its slices (P2-48a)', () => {
+  const SQUARE = {
+    type: 'Polygon',
+    coordinates: [
+      [
+        [55.262, 25.045],
+        [55.2625, 25.045],
+        [55.2625, 25.0453],
+        [55.262, 25.0453],
+        [55.262, 25.045],
+      ],
+    ],
+  };
+  const WRITTEN = new Date('2027-01-11T08:42:00.000Z');
+  const NOTHING: StoredBuildingShape = {
+    footprint: null,
+    footprint_source: null,
+    footprint_kind: null,
+    footprint_missing_reason: null,
+    base_elevation_m: null,
+    height_m: null,
+    shape_updated_at: null,
+    shape_source_version_id: null,
+  };
+  const OUTLINE: StoredBuildingShape = {
+    ...NOTHING,
+    footprint: SQUARE,
+    footprint_source: 'model',
+    footprint_kind: 'outline',
+    height_m: '10.80',
+    shape_updated_at: WRITTEN,
+    shape_source_version_id: VERSION,
+  };
+  const THREE = [
+    { elevationM: 0, heightM: null },
+    { elevationM: 3.6, heightM: null },
+    { elevationM: 7.2, heightM: null },
+  ];
+
+  it('gives a stored outline as stored, with its kind, version and time, and the slices', () => {
+    const { shape, slices } = buildingShapeOf(OUTLINE, THREE);
     expect(buildingShapeSchema.parse(shape)).toEqual(shape);
-    expect(shape).toMatchObject({
+    expect(shape).toEqual({
+      footprint: SQUARE,
+      footprintSource: 'model',
+      footprintKind: 'outline',
+      footprintMissingReason: null,
+      sourceVersionId: VERSION,
+      baseElevationM: null,
+      heightM: 10.8,
+      groundLevelElevationM: 0,
+      drawOffsetM: 0,
+      display: 'slices',
+      missing: ['base_elevation'],
+      updatedAt: '2027-01-11T08:42:00.000Z',
+    });
+    expect(slices).toEqual([
+      { slice: { bottomM: 0, topM: 3.6 }, sliceMissing: null },
+      { slice: { bottomM: 3.6, topM: 7.2 }, sliceMissing: null },
+      // The last floor is closed by the building's top: the ground level plus the stored height.
+      { slice: { bottomM: 7.2, topM: 10.8 }, sliceMissing: null },
+    ]);
+  });
+
+  it('the four display values come from what is stored', () => {
+    const display = (stored: StoredBuildingShape, levels = THREE) =>
+      buildingShapeOf(stored, levels).shape.display;
+    expect(display(NOTHING)).toBe('none');
+    expect(display({ ...OUTLINE, height_m: null }, [])).toBe('outline');
+    expect(display(OUTLINE, [])).toBe('block');
+    expect(display(OUTLINE)).toBe('slices');
+    // A bounding box is an outline too; its kind is given as stored.
+    expect(buildingShapeOf({ ...OUTLINE, footprint_kind: 'bounding_box' }, []).shape).toMatchObject(
+      {
+        footprintKind: 'bounding_box',
+        display: 'block',
+      },
+    );
+  });
+
+  it('no stored outline and no stored reason is not_read_yet: no version, no time, never a box', () => {
+    const { shape, slices } = buildingShapeOf(NOTHING, THREE);
+    expect(buildingShapeSchema.parse(shape)).toEqual(shape);
+    expect(shape).toEqual({
       footprint: null,
+      footprintSource: null,
+      footprintKind: null,
       footprintMissingReason: 'not_read_yet',
       sourceVersionId: null,
-      updatedAt: null,
       baseElevationM: null,
       heightM: null,
       groundLevelElevationM: 0,
+      drawOffsetM: 0,
       display: 'none',
-      drawOffsetM: 0,
-      missing: ['footprint', 'base_elevation', 'height'],
+      missing: ['footprint', 'base_elevation', 'height', 'top_level_height'],
+      updatedAt: null,
     });
-    expect(Object.is(shape.drawOffsetM, -0)).toBe(false);
+    // The slices feed the floor list also when nothing is drawn. Each has a slice or a reason, never neither.
+    expect(slices).toEqual([
+      { slice: { bottomM: 0, topM: 3.6 }, sliceMissing: null },
+      { slice: { bottomM: 3.6, topM: 7.2 }, sliceMissing: null },
+      { slice: null, sliceMissing: 'height' },
+    ]);
   });
 
-  it('works out the ground level and the draw offset from the stored levels (no base is known)', () => {
-    // The smallest elevation at or above 0, by elevation and not by order; a level with no elevation is skipped.
-    expect(groundLevelElevationOf([7.2, null, -3.5, 3.6])).toBe(3.6);
-    expect(groundLevelElevationOf([-3.5, -7])).toBeNull();
-    expect(groundLevelElevationOf([null])).toBeNull();
-    expect(groundLevelElevationOf([])).toBeNull();
-    expect(groundLevelElevationOf([12.345678])).toBe(12.35);
+  it('gives each stored reason as stored, with the version and the time of that write', () => {
+    for (const reason of [
+      'no_georeference',
+      'outline_not_readable',
+      'geometry_invalid',
+      'too_far_from_project',
+    ] as const) {
+      const { shape } = buildingShapeOf(
+        {
+          ...NOTHING,
+          footprint_missing_reason: reason,
+          height_m: '9.00',
+          shape_updated_at: WRITTEN,
+          shape_source_version_id: VERSION,
+        },
+        [],
+      );
+      expect(buildingShapeSchema.parse(shape)).toEqual(shape);
+      expect(shape).toMatchObject({
+        footprint: null,
+        footprintSource: null,
+        footprintKind: null,
+        footprintMissingReason: reason,
+        sourceVersionId: VERSION,
+        updatedAt: '2027-01-11T08:42:00.000Z',
+        // The height is stored also when there is no outline. Nothing is drawn.
+        heightM: 9,
+        display: 'none',
+      });
+      expect(shape.missing.includes('georeference')).toBe(reason === 'no_georeference');
+      expect(shape.missing).toContain('footprint');
+    }
+  });
 
-    // Survey heights: the ground level stands on the ground of the map.
-    const survey = shapeNotWorkedOut([104.5, 108.1, 100.9]);
-    expect(survey).toMatchObject({ groundLevelElevationM: 100.9, drawOffsetM: -100.9 });
-    expect(buildingShapeSchema.parse(survey)).toEqual(survey);
-    // No level at or above 0: no ground level, and nothing is moved.
-    expect(shapeNotWorkedOut([-3.5])).toMatchObject({
-      groundLevelElevationM: null,
-      drawOffsetM: 0,
+  it('a reason the contract does not know, and a stored not_read_yet, are answered as not_read_yet', () => {
+    for (const reason of ['made_up', 'not_read_yet', '']) {
+      const { shape } = buildingShapeOf(
+        { ...NOTHING, footprint_missing_reason: reason, shape_updated_at: WRITTEN },
+        [],
+      );
+      expect(shape).toMatchObject({
+        footprintMissingReason: 'not_read_yet',
+        sourceVersionId: null,
+        updatedAt: null,
+      });
+    }
+  });
+
+  it("a stored outline that is not the contract's form is not drawn: geometry_invalid, the rest as stored", () => {
+    const open = {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [55.2, 25.0],
+          [55.3, 25.0],
+          [55.3, 25.1],
+        ],
+      ],
+    };
+    const bad: unknown[] = [
+      open,
+      { type: 'Polygon', coordinates: [] },
+      { type: 'Polygon' },
+      { type: 'MultiPolygon', coordinates: [[]] },
+      {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [555, 25],
+            [55.3, 25],
+            [55.3, 25.1],
+            [555, 25],
+          ],
+        ],
+      },
+      'Polygon',
+      7,
+    ];
+    for (const footprint of bad) {
+      const { shape } = buildingShapeOf({ ...OUTLINE, footprint }, THREE);
+      expect(buildingShapeSchema.parse(shape)).toEqual(shape);
+      expect(shape, JSON.stringify(footprint)).toMatchObject({
+        footprint: null,
+        footprintSource: null,
+        footprintKind: null,
+        footprintMissingReason: 'geometry_invalid',
+        sourceVersionId: VERSION,
+        updatedAt: '2027-01-11T08:42:00.000Z',
+        heightM: 10.8,
+        display: 'none',
+      });
+    }
+  });
+
+  it('names what it refused, for the log: the form of an outline apart from its source or kind', () => {
+    expect(buildingShapeOf(OUTLINE, THREE).refused).toEqual([]);
+    expect(buildingShapeOf(NOTHING, THREE).refused).toEqual([]);
+    expect(buildingShapeOf({ ...OUTLINE, footprint: 7 }, []).refused).toEqual(['footprint_form']);
+    expect(
+      buildingShapeOf({ ...NOTHING, footprint_missing_reason: 'made_up' }, []).refused,
+    ).toEqual(['footprint_missing_reason']);
+    expect(
+      buildingShapeOf(
+        { ...OUTLINE, footprint_kind: 'sketch', height_m: 'NaN', base_elevation_m: '10000.01' },
+        [],
+      ).refused,
+    ).toEqual(['footprint_source_or_kind', 'base_elevation_m', 'height_m']);
+  });
+
+  // P2-48a review, N2. The contract has no reason for "a sound outline of an unknown source or kind", and the
+  // database's CHECKs refuse such a row. If one is ever stored it is answered like an outline that cannot be
+  // used, `geometry_invalid`, and named apart in `refused`.
+  it('a sound outline whose source or kind the contract does not know is geometry_invalid too', () => {
+    for (const odd of [
+      { footprint_kind: 'sketch' },
+      { footprint_kind: null },
+      { footprint_source: 'drawn' },
+      { footprint_source: null },
+    ]) {
+      const { shape, refused } = buildingShapeOf({ ...OUTLINE, ...odd }, []);
+      expect(buildingShapeSchema.parse(shape)).toEqual(shape);
+      expect(shape, JSON.stringify(odd)).toMatchObject({
+        footprint: null,
+        footprintSource: null,
+        footprintKind: null,
+        footprintMissingReason: 'geometry_invalid',
+        display: 'none',
+      });
+      expect(refused).toEqual(['footprint_source_or_kind']);
+    }
+  });
+
+  it('a stored height or base outside the contract is answered as not known, never clipped', () => {
+    const { shape } = buildingShapeOf(
+      { ...OUTLINE, height_m: '1000.01', base_elevation_m: '10000.01' },
+      [],
+    );
+    expect(shape).toMatchObject({ heightM: null, baseElevationM: null, display: 'outline' });
+    expect(buildingShapeOf({ ...OUTLINE, height_m: '0.00' }, []).shape.heightM).toBeNull();
+    expect(buildingShapeOf({ ...OUTLINE, height_m: 'x' }, []).shape.heightM).toBeNull();
+    // PostgreSQL's numeric can hold NaN: not known, never a number in the answer.
+    expect(
+      buildingShapeOf({ ...OUTLINE, height_m: 'NaN', base_elevation_m: 'NaN' }, []).shape,
+    ).toMatchObject({ heightM: null, baseElevationM: null, display: 'outline' });
+    // Inside the bounds: as stored.
+    expect(
+      buildingShapeOf({ ...OUTLINE, height_m: '1000.00', base_elevation_m: '-1000.00' }, []).shape,
+    ).toMatchObject({ heightM: 1000, baseElevationM: -1000, drawOffsetM: -1000 });
+  });
+
+  it('a known base moves the draw offset and puts a basement below the ground', () => {
+    const levels = [
+      { elevationM: -3.2, heightM: null },
+      { elevationM: 0, heightM: 3.6 },
+    ];
+    expect(buildingShapeOf({ ...OUTLINE, base_elevation_m: '0.00' }, levels)).toMatchObject({
+      shape: { baseElevationM: 0, drawOffsetM: 0, missing: [] },
+      slices: [{ slice: { bottomM: -3.2, topM: 0 } }, { slice: { bottomM: 0, topM: 3.6 } }],
     });
-    expect(shapeNotWorkedOut([])).toMatchObject({ groundLevelElevationM: null, drawOffsetM: 0 });
+    expect(buildingShapeOf(OUTLINE, levels).slices[0]).toEqual({
+      slice: null,
+      sliceMissing: 'below_ground_unknown_base',
+    });
   });
 
-  it('lists level_elevation only when a live level has no elevation', () => {
-    expect(shapeNotWorkedOut([]).missing).not.toContain('level_elevation');
-    expect(shapeNotWorkedOut([0, null]).missing).toContain('level_elevation');
-  });
-
-  it('claims no slice and no reason', () => {
-    expect(sliceNotWorkedOut()).toEqual({ slice: null, sliceMissing: null });
+  it('survey heights do not float: the ground level stands on the ground', () => {
+    const { shape } = buildingShapeOf(NOTHING, [
+      { elevationM: 104.5, heightM: null },
+      { elevationM: 100.9, heightM: null },
+      { elevationM: null, heightM: null },
+    ]);
+    expect(shape).toMatchObject({ groundLevelElevationM: 100.9, drawOffsetM: -100.9 });
+    expect(shape.missing).toContain('level_elevation');
+    expect(
+      Object.is(buildingShapeOf(NOTHING, [{ elevationM: 0, heightM: null }]).shape.drawOffsetM, -0),
+    ).toBe(false);
   });
 });
 
