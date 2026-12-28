@@ -196,7 +196,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('zones read on PostgreSQL (P
     ]) {
       const res = await t.get(url(A, query));
       expect(res.statusCode, query).toBe(422);
+      // An error of a kept read is never kept, and has no tag.
       expect(res.headers['etag'], query).toBeUndefined();
+      expect(res.headers['cache-control'], query).toBe('no-store');
     }
   });
 
@@ -232,6 +234,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('zones read on PostgreSQL (P
         const res = await t.get(url(project), 'project_manager');
         expect(res.statusCode, name).toBe(404);
         expect(problem(res), name).toEqual(problem(unknown));
+        expect(res.headers['cache-control'], name).toBe('no-store');
+        expect(res.headers['etag'], name).toBeUndefined();
       }
       expect((await t.get(url(A), 'viewer')).statusCode).toBe(404);
       expect((await t.get(url(RETIRED))).statusCode).toBe(404);
@@ -246,6 +250,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('zones read on PostgreSQL (P
         const off = await t.get(url(A));
         expect(off.statusCode).toBe(404);
         expect(problem(off)).toEqual(problem(await t.get(url(NO_SUCH))));
+        // From the handler, as from the guard: not kept, no tag.
+        expect(off.headers['cache-control']).toBe('no-store');
+        expect(off.headers['etag']).toBeUndefined();
       } finally {
         await setSiteLayoutFlag(admin, true);
       }
@@ -281,6 +288,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('zones read on PostgreSQL (P
     expect(again.statusCode).toBe(304);
     expect(again.body).toBe('');
     expect(again.headers['etag']).toBe(etag);
+    // HEAD is answered as GET, without the body.
+    const head = await t.app.inject({
+      method: 'HEAD',
+      url: url(A),
+      headers: { authorization: `Bearer ${t.tokens['admin']}` },
+    });
+    expect(head.statusCode).toBe(200);
+    expect(head.body).toBe('');
+    expect(head.headers['etag']).toBe(etag);
     // Another filter is another answer: the tag of the whole list does not match it.
     expect((await send('?scope=site')).statusCode).toBe(200);
     // A matching tag never opens what the caller may not read.

@@ -79,6 +79,9 @@ export class PostgresBuildingsRepository implements BuildingsRepository {
       return null;
     }
     // One query for the buildings and one for all their levels, whatever their number (never one per building).
+    // The gate above and these reads are separate statements with no shared snapshot: a sync that commits between
+    // them can give a level whose building is not in the list (it is then left out below) or a building without
+    // its newest levels. The next read is whole again, and the ETag differs, so nothing stale is kept.
     const [buildingRows, levelRows, links] = await Promise.all([
       this.buildingRows(access, projectId),
       this.levelRows(access, projectId),

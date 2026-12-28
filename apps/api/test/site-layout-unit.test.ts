@@ -1,7 +1,11 @@
 import { buildingShapeSchema, type LevelPlan } from '@nexus/shared';
 import { describe, expect, it } from 'vitest';
 import { etagOf, ifNoneMatchHits } from '../src/common/http/conditional-get.js';
-import { shapeNotWorkedOut, sliceNotWorkedOut } from '../src/modules/spatial/building-shape.js';
+import {
+  groundLevelElevationOf,
+  shapeNotWorkedOut,
+  sliceNotWorkedOut,
+} from '../src/modules/spatial/building-shape.js';
 import { levelPlanOf, NoPlanLinks, type PlanLinks } from '../src/modules/spatial/level-plan.js';
 
 /** P2-09: the pure parts of the site layout reads. The routes themselves are in site-layout-db.test.ts. */
@@ -85,10 +89,34 @@ describe('the shape and the slices until P2-48a works them out', () => {
       footprintMissingReason: 'not_read_yet',
       sourceVersionId: null,
       updatedAt: null,
+      baseElevationM: null,
+      heightM: null,
+      groundLevelElevationM: 0,
       display: 'none',
       drawOffsetM: 0,
       missing: ['footprint', 'base_elevation', 'height'],
     });
+    expect(Object.is(shape.drawOffsetM, -0)).toBe(false);
+  });
+
+  it('works out the ground level and the draw offset from the stored levels (no base is known)', () => {
+    // The smallest elevation at or above 0, by elevation and not by order; a level with no elevation is skipped.
+    expect(groundLevelElevationOf([7.2, null, -3.5, 3.6])).toBe(3.6);
+    expect(groundLevelElevationOf([-3.5, -7])).toBeNull();
+    expect(groundLevelElevationOf([null])).toBeNull();
+    expect(groundLevelElevationOf([])).toBeNull();
+    expect(groundLevelElevationOf([12.345678])).toBe(12.35);
+
+    // Survey heights: the ground level stands on the ground of the map.
+    const survey = shapeNotWorkedOut([104.5, 108.1, 100.9]);
+    expect(survey).toMatchObject({ groundLevelElevationM: 100.9, drawOffsetM: -100.9 });
+    expect(buildingShapeSchema.parse(survey)).toEqual(survey);
+    // No level at or above 0: no ground level, and nothing is moved.
+    expect(shapeNotWorkedOut([-3.5])).toMatchObject({
+      groundLevelElevationM: null,
+      drawOffsetM: 0,
+    });
+    expect(shapeNotWorkedOut([])).toMatchObject({ groundLevelElevationM: null, drawOffsetM: 0 });
   });
 
   it('lists level_elevation only when a live level has no elevation', () => {

@@ -92,8 +92,10 @@ export class PostgresModelsRepository implements ModelsRepository {
           kind: r.kind,
           // The model's building while that building is live; a site model has none.
           buildingId: r.building_id,
-          buildingCount: r.building_id === null ? 0 : 1,
-          levelCount: r.level_count,
+          // The counts are known only through the model's own live building. Without one (a site model, or a
+          // building that is retired) they are not known, and the contract lets them be left out: never a 0 that
+          // would read as "this model has no building" (Q536).
+          ...(r.building_id === null ? {} : { buildingCount: 1, levelCount: r.level_count }),
           currentVersion: {
             id: r.version_id,
             versionNo: r.version_no,

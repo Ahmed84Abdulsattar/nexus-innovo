@@ -92,12 +92,12 @@ export async function applySecurity(app: NestFastifyApplication, config: AppConf
     referrerPolicy: { policy: 'no-referrer' },
   });
 
-  // Per-address flood guard, before routing, body parsing and any guard, so it also covers unknown
-  // paths, oversized bodies and bad tokens. The thrown 429 goes through ProblemJsonFilter.
   // The ETag and the 304 of the reads marked @ConditionalGet (conditional-get.ts). Here, so that main.ts and every
   // test app get it with the same call.
   applyConditionalGet(app);
 
+  // Per-address flood guard, before routing, body parsing and any guard, so it also covers unknown
+  // paths, oversized bodies and bad tokens. The thrown 429 goes through ProblemJsonFilter.
   const ipLimiter = new IpRateLimiter(config.http.rateLimit.ipPerMinute);
   app
     .getHttpAdapter()
