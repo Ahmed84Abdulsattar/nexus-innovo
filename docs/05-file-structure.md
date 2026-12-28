@@ -174,7 +174,7 @@ nexus/
 │   │   │       ├── equipment/        # equipment table of a project (S6-01)
 │   │   │       ├── device-card/      # GET /v1/assets/{id}: device card with values, position and observed status timeline (S6-02)
 │   │   │       ├── portfolio/        # projects, districts, summary tiles
-│   │   │       ├── spatial/          # buildings, levels, zones: the read side of the site layout (P2-09: GET /v1/projects/{id}/buildings).
+│   │   │       ├── spatial/          # buildings, levels, zones: the read side of the site layout (P2-09: GET /v1/projects/{id}/buildings; P2-31: GET /v1/projects/{id}/zones).
 │   │   │       │                     #   level-plan.ts is the seam for the 2D plan links (P2-28, P2-50), building-shape.ts reads the stored shape and works out the slices with workOutBuildingShape of packages/shared (schemas/spatial-shape.ts, P2-48a)
 │   │   │       ├── bim/              # phase 2: the model registry, read only (P2-09: GET /v1/projects/{id}/models; current-version.ts says which version is current)
 │   │   │       │   └── autodesk/     # ADR 0025 (planned, P2-38): the viewer token cache, the timeout and the 503 only.

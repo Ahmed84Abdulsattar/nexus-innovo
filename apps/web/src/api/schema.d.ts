@@ -865,6 +865,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/projects/{projectId}/zones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Zones of a project with their boundaries. */
+        get: operations["listZones"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/projects/{projectId}/models": {
         parameters: {
             query?: never;
@@ -2578,6 +2595,22 @@ export interface components {
                     } | null;
                     sliceMissing: ("elevation" | "below_ground_unknown_base" | "next_level_unknown" | "same_elevation" | "height") | null;
                 }[];
+            }[];
+        };
+        ZoneListDto_Output: {
+            items: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                kind: string | null;
+                levelId: string | null;
+                buildingId: string | null;
+                boundary: ({
+                    /** @enum {string} */
+                    type: "Polygon" | "MultiPolygon";
+                } & {
+                    [key: string]: unknown;
+                }) | null;
             }[];
         };
         ModelListDto_Output: {
@@ -6374,6 +6407,77 @@ export interface operations {
             };
             /** @description Not found, or out of the caller's project scope. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listZones: {
+        parameters: {
+            query?: {
+                levelId?: string;
+                scope?: "all" | "site" | "level";
+            };
+            header?: {
+                /** @description The `ETag` of the answer the caller holds. A match answers 304 with no body. */
+                "If-None-Match"?: string;
+            };
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Zones. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ZoneListDto_Output"];
+                };
+            };
+            /** @description Not changed since the answer the `If-None-Match` tag names. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
