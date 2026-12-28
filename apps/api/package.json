@@ -14,6 +14,8 @@
     "test:perf": "vitest run --config vitest.perf.config.ts"
   },
   "dependencies": {
+    "@azure/identity": "catalog:",
+    "@azure/monitor-opentelemetry": "catalog:",
     "@fastify/cors": "catalog:",
     "@fastify/helmet": "catalog:",
     "@fastify/static": "catalog:",
@@ -23,6 +25,7 @@
     "@nestjs/swagger": "catalog:",
     "@nexus/db": "workspace:*",
     "@nexus/shared": "workspace:*",
+    "@opentelemetry/api": "catalog:",
     "jose": "catalog:",
     "kysely": "catalog:",
     "nestjs-zod": "catalog:",

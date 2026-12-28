@@ -414,6 +414,7 @@
 - **(a) asset events:**
   - `events.event e JOIN core.asset_project_period p ON p.asset_id = e.asset_id AND e.occurred_at >= p.valid_from AND (p.valid_to IS NULL OR e.occurred_at < p.valid_to) JOIN core.project pr ON pr.id = p.project_id`
   - filtered by `withProjectScope` on `p.project_id`, and `pr.retired_at IS NULL` unless the caller is an all-projects admin (`isAllProjectsAdmin`).
+  - Since P1-PERF-20K the retired rule is a filter for everybody but that admin, with the same rows: `(p.project_id IN (SELECT id FROM core.project WHERE retired_at IS NULL)) IS TRUE`, and no join to `core.project` (`inLiveProject`; the reason is in `06` §6, "the bell at the design target"). Branch (b) does the same on `e.project_id`.
 - **(b) site events:** `e.asset_id IS NULL AND e.project_id` in scope (same retired rule).
 - **(c) all-projects admin only:** asset events with no period at `occurred_at` (`NOT EXISTS` on the period), with `project: null`.
 

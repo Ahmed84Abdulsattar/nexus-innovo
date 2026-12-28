@@ -133,13 +133,13 @@ export function screenQueries(c: BenchContext): ScreenQuery[] {
               (SELECT e.id, e.occurred_at, e.category, e.message, pp.project_id FROM events.event e
                  JOIN core.asset_project_period pp ON pp.asset_id = e.asset_id
                       AND e.occurred_at >= pp.valid_from AND (pp.valid_to IS NULL OR e.occurred_at < pp.valid_to)
-                 JOIN core.project pr ON pr.id = pp.project_id AND pr.retired_at IS NULL
-                WHERE pp.project_id = ${q(c.projectId)} AND e.occurred_at >= now() - interval '7 days' AND e.occurred_at < now()
+                WHERE (pp.project_id IN (SELECT lp.id FROM core.project lp WHERE lp.retired_at IS NULL)) IS TRUE
+                  AND pp.project_id = ${q(c.projectId)} AND e.occurred_at >= now() - interval '7 days' AND e.occurred_at < now()
                 ORDER BY e.occurred_at DESC, e.id DESC LIMIT 51)
               UNION ALL
               (SELECT e.id, e.occurred_at, e.category, e.message, e.project_id FROM events.event e
-                 JOIN core.project pr ON pr.id = e.project_id AND pr.retired_at IS NULL
-                WHERE e.asset_id IS NULL AND e.project_id = ${q(c.projectId)}
+                WHERE (e.project_id IN (SELECT lp.id FROM core.project lp WHERE lp.retired_at IS NULL)) IS TRUE
+                  AND e.asset_id IS NULL AND e.project_id = ${q(c.projectId)}
                   AND e.occurred_at >= now() - interval '7 days' AND e.occurred_at < now()
                 ORDER BY e.occurred_at DESC, e.id DESC LIMIT 51)) u
             ORDER BY occurred_at DESC, id DESC LIMIT 51`,
@@ -152,13 +152,13 @@ export function screenQueries(c: BenchContext): ScreenQuery[] {
               (SELECT e.id, e.occurred_at, e.category, e.message, pp.project_id FROM events.event e
                  JOIN core.asset_project_period pp ON pp.asset_id = e.asset_id
                       AND e.occurred_at >= pp.valid_from AND (pp.valid_to IS NULL OR e.occurred_at < pp.valid_to)
-                 JOIN core.project pr ON pr.id = pp.project_id AND pr.retired_at IS NULL
-                WHERE e.occurred_at >= now() - interval '7 days' AND e.occurred_at < now()
+                WHERE (pp.project_id IN (SELECT lp.id FROM core.project lp WHERE lp.retired_at IS NULL)) IS TRUE
+                  AND e.occurred_at >= now() - interval '7 days' AND e.occurred_at < now()
                 ORDER BY e.occurred_at DESC, e.id DESC LIMIT 51)
               UNION ALL
               (SELECT e.id, e.occurred_at, e.category, e.message, e.project_id FROM events.event e
-                 JOIN core.project pr ON pr.id = e.project_id AND pr.retired_at IS NULL
-                WHERE e.asset_id IS NULL AND e.occurred_at >= now() - interval '7 days' AND e.occurred_at < now()
+                WHERE (e.project_id IN (SELECT lp.id FROM core.project lp WHERE lp.retired_at IS NULL)) IS TRUE
+                  AND e.asset_id IS NULL AND e.occurred_at >= now() - interval '7 days' AND e.occurred_at < now()
                 ORDER BY e.occurred_at DESC, e.id DESC LIMIT 51)) u
             ORDER BY occurred_at DESC, id DESC LIMIT 51`,
     },
@@ -169,8 +169,8 @@ export function screenQueries(c: BenchContext): ScreenQuery[] {
       sql: `SELECT e.id, e.occurred_at, e.category, e.message, pp.project_id FROM events.event e
               JOIN core.asset_project_period pp ON pp.asset_id = e.asset_id
                    AND e.occurred_at >= pp.valid_from AND (pp.valid_to IS NULL OR e.occurred_at < pp.valid_to)
-              JOIN core.project pr ON pr.id = pp.project_id AND pr.retired_at IS NULL
-             WHERE e.asset_id = ${q(c.assetId)} AND e.occurred_at >= now() - interval '7 days' AND e.occurred_at < now()
+             WHERE (pp.project_id IN (SELECT lp.id FROM core.project lp WHERE lp.retired_at IS NULL)) IS TRUE
+               AND e.asset_id = ${q(c.assetId)} AND e.occurred_at >= now() - interval '7 days' AND e.occurred_at < now()
              ORDER BY e.occurred_at DESC, e.id DESC LIMIT 11`,
     },
     {
@@ -181,9 +181,9 @@ export function screenQueries(c: BenchContext): ScreenQuery[] {
               (SELECT e.id FROM events.event e
                  JOIN core.asset_project_period pp ON pp.asset_id = e.asset_id
                       AND e.occurred_at >= pp.valid_from AND (pp.valid_to IS NULL OR e.occurred_at < pp.valid_to)
-                 JOIN core.project pr ON pr.id = pp.project_id AND pr.retired_at IS NULL
                  LEFT JOIN events.read_marker rm ON rm.user_id = ${q(c.userId)}::uuid AND rm.project_id = pp.project_id
-                WHERE pp.project_id IN (SELECT access.user_project_ids(${q(c.userId)}::uuid, ARRAY[${q(c.groupId)}]::uuid[]))
+                WHERE (pp.project_id IN (SELECT lp.id FROM core.project lp WHERE lp.retired_at IS NULL)) IS TRUE
+                  AND pp.project_id IN (SELECT access.user_project_ids(${q(c.userId)}::uuid, ARRAY[${q(c.groupId)}]::uuid[]))
                   AND e.occurred_at >= now() - interval '30 days'
                   AND e.category = ANY(ARRAY['fault','violation','maintenance'])
                   AND e.received_at > COALESCE(rm.read_before, '-infinity'::timestamptz)
@@ -191,9 +191,9 @@ export function screenQueries(c: BenchContext): ScreenQuery[] {
                                   AND r.event_id = e.id AND r.occurred_at = e.occurred_at))
               UNION ALL
               (SELECT e.id FROM events.event e
-                 JOIN core.project pr ON pr.id = e.project_id AND pr.retired_at IS NULL
                  LEFT JOIN events.read_marker rm ON rm.user_id = ${q(c.userId)}::uuid AND rm.project_id = e.project_id
                 WHERE e.asset_id IS NULL
+                  AND (e.project_id IN (SELECT lp.id FROM core.project lp WHERE lp.retired_at IS NULL)) IS TRUE
                   AND e.project_id IN (SELECT access.user_project_ids(${q(c.userId)}::uuid, ARRAY[${q(c.groupId)}]::uuid[]))
                   AND e.occurred_at >= now() - interval '30 days'
                   AND e.category = ANY(ARRAY['fault','violation','maintenance'])

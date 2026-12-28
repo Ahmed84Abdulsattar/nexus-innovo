@@ -230,6 +230,16 @@ jobs:
           grep -i '^content-security-policy:' <<< "$headers" | grep -F "$API_ORIGIN" > /dev/null
           grep -i '^cache-control:.*no-cache' <<< "$headers" > /dev/null
           grep -i '^x-content-type-options: nosniff' <<< "$headers" > /dev/null
+          # No page may be framed (L8)...
+          grep -i '^content-security-policy:' <<< "$headers" | grep -F "frame-ancestors 'none'" > /dev/null
+          grep -i '^x-frame-options: deny' <<< "$headers" > /dev/null
+          # ...but the empty redirect page of the silent sign-in renewal, and only by Nexus itself.
+          redirect=$(curl --silent --show-error --fail --head --retry 5 --retry-all-errors "https://$host/auth-redirect.html" | tr -d '\r')
+          policy=$(grep -i '^content-security-policy:' <<< "$redirect")
+          grep -F "default-src 'none'" <<< "$policy" > /dev/null
+          grep -F "frame-ancestors 'self'" <<< "$policy" > /dev/null
+          grep -i '^x-frame-options: sameorigin' <<< "$redirect" > /dev/null
+          grep -i '^cache-control:.*no-store' <<< "$redirect" > /dev/null
 
       # Only a whole release that worked leaves this file, and prod accepts nothing else.
       - name: Keep the digests for prod

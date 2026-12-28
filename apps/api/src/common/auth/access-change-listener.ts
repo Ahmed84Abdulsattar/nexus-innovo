@@ -7,7 +7,7 @@ import {
   type OnApplicationBootstrap,
   type OnApplicationShutdown,
 } from '@nestjs/common';
-import { assertDirectConnection } from '@nexus/db';
+import { assertDirectConnection, pgConnectionOptions } from '@nexus/db';
 import pg from 'pg';
 import { z } from 'zod';
 import { APP_CONFIG, type AppConfig } from '../../config/env.js';
@@ -97,7 +97,8 @@ export class AccessChangeListener implements OnApplicationBootstrap, OnApplicati
   private async connect(): Promise<void> {
     if (this.stopped) return;
     const client = new pg.Client({
-      connectionString: this.config.database.url,
+      // DATABASE_AUTH=entra: every (re)connect signs in with a fresh token of the managed identity.
+      ...pgConnectionOptions(this.config.database.url, { auth: this.config.database.auth }),
       application_name: 'nexus-api-listener',
       keepAlive: true,
       keepAliveInitialDelayMillis: 10_000,

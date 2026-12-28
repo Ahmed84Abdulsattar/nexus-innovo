@@ -10,7 +10,7 @@ export interface AllowedStatement {
 }
 
 const BOOTSTRAP =
-  'Bootstrap: creates the role only when it is missing. The same three roles are created by db/src/admin/migrate.ts.';
+  'Bootstrap: creates the role only when it is missing. The same three roles are created by db/src/admin/role-bootstrap.ts.';
 const DEFAULTS =
   'Only takes rights away: no default grants on what nexus_migrator creates. It acts in the current database.';
 const LOCAL_LOGIN =

@@ -7,6 +7,8 @@ import {
   cursorPageQuerySchema,
   healthLiveSchema,
   problemDetailsSchema,
+  PROJECT_TYPE_FILTER_MAX,
+  projectListQuerySchema,
   SOURCE_NAME_CURSOR_MAX,
   syncRunDetailsSchema,
 } from '../src/index.js';
@@ -37,6 +39,23 @@ describe('cursorPageQuerySchema (docs/10 paging)', () => {
     atMost(adminProjectListQuerySchema, 2048);
     atMost(adminSourceSiteListQuerySchema, SOURCE_NAME_CURSOR_MAX);
     atMost(adminAssetListQuerySchema, SOURCE_NAME_CURSOR_MAX);
+  });
+});
+
+describe('projectListQuerySchema (GET /v1/projects)', () => {
+  it('takes a type as long as a source site type (512 characters) and refuses one more', () => {
+    expect(PROJECT_TYPE_FILTER_MAX).toBe(512);
+    const atLimit = 'T'.repeat(512);
+    expect(projectListQuerySchema.parse({ type: atLimit }).type).toBe(atLimit);
+    expect(projectListQuerySchema.safeParse({ type: `${atLimit}T` }).success).toBe(false);
+    // The length is counted after trimming, as for every query text.
+    expect(projectListQuerySchema.parse({ type: ` ${atLimit} ` }).type).toBe(atLimit);
+  });
+
+  it('keeps the other text limits: q 100, state 40', () => {
+    expect(projectListQuerySchema.safeParse({ q: 'q'.repeat(100) }).success).toBe(true);
+    expect(projectListQuerySchema.safeParse({ q: 'q'.repeat(101) }).success).toBe(false);
+    expect(projectListQuerySchema.safeParse({ state: 's'.repeat(41) }).success).toBe(false);
   });
 });
 
