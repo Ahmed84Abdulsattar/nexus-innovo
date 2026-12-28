@@ -10,7 +10,8 @@ import { parse } from 'yaml';
  * The DTOs are made from the `@nexus/shared` zod schemas, and `packages/shared/test/phase2-contract.test.ts` holds
  * those against the examples and enums of the YAML. This test closes the last step: the operation itself (its id,
  * tag and parameters) and the form of its 200 answer (types, enums, properties and which of them are required).
- * It does not compare bounds, formats or descriptions, nor what is inside GeoJSON `coordinates`.
+ * It does not compare bounds, formats or descriptions, nor what is inside GeoJSON `coordinates` or a GeoJSON
+ * `boundary` (the plan names its kind in words, the code as the `type` enum).
  *
  * A task that builds a phase 2 route adds its path to BUILT.
  */
@@ -122,8 +123,13 @@ function formOf(node: unknown, doc: Doc, depth = 0): Form {
         name,
         // GeoJSON coordinates are compared as "an array" only: a position is a fixed pair, which the two files
         // write in different ways (`prefixItems` with `items: false`, or `items`). The shared zod schema holds
-        // their form, and the worker checks the geometry.
-        name === 'coordinates' ? { types: ['array'] } : formOf(child, doc, depth + 1),
+        // their form, and the worker checks the geometry. A GeoJSON `boundary` is compared as "an object or
+        // null" only: the plan names its kind in words, the code as the `type` enum of the shared schema.
+        name === 'coordinates'
+          ? { types: ['array'] }
+          : name === 'boundary'
+            ? { types: formOf(child, doc, depth + 1).types }
+            : formOf(child, doc, depth + 1),
       ]),
     );
     if (!own.types.includes('object')) own.types.push('object');
