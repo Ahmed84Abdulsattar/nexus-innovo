@@ -313,118 +313,128 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         )
       ).rows;
 
-    it('redaction on write: no position, coordinate text or withheld text reaches a row, sync_run, a metric or a log line', async () => {
-      const at = new Date(now - 30 * 60_000);
-      const events = [
-        hostile('car', 'asset', CAR, at),
-        hostile('dg', 'asset', DG, at),
-        hostile('unreviewed', 'asset', UNREVIEWED, at),
-        hostile('unknowncat', 'asset', UNKNOWN_CAT, at),
-        hostile('unknownasset', 'asset', '99999', at),
-        hostile('site', 'site', SITE, at),
-        hostile('gateway', 'gateway', 'GW-1', at),
-      ];
-      const { tick, metrics } = job(over(() => events));
-      for (let i = 0; i < 4; i++) expect(await tick()).toBe('ran');
+    it(
+      'redaction on write: no position, coordinate text or withheld text reaches a row, sync_run, a metric or a log line',
+      { repeats: 15 },
+      async () => {
+        const at = new Date(now - 30 * 60_000);
+        const events = [
+          hostile('car', 'asset', CAR, at),
+          hostile('dg', 'asset', DG, at),
+          hostile('unreviewed', 'asset', UNREVIEWED, at),
+          hostile('unknowncat', 'asset', UNKNOWN_CAT, at),
+          hostile('unknownasset', 'asset', '99999', at),
+          hostile('site', 'site', SITE, at),
+          hostile('gateway', 'gateway', 'GW-1', at),
+        ];
+        const { tick, metrics } = job(over(() => events));
+        for (let i = 0; i < 4; i++) expect(await tick()).toBe('ran');
 
-      const rows = await storedRows();
-      expect(rows.map((r) => r.external_id)).toEqual([
-        'car',
-        'dg',
-        'gateway',
-        'site',
-        'unknownasset',
-        'unknowncat',
-        'unreviewed',
-      ]);
-      for (const r of rows) {
-        if (r.external_id === 'dg') {
-          // Reviewed category: everything as reported (ADR 0015 section 7).
-          expect(r.payload.ruleParams.map((p) => p.param)).toEqual(['lat', 'long', 'temp']);
-          expect(r.message).toContain('SECRETMSG');
-          continue;
-        }
-        // Location not shown: no position element, no coordinate text, message and rule name withheld (a position
-        // element was removed), anywhere in the row. An unreviewed but KNOWN category and a resolved site keep an
-        // operator and unit that hold no coordinates (ADR 0015 section 7, Q87 interim rule); every other case loses
-        // them too.
-        const keepsOpUnit = r.external_id === 'unreviewed' || r.external_id === 'site';
-        expectNoLeak(r.row, `row ${r.external_id}`, [
-          'SECRETMSG',
-          'SECRETRULE',
-          'PRADO',
-          ...COORDS,
+        const rows = await storedRows();
+        expect(rows.map((r) => r.external_id)).toEqual([
+          'car',
+          'dg',
+          'gateway',
+          'site',
+          'unknownasset',
+          'unknowncat',
+          'unreviewed',
         ]);
-        if (!keepsOpUnit) expectNoLeak(r.row, `row ${r.external_id}`);
-        expect(r.payload.ruleParams.map((p) => p.param)).toEqual(['temp']);
-        expect(r.message).toBeNull();
-        expect(r.title).toBe('');
-        expect(r.payload).toMatchObject({ redaction: { positionParamsRemoved: 2 } });
-      }
-      // Withheld, unknown category and unresolved: operator and unit of every element are null too (Q87).
-      for (const id of ['car', 'unknowncat', 'unknownasset', 'gateway']) {
-        const temp = rows.find((r) => r.external_id === id)!.payload.ruleParams[0]!;
-        expect([id, temp.operator, temp.unit]).toEqual([id, null, null]);
-      }
+        for (const r of rows) {
+          if (r.external_id === 'dg') {
+            // Reviewed category: everything as reported (ADR 0015 section 7).
+            expect(r.payload.ruleParams.map((p) => p.param)).toEqual(['lat', 'long', 'temp']);
+            expect(r.message).toContain('SECRETMSG');
+            continue;
+          }
+          // Location not shown: no position element, no coordinate text, message and rule name withheld (a position
+          // element was removed), anywhere in the row. An unreviewed but KNOWN category and a resolved site keep an
+          // operator and unit that hold no coordinates (ADR 0015 section 7, Q87 interim rule); every other case loses
+          // them too.
+          const keepsOpUnit = r.external_id === 'unreviewed' || r.external_id === 'site';
+          expectNoLeak(r.row, `row ${r.external_id}`, [
+            'SECRETMSG',
+            'SECRETRULE',
+            'PRADO',
+            ...COORDS,
+          ]);
+          if (!keepsOpUnit) expectNoLeak(r.row, `row ${r.external_id}`);
+          expect(r.payload.ruleParams.map((p) => p.param)).toEqual(['temp']);
+          expect(r.message).toBeNull();
+          expect(r.title).toBe('');
+          expect(r.payload).toMatchObject({ redaction: { positionParamsRemoved: 2 } });
+        }
+        // Withheld, unknown category and unresolved: operator and unit of every element are null too (Q87).
+        for (const id of ['car', 'unknowncat', 'unknownasset', 'gateway']) {
+          const temp = rows.find((r) => r.external_id === id)!.payload.ruleParams[0]!;
+          expect([id, temp.operator, temp.unit]).toEqual([id, null, null]);
+        }
 
-      // sync_run (details and error), the warning metrics and every log line: counts and codes only.
-      const runs = await runRows();
-      expect(runs.length).toBeGreaterThan(0);
-      for (const r of runs) expect(eventsSyncDetailsSchema.safeParse(r.details).success).toBe(true);
-      expectNoLeak(runs, 'sync_run');
-      expectNoLeak(metrics, 'metrics');
-      expect(capture.lines.length).toBeGreaterThan(0);
-      expectNoLeak(capture.values, 'logs');
-      // The ids of the events and entities are not logged either (counts only).
-      expectNoLeak(capture.values, 'logs', ['99999', 'GW-1'], true);
-    });
+        // sync_run (details and error), the warning metrics and every log line: counts and codes only.
+        const runs = await runRows();
+        expect(runs.length).toBeGreaterThan(0);
+        for (const r of runs)
+          expect(eventsSyncDetailsSchema.safeParse(r.details).success).toBe(true);
+        expectNoLeak(runs, 'sync_run');
+        expectNoLeak(metrics, 'metrics');
+        expect(capture.lines.length).toBeGreaterThan(0);
+        expectNoLeak(capture.values, 'logs');
+        // The ids of the events and entities are not logged either (counts only).
+        expectNoLeak(capture.values, 'logs', ['99999', 'GW-1'], true);
+      },
+    );
 
-    it('the synthetic fixtures through the job: Car 46493 and DG 43512 (unreviewed) `lat` elements stored redacted, nothing in logs', async () => {
-      // The DG's category is not reviewed in this test: its `lat` element must go too.
-      await rig.admin.query(`UPDATE core.asset SET source_type_id = '999' WHERE external_id = $1`, [
-        DG,
-      ]);
-      const { connector } = createDatomsConnector({
-        env: { DATOMS_LIVE: 'false' },
-        maxShare: 1,
-        maxShareCeiling: 1,
-      });
-      const pages: SourceEvent[] = [];
-      for await (const p of connector.readEvents!({
-        from: new Date('2026-10-18T00:00:00.000Z'),
-        to: new Date('2026-10-18T12:00:00.000Z'),
-      })) {
-        pages.push(...p.events);
-      }
-      // Move the fixture events to the last hour so the job's own windows read them.
-      const shift = now - 60 * 60_000 - Date.parse('2026-10-18T12:00:00.000Z');
-      const moved = pages.map((e) => ({
-        ...e,
-        occurredAt: new Date(e.occurredAt.getTime() + shift),
-      }));
-      const withLat = moved.filter((e) => e.ruleParams.some((p) => p.param === 'lat'));
-      expect(new Set(withLat.map((e) => e.entityExternalId))).toEqual(new Set([CAR, DG]));
-      const { tick } = job(over(() => moved));
-      for (let i = 0; i < 4; i++) await tick();
-      const rows = await storedRows();
-      for (const e of withLat) {
-        const r = rows.find((x) => x.external_id === e.externalId)!;
-        expect(r.payload.ruleParams.some((p) => p.param === 'lat')).toBe(false);
-        expect(r.payload).toHaveProperty('redaction');
-      }
-      const latText = withLat.flatMap((e) =>
-        e.ruleParams.filter((p) => p.param === 'lat').map((p) => String(p.value)),
-      );
-      expect(latText.length).toBeGreaterThan(0);
-      // The fixture values are short (25.2), so a timestamp would hold them by chance: see leakSurface.
-      expectNoLeak(
-        rows.map((r) => r.row),
-        'rows',
-        latText,
-      );
-      expectNoLeak(capture.values, 'logs', latText);
-      expectNoLeak(await runRows(), 'sync_run', latText);
-    });
+    it(
+      'the synthetic fixtures through the job: Car 46493 and DG 43512 (unreviewed) `lat` elements stored redacted, nothing in logs',
+      { repeats: 15 },
+      async () => {
+        // The DG's category is not reviewed in this test: its `lat` element must go too.
+        await rig.admin.query(
+          `UPDATE core.asset SET source_type_id = '999' WHERE external_id = $1`,
+          [DG],
+        );
+        const { connector } = createDatomsConnector({
+          env: { DATOMS_LIVE: 'false' },
+          maxShare: 1,
+          maxShareCeiling: 1,
+        });
+        const pages: SourceEvent[] = [];
+        for await (const p of connector.readEvents!({
+          from: new Date('2026-10-18T00:00:00.000Z'),
+          to: new Date('2026-10-18T12:00:00.000Z'),
+        })) {
+          pages.push(...p.events);
+        }
+        // Move the fixture events to the last hour so the job's own windows read them.
+        const shift = now - 60 * 60_000 - Date.parse('2026-10-18T12:00:00.000Z');
+        const moved = pages.map((e) => ({
+          ...e,
+          occurredAt: new Date(e.occurredAt.getTime() + shift),
+        }));
+        const withLat = moved.filter((e) => e.ruleParams.some((p) => p.param === 'lat'));
+        expect(new Set(withLat.map((e) => e.entityExternalId))).toEqual(new Set([CAR, DG]));
+        const { tick } = job(over(() => moved));
+        for (let i = 0; i < 4; i++) await tick();
+        const rows = await storedRows();
+        for (const e of withLat) {
+          const r = rows.find((x) => x.external_id === e.externalId)!;
+          expect(r.payload.ruleParams.some((p) => p.param === 'lat')).toBe(false);
+          expect(r.payload).toHaveProperty('redaction');
+        }
+        const latText = withLat.flatMap((e) =>
+          e.ruleParams.filter((p) => p.param === 'lat').map((p) => String(p.value)),
+        );
+        expect(latText.length).toBeGreaterThan(0);
+        // The fixture values are short (25.2), so a timestamp would hold them by chance: see leakSurface.
+        expectNoLeak(
+          rows.map((r) => r.row),
+          'rows',
+          latText,
+        );
+        expectNoLeak(capture.values, 'logs', latText);
+        expectNoLeak(await runRows(), 'sync_run', latText);
+      },
+    );
 
     it('store through the job: a re-read writes nothing, unresolved is counted once, a later link fills once and keeps the redaction', async () => {
       // Inside the 15-minute lookback, so every poll reads them again.
