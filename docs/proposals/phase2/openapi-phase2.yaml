@@ -2021,7 +2021,9 @@ components:
         member (`bbox`, `crs`). The rings are in the RFC 7946 direction: outer rings counter-clockwise, holes
         clockwise. The worker makes sure of all this before it stores an outline. An outline with more points
         is simplified to 500, not refused. One that fails a check is not stored
-        (`footprintMissingReason: geometry_invalid`).
+        (`footprintMissingReason: geometry_invalid`). As a safety net the API checks this form again when it
+        reads: a stored outline that fails it is answered as no outline, with `geometry_invalid`. The worker
+        normally never stores one.
       oneOf:
         - type: object
           title: Polygon

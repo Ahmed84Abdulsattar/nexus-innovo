@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database } from '@nexus/db';
 import {
   ELEVATION_M_MAX,
@@ -14,7 +14,7 @@ import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
 import { projectModuleIsOpen } from '../../common/db/project-gate.js';
 import { CURRENT_VERSION_DELIVERIES, CURRENT_VERSION_STATUS } from '../bim/current-version.js';
-import { shapeNotWorkedOut, sliceNotWorkedOut } from './building-shape.js';
+import { buildingShapeOf } from './building-shape.js';
 import { levelPlanOf, PLAN_LINK_READER, type PlanLinkReader } from './level-plan.js';
 
 export const BUILDINGS_REPOSITORY = Symbol('BUILDINGS_REPOSITORY');
@@ -36,8 +36,12 @@ export interface BuildingsRepository {
 /** The bounds of a PostgreSQL `int`, which the contract gives `arcgisLevelValue` (`format: int32`). */
 const INT4_MAX = 2_147_483_647;
 
-/** A stored numeric as a number, or null. */
-const num = (value: string | null): number | null => (value === null ? null : Number(value));
+/** A stored numeric as a number, or null. PostgreSQL's numeric can hold NaN: that is "not known", so null. */
+function num(value: string | null): number | null {
+  if (value === null) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
 
 const isElevationSource = (value: string | null): value is ElevationSource =>
   (ELEVATION_SOURCES as readonly (string | null)[]).includes(value);
@@ -45,14 +49,19 @@ const isElevationSource = (value: string | null): value is ElevationSource =>
 /**
  * `elevationM` and `elevationSource` of a level, null together. The column has no bound of its own, so an elevation
  * outside the contract's range (100 km above or below zero) is answered as "not known": one bad row must not fail
- * the whole list, and such a value is never a real floor.
+ * the whole list, and such a value is never a real floor. The same for a stored NaN, which the column also takes.
  */
 function elevationOf(
   stored: string | null,
   source: string | null,
 ): Pick<Level, 'elevationM' | 'elevationSource'> {
   const elevationM = num(stored);
-  if (elevationM === null || Math.abs(elevationM) > ELEVATION_M_MAX || !isElevationSource(source)) {
+  if (
+    elevationM === null ||
+    !Number.isFinite(elevationM) ||
+    Math.abs(elevationM) > ELEVATION_M_MAX ||
+    !isElevationSource(source)
+  ) {
     return { elevationM: null, elevationSource: null };
   }
   return { elevationM, elevationSource: source };
@@ -67,6 +76,8 @@ function arcgisLevelValueOf(stored: string | null): number | null {
 
 @Injectable()
 export class PostgresBuildingsRepository implements BuildingsRepository {
+  private readonly logger = new Logger(PostgresBuildingsRepository.name);
+
   constructor(
     @Inject(DB) private readonly db: Database,
     @Inject(PLAN_LINK_READER) private readonly planLinks: PlanLinkReader,
@@ -99,24 +110,53 @@ export class PostgresBuildingsRepository implements BuildingsRepository {
       // A building has a model only when that model has a current version: the one the models list shows and
       // that a viewer can open.
       const currentVersionId = b.version_id;
-      const levels = (levelsOf.get(b.id) ?? []).map((l): Level => ({
-        id: l.id,
-        name: l.name,
+      const rows = levelsOf.get(b.id) ?? [];
+      // What the answer says about each level is also what the slices are worked out from: an elevation the
+      // answer gives as "not known" gives no slice.
+      const stored = rows.map((l) => ({
         ...elevationOf(l.elevation_m, l.elevation_source),
         heightM: num(l.height_m),
-        sortOrder: l.sort_order,
-        // `core.level.model_level_guid` is planned (P2-28's migration, Q507) and not in the schema yet, so no level
-        // has one stored: null, never a guess from the name. The task that adds the column reads it here.
-        modelLevelGuid: null,
-        ...levelPlanOf(currentVersionId, l.id, links),
-        arcgisLevelValue: arcgisLevelValueOf(l.arcgis_level_value),
-        ...sliceNotWorkedOut(),
       }));
+      // The shape columns as stored, and the slices worked out from the stored levels (P2-48a).
+      const { shape, slices, refused } = buildingShapeOf(b, stored);
+      // The safety nets (P2-48a review, N3): a stored value that the answer could not give as stored. One line
+      // per building, with the names of the columns and never a value.
+      const notAsStored: string[] = [...refused];
+      if (rows.some((l, i) => l.elevation_m !== null && stored[i]!.elevationM === null)) {
+        notAsStored.push('level.elevation_m');
+      }
+      if (rows.some((l, i) => l.height_m !== null && stored[i]!.heightM === null)) {
+        notAsStored.push('level.height_m');
+      }
+      if (notAsStored.length > 0) {
+        this.logger.warn(
+          `Building ${b.id}: stored values not answered as stored (${notAsStored.join(', ')})`,
+        );
+      }
+      const levels = rows.map((l, index): Level => {
+        const known = stored[index]!;
+        const slice = slices[index]!;
+        return {
+          id: l.id,
+          name: l.name,
+          elevationM: known.elevationM,
+          elevationSource: known.elevationSource,
+          heightM: known.heightM,
+          sortOrder: l.sort_order,
+          // `core.level.model_level_guid` is planned (P2-28's migration, Q507) and not in the schema yet, so no
+          // level has one stored: null, never a guess from the name. The task that adds the column reads it here.
+          modelLevelGuid: null,
+          ...levelPlanOf(currentVersionId, l.id, links),
+          arcgisLevelValue: arcgisLevelValueOf(l.arcgis_level_value),
+          slice: slice.slice,
+          sliceMissing: slice.sliceMissing,
+        };
+      });
       return {
         id: b.id,
         name: b.name,
         modelId: currentVersionId === null ? null : b.model_id,
-        shape: shapeNotWorkedOut(levels.map((l) => l.elevationM)),
+        shape,
         levels,
       };
     });
@@ -148,7 +188,21 @@ export class PostgresBuildingsRepository implements BuildingsRepository {
       access,
       'b.project_id',
     )
-      .select(['b.id', 'b.name', 'm.id as model_id', 'v.id as version_id'])
+      .select([
+        'b.id',
+        'b.name',
+        'm.id as model_id',
+        'v.id as version_id',
+        // The shape, as the worker stored it (P2-48a). The API reads these columns and writes none of them.
+        'b.footprint',
+        'b.footprint_source',
+        'b.footprint_kind',
+        'b.footprint_missing_reason',
+        'b.base_elevation_m',
+        'b.height_m',
+        'b.shape_updated_at',
+        'b.shape_source_version_id',
+      ])
       .orderBy('b.name')
       .orderBy('b.id')
       .execute();

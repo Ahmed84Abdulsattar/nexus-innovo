@@ -35,6 +35,50 @@ export function addBuilding(admin: pg.Client, projectId: string, name: string): 
   );
 }
 
+export interface ShapeInput {
+  /** A GeoJSON Polygon or MultiPolygon, or anything else the column takes. null = no outline. */
+  footprint?: unknown;
+  footprintKind?: 'outline' | 'bounding_box';
+  /** Why there is no outline. Only without a footprint. */
+  missingReason?:
+    'no_georeference' | 'outline_not_readable' | 'geometry_invalid' | 'too_far_from_project';
+  heightM?: number | null;
+  baseElevationM?: number | null;
+  /** The model version the shape was read from. */
+  sourceVersionId?: string | null;
+  updatedAt?: string | null;
+}
+
+/**
+ * Writes the shape columns of a building as the worker's shape job will (P2-48b): the outline with its kind and
+ * source, or the reason there is none, the height, the version and the time. An administrator session passes the
+ * source guard.
+ */
+export async function setShape(
+  admin: pg.Client,
+  buildingId: string,
+  shape: ShapeInput,
+): Promise<void> {
+  const footprint = shape.footprint ?? null;
+  await admin.query(
+    `UPDATE core.building
+        SET footprint = $2, footprint_source = $3, footprint_kind = $4, footprint_missing_reason = $5,
+            height_m = $6, base_elevation_m = $7, shape_source_version_id = $8, shape_updated_at = $9
+      WHERE id = $1`,
+    [
+      buildingId,
+      footprint === null ? null : JSON.stringify(footprint),
+      footprint === null ? null : 'model',
+      footprint === null ? null : (shape.footprintKind ?? 'outline'),
+      footprint === null ? (shape.missingReason ?? null) : null,
+      shape.heightM ?? null,
+      shape.baseElevationM ?? null,
+      shape.sourceVersionId ?? null,
+      shape.updatedAt ?? null,
+    ],
+  );
+}
+
 export interface LevelInput {
   name: string;
   sortOrder: number;
