@@ -160,6 +160,7 @@ nexus/
 │   │   │   │   │                     # conditional-get.ts (@ConditionalGet: ETag, 304, private no-cache; P2-09)
 │   │   │   │   ├── audit/            # AuditWriter (the one writer of audit.log, used by auth and modules), typed events, secret redaction; the read endpoint is modules/audit/
 │   │   │   │   ├── paging/           # cursor paging helpers
+│   │   │   │   ├── text/             # clip-text.ts (P2-03): cut stored text to an answer's bound, never half a surrogate pair
 │   │   │   │   └── logging/
 │   │   │   └── modules/
 │   │   │       ├── access/           # me, users, roles, group mappings, project access
@@ -168,6 +169,8 @@ nexus/
 │   │   │       ├── admin-link-todos/ # /v1/admin/link-todo: list, confirm a suggestion, dismiss (S3-02, ADR 0012), and /admin/source-sites (D21-06g; retire a site, D21-06j)
 │   │   │       ├── audit/
 │   │   │       ├── project-summary/  # live project state (S4-03): equipment and energy summaries, project asset list, freshness and location-privacy settings
+│   │   │       ├── modules/          # phase 2 (P2-03): GET /projects/{id}/modules and /overview; freshness.ts is the one copy of the
+│   │   │       │                     #   stale and live rule; module-summaries.ts is the provider interface each feature module fills
 │   │   │       ├── equipment/        # equipment table of a project (S6-01)
 │   │   │       ├── device-card/      # GET /v1/assets/{id}: device card with values, position and observed status timeline (S6-02)
 │   │   │       ├── portfolio/        # projects, districts, summary tiles
@@ -228,6 +231,8 @@ nexus/
 │           │   ├── live-poll.job.ts        # 60 s default, per asset type: BULK endpoint only (ADR 0010) →
 │           │   │                           #   packets, latest values, parameters (events: events-sync)
 │           │   ├── asset-state.job.ts      # 60 s + after each catalogue sync: status and location from the Asset List
+│           │   ├── module-freshness.step.ts # P2-03: after each poll and catalogue sync, ONE statement keeps the equipment and
+│           │   │                           #   energy rows of core.project_module (no DATOMS call)
 │           │   ├── events-sync.job.ts      # 60 s x the events slow-down: Customer Events (ADR 0015), own 403 switch-off
 │           │   ├── datoms-auth-gate.ts     # one 15-minute pause for all DATOMS jobs after a 401, or a 403 of the Asset List / bulk
 │           │   │                           #   (an events 403 stops only events-sync)
@@ -292,12 +297,27 @@ nexus/
 │   │   │   │   └── fixtures/         # synthetic answers: trips, manpower, cameras, Autodesk-shaped model source
 │   │   │   └── test/                 # incl. daily-fact-page.guard.test.ts (the type-level guard) and contract-synthetic.test.ts
 │   │   ├── datoms/                   # DatomsConnector implements SourceConnector using datoms-client; createDatomsConnector (live or fixtures)
-│   │   └── autodesk-forma/           # phase 2 (planned, P2-29): ALL Autodesk knowledge lives here. ModelSourceConnector for the worker
-│   │                                 #   (hubs, projects, folders, versions, a version's manifest, sheets and views, AECModelData levels).
-│   │                                 #   Also exports the Autodesk sign-in client (signed assertion, token address, scopes) that
-│   │                                 #   apps/api/src/modules/bim/autodesk/ imports (ADR 0025). No call can start a conversion
+│   │   └── autodesk-forma/           # phase 2 (P2-29, docs/07b section 8): ALL Autodesk knowledge lives here. Read-only: every
+│   │       │                         #   request is a GET except the token exchange; no call can start a conversion.
+│   │       ├── src/
+│   │       │   ├── endpoints.ts      # every Autodesk address, header name, scope and limit, each with its Autodesk page
+│   │       │   ├── sign-in.ts        # AutodeskSignInClient: Secure Service Account, signed assertion, tokens in memory.
+│   │       │   │                     #   Also the entry `@nexus/connectors-autodesk-forma/sign-in`, which
+│   │       │   │                     #   apps/api/src/modules/bim/autodesk/ imports (ADR 0025, P2-38)
+│   │       │   ├── http.ts           # the one GET transport: request budget, region header, 429 Retry-After, retries,
+│   │       │   │                     #   no redirects, signed addresses only on Autodesk's storage hosts
+│   │       │   ├── body.ts           # reads a body up to a cap
+│   │       │   ├── zip.ts            # a small, strict, read-only zip reader (node:zlib): one named entry of the .svf pack
+│   │       │   ├── mapping.ts        # Autodesk's answers -> Source* types, the manifest, AECModelData, the .svf metadata.
+│   │       │   │                     #   Drops every person field
+│   │       │   ├── connector.ts      # AutodeskFormaConnector implements ModelSourceConnector; readManifest, readLevelData,
+│   │       │   │                     #   readGeoreference, readOutline, readRooms
+│   │       │   ├── factory.ts        # createAutodeskFormaConnector(env): start-up fails when no service account is configured
+│   │       │   └── errors.ts         # fixed messages and codes, never Autodesk's text
+│   │       └── test/                 # contract tests on synthetic fixtures (no network), no-write.test.ts (the read-only guard)
 │   ├── config/                       # shared eslint/tsconfig/vitest presets; eslint/boundaries.js holds the import bans
-│   │                                 #   (ArcGIS, datoms-client, connectors, and the connector test kit outside tests)
+│   │                                 #   (ArcGIS, datoms-client, connectors, and the connector test kit outside tests;
+│   │                                 #   the connector bans also cover import() and require())
 │   └── testing/                      # fixture loaders, fake connector, data generators
 │
 ├── infra/                            # Bicep (deploy: docs/runbooks/azure-environment.md)

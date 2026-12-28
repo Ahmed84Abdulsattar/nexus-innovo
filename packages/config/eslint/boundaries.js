@@ -3,7 +3,9 @@
 //  - `@arcgis/*` only inside apps/web/src/components/map/arcgis/.
 //  - `@nexus/datoms-client` only inside packages/connectors/datoms.
 //  - `@nexus/connectors-*` only inside apps/worker (the connectors may use each other's core,
-//    and packages/testing may use the core interface for its fake connector).
+//    and packages/testing may use the core interface for its fake connector). This covers
+//    `@nexus/connectors-autodesk-forma` and its `/sign-in` entry: never in apps/web. The ban holds for
+//    `import … from`, and also for `import()`, `require()` and `import('…').Type` (`dynamicImports`).
 //
 //  - The connector test kit (`@nexus/connectors-core/testing`, packages/connectors/core/testing/) only in
 //    test files (`**/test/**`, `*.test.ts`) and the kit itself: banned in every other file of the
@@ -33,6 +35,12 @@ const connectorsDatoms = {
   message: 'Only apps/worker may import @nexus/connectors-datoms.',
 };
 
+const connectorsAutodesk = {
+  group: ['@nexus/connectors-autodesk-forma', '@nexus/connectors-autodesk-forma/*'],
+  message:
+    'Only apps/worker may import @nexus/connectors-autodesk-forma (its sign-in client also in apps/api/src/modules/bim/autodesk/, P2-38).',
+};
+
 const mocks = {
   group: ['msw', 'msw/*', '**/test', '**/test/**'],
   message:
@@ -40,6 +48,8 @@ const mocks = {
 };
 
 const rule = (...patterns) => ['error', { patterns }];
+
+const files = ['**/*.{ts,tsx,js,jsx,mjs,cjs}'];
 
 // ---- The connector test kit: synthetic connectors and fixtures. Made-up data must never run in an app. ----
 const kitMessage =
@@ -73,6 +83,75 @@ const kitRules = (specifier, selector) => ({
   ],
 });
 
+// ---- The connector packages by `import()`, `require()` and `import('…').Type` (P2-29 review, L7). ----
+// `no-restricted-imports` sees only static `import … from` and `export … from`. A connector loaded at run time
+// would pass it. So the same bans are said a second time for the other ways of loading a package. They share the
+// rule id `no-restricted-syntax` with the kit ban, so the blocks below (`dynamicImports`) list BOTH for a folder.
+// esquery regex literals cannot hold a slash: the patterns stop at the package name (`(.|$)` = a slash or the end).
+const DYNAMIC_ANY_CONNECTOR = '^@nexus.connectors-';
+const DYNAMIC_DATOMS = '^@nexus.connectors-datoms(.|$)';
+const DYNAMIC_AUTODESK = '^@nexus.connectors-autodesk-forma(.|$)';
+// A connector folder may load ITSELF and the core; every other connector package is banned there, also ones that
+// are added later.
+const dynamicOtherThan = (own) => `^@nexus.connectors-(?!(core|${own})(.|$))`;
+
+const dynamicBans = (selector, message) => [
+  { selector: `ImportExpression[source.value=/${selector}/]`, message },
+  { selector: `CallExpression[callee.name='require'][arguments.0.value=/${selector}/]`, message },
+  { selector: `TSImportType Literal[value=/${selector}/]`, message },
+];
+
+/** Folder by folder, the connector packages that may not be loaded at run time. The same as the static bans. */
+const DYNAMIC_AREAS = [
+  { files, bans: dynamicBans(DYNAMIC_ANY_CONNECTOR, connectors.message) },
+  // The worker owns the connectors.
+  { files: ['apps/worker/**'], bans: [] },
+  {
+    files: ['packages/connectors/datoms/**'],
+    bans: dynamicBans(dynamicOtherThan('datoms'), connectors.message),
+  },
+  {
+    files: ['packages/connectors/autodesk-forma/**'],
+    bans: dynamicBans(dynamicOtherThan('autodesk-forma'), connectors.message),
+  },
+  {
+    files: ['packages/testing/**'],
+    bans: [
+      ...dynamicBans(DYNAMIC_DATOMS, connectorsDatoms.message),
+      ...dynamicBans(DYNAMIC_AUTODESK, connectorsAutodesk.message),
+    ],
+  },
+  {
+    files: ['packages/connectors/core/**'],
+    kitSelector: KIT_SELECTOR_IN_CORE,
+    bans: dynamicBans(dynamicOtherThan('core'), connectors.message),
+  },
+];
+
+const syntaxRule = (bans) => (bans.length > 0 ? ['error', ...bans] : 'off');
+
+/**
+ * `no-restricted-syntax` for every folder: the connector bans everywhere (test files too), and the kit ban added
+ * to them in every file that is not a test. Flat config takes the LAST matching block, so the blocks with the kit
+ * ban come last.
+ */
+const dynamicImports = () => [
+  ...DYNAMIC_AREAS.map((area) => ({
+    files: area.files,
+    rules: { 'no-restricted-syntax': syntaxRule(area.bans) },
+  })),
+  ...DYNAMIC_AREAS.map((area) => ({
+    files: area.files,
+    ignores: TEST_KIT_ALLOWED,
+    rules: {
+      'no-restricted-syntax': syntaxRule([
+        ...kitRules('', area.kitSelector ?? KIT_SELECTOR)['no-restricted-syntax'].slice(1),
+        ...area.bans,
+      ]),
+    },
+  })),
+];
+
 /**
  * The ONLY places that may import the kit: test folders, test files and the kit itself. The ban is on every other
  * file of the repository, so a new folder (an app, a package, a script folder) is covered the day it is made,
@@ -97,8 +176,6 @@ export const testKit = [
   },
 ];
 
-const files = ['**/*.{ts,tsx,js,jsx,mjs,cjs}'];
-
 export const boundaries = [
   // Default: nothing may import any of the three.
   { files, rules: { 'no-restricted-imports': rule(arcgis, datomsClient, connectors) } },
@@ -122,12 +199,24 @@ export const boundaries = [
   // The DATOMS connector wraps datoms-client and implements the core interface.
   {
     files: ['packages/connectors/datoms/**'],
-    rules: { 'no-restricted-imports': rule(arcgis) },
+    rules: { 'no-restricted-imports': rule(arcgis, connectorsAutodesk) },
   },
   // Core interface and test helpers may use the core package, nothing DATOMS-specific.
   {
     files: ['packages/connectors/core/**', 'packages/testing/**'],
+    rules: {
+      'no-restricted-imports': rule(arcgis, datomsClient, connectorsDatoms, connectorsAutodesk),
+    },
+  },
+  // The Autodesk connector (P2-29, ADR 0025) implements the core interface. It may use the core package and
+  // nothing else of the connectors, and nothing of DATOMS. Only apps/worker may import it (the default ban above);
+  // apps/web never may. The narrow import of its sign-in client by apps/api/src/modules/bim/autodesk/ is added
+  // with that folder, in P2-38.
+  {
+    files: ['packages/connectors/autodesk-forma/**'],
     rules: { 'no-restricted-imports': rule(arcgis, datomsClient, connectorsDatoms) },
   },
   ...testKit,
+  // After the kit blocks: the same rule id, with the connector bans added (see `dynamicImports`).
+  ...dynamicImports(),
 ];

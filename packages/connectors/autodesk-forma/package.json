@@ -1,0 +1,36 @@
+{
+  "name": "@nexus/connectors-autodesk-forma",
+  "version": "0.0.0",
+  "private": true,
+  "description": "AutodeskFormaConnector: implements ModelSourceConnector on Autodesk Platform Services, read-only. ./sign-in is the Autodesk sign-in client (ADR 0025).",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./sign-in": {
+      "types": "./dist/sign-in.d.ts",
+      "default": "./dist/sign-in.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@nexus/connectors-core": "workspace:*"
+  },
+  "devDependencies": {
+    "@nexus/config": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
