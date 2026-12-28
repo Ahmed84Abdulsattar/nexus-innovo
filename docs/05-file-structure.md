@@ -20,7 +20,7 @@ nexus/
 ├── PROMPTS.md                        # prompts for each step of the build
 ├── .gitignore
 ├── .dockerignore                     # keeps secrets, tools, tests, infra and the web app out of image builds (Q295)
-├── .gitleaks.toml                    # secret scan rules for the repository (CI job `secrets`)
+├── .gitleaks.toml                    # secret scan rules for the repository (the jobs `secrets` of ci.yml and weekly-scan.yml)
 ├── .husky/                           # git hooks: lint-staged (pre-commit), commitlint (commit-msg)
 ├── commitlint.config.js              # Conventional Commits
 ├── renovate.json                     # dependency update rules (Renovate)
@@ -30,11 +30,12 @@ nexus/
 ├── .github/
 │   ├── workflows/
 │   │   ├── ci.yml                    # lint, typecheck, test, build, contract tests on every PR; secret scan, `pnpm audit`, actionlint
+│   │   ├── e2e.yml                   # the three Playwright suites of apps/web on every PR and push to main (mock, nav, real API in three shards; docs/14)
 │   │   ├── deploy-dev.yml            # build, scan and release to dev (by hand until three releases by hand went well, Q290)
 │   │   ├── deploy-prod.yml           # promotes the digests of a dev release; manual approval (ADR 0008)
 │   │   ├── build-web.yml             # reusable: web build for one environment, no Azure rights
 │   │   ├── release.yml               # reusable: the only job that signs in to Azure (OIDC)
-│   │   └── weekly-scan.yml           # every Monday: `pnpm audit`, and a scan of the released images by digest
+│   │   └── weekly-scan.yml           # every Monday: `pnpm audit`, and a scan of the released images by digest; every day while the repository is public: the secret scan of every branch
 │   ├── trivy-secret.yaml             # extra secret rules for the image scan (DATOMS token)
 │   ├── pull_request_template.md
 │   └── CODEOWNERS                    # apps/web → frontend dev; apps/api, apps/worker, db → backend dev

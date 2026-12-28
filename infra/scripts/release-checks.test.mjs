@@ -436,14 +436,40 @@ test('L5: the DATOMS token rules find a written token and leave the code alone',
   const deploy = read('.github/workflows/deploy-dev.yml');
   const step = /- name: Scan for secrets\n([^]*?)\n {6}- /.exec(deploy)[1];
   assert.ok(step.includes('--secret-config /trivy-secret.yaml') && !step.includes('--severity'));
-  const ci = read('.github/workflows/ci.yml');
-  // The whole history of the commit under test (full-history, HEAD), and nothing that narrows it (no --since, no range).
-  assert.match(
-    ci,
-    /git --config \/repo\/\.gitleaks\.toml --redact --no-banner --exit-code 1\n\s+--log-opts "--full-history HEAD" \/repo\n/,
-  );
-  assert.equal(ci.split('--log-opts').length - 1, 1);
-  assert.match(ci, /fetch-depth: 0\n/);
+  // gitleaks, three calls, each with file, line and rule in the log and never the value (--verbose --redact):
+  //  - ci.yml: the whole history of the commit under test (full-history, HEAD), and the files of its tree;
+  //  - weekly-scan.yml: every branch and tag (full-history, --all).
+  // Nothing narrows them (no --since, no range), and each job fetches the whole history itself.
+  const job = (file, name) => {
+    const text = read(file);
+    const from = text.indexOf(`\n  ${name}:\n`);
+    assert.ok(from >= 0, `${file}: no job ${name}`);
+    const next = /\n {2}[\w-]+:\n|\n {2}#/.exec(text.slice(from + 1));
+    return text.slice(from, next ? from + 1 + next.index : undefined);
+  };
+  const scan = 'git --config /repo/.gitleaks.toml --verbose --redact --no-banner --exit-code 1';
+  const ci = job('.github/workflows/ci.yml', 'secrets');
+  assert.ok(ci.includes(`${scan}\n          --log-opts "--full-history HEAD" /repo\n`));
+  assert.ok(ci.includes('dir --config /repo/.gitleaks.toml --verbose --redact --no-banner --exit-code 1 .\n'));
+  const all = job('.github/workflows/weekly-scan.yml', 'secrets');
+  assert.ok(all.includes(`${scan}\n          --log-opts "--full-history --all" /repo\n`));
+  for (const [file, text, calls] of [
+    ['.github/workflows/ci.yml', ci, 2],
+    ['.github/workflows/weekly-scan.yml', all, 1],
+  ]) {
+    assert.match(text, /^ {10}fetch-depth: 0$/m, `${file}: the secrets job does not fetch the whole history`);
+    assert.equal(text.split('gitleaks:v').length - 1, calls, `${file}: gitleaks calls in the secrets job`);
+    assert.equal(text.split('--verbose --redact').length - 1, calls, file);
+    // Outside its secrets job the file runs no gitleaks and sets no log options.
+    const whole = read(file);
+    assert.equal(whole.split('gitleaks:v').length - 1, calls, `${file}: gitleaks outside the secrets job`);
+    assert.equal(whole.split('--log-opts').length - 1, 1, `${file}: --log-opts`);
+    assert.doesNotMatch(text, /--since|--max-count|--no-git|--baseline|--ignore-gitleaks-allow|continue-on-error|\|\| true/, file);
+  }
+  // The scan of every branch runs every day while the repository is public, and on the weekly schedule too.
+  const weeklyScan = read('.github/workflows/weekly-scan.yml');
+  assert.match(weeklyScan, /^ {4}- cron: '47 2 \* \* \*'$/m);
+  assert.doesNotMatch(all, /^ {4}if:/m, 'the job secrets of weekly-scan.yml runs on every trigger');
   assert.match(read('.gitleaks.toml'), /\[extend\]\nuseDefault = true/);
 });
 
@@ -538,6 +564,152 @@ function nexusSecretRules() {
   return { rules, findings };
 }
 
+/**
+ * The allow-lists by value of .gitleaks.toml (`[[allowlists]]`), wherever they are in the file, as written: the
+ * rule, the condition, the files, the values, and the names of every setting of the list.
+ */
+function valueAllowLists(toml) {
+  return toml
+    .split(/^[ \t]*\[\[[ \t]*allowlists[ \t]*\]\].*$/m)
+    .slice(1)
+    .map((block) => {
+      const own = block.split(/^[ \t]*\[/m)[0];
+      const quoted = (name) =>
+        [...(new RegExp(`^${name} = \\[([^]*?)\\]$`, 'm').exec(own)?.[1] ?? '').matchAll(/'''(.+?)'''/g)].map((m) => m[1]);
+      return {
+        rule: /^targetRules = \["([\w-]+)"\]$/m.exec(own)?.[1],
+        condition: /^condition = "(\w+)"$/m.exec(own)?.[1],
+        paths: quoted('paths'),
+        values: quoted('regexes'),
+        settings: [...own.matchAll(/^[ \t]*([\w.]+)[ \t]*=/gm)].map((m) => m[1]).sort(),
+      };
+    });
+}
+
+/**
+ * A copy of every allow-list by value of .gitleaks.toml. A list needs its rule, its exact files AND its exact
+ * values, so a new list, another file, a wider value or one value more fails here until this copy says the same:
+ * the reviewer of the pull request sees both. The last four are for values on branches that are not in main yet;
+ * they are written as in the file (`[-]`, an empty group), so that no long text stands here either.
+ */
+const JWT = ['^eyJhbGciOiJSUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', '(?:c2lnbmF0dXJl)+$'].join(String.raw`\.`);
+const exact = (path) => `^${path.replaceAll('.', String.raw`\.`)}$`;
+const VALUE_ALLOW_LISTS = [
+  {
+    rule: 'jwt',
+    paths: [
+      'apps/api/test/admin-integrations-db.test.ts',
+      'apps/api/test/audit-db.test.ts',
+      'apps/api/test/audit-sanitize.test.ts',
+      'apps/api/test/audit-sanitize-review.test.ts',
+      'packages/connectors/core/test/safe-error-codes.test.ts',
+      'packages/datoms-client/test/safe-text-codes.test.ts',
+    ],
+    values: [JWT],
+  },
+  {
+    rule: 'generic-api-key',
+    paths: ['infra/modules/keyVault.bicep', 'infra/modules/keyVaultSecretReaders.bicep'],
+    values: ['^4633458b-17de-408a-b874-0445c86b69e6$', '^b86a8fe4-44ce-4948-aee5-eccb2c155cd7$'],
+  },
+  {
+    rule: 'generic-api-key',
+    paths: ['apps/web/test/map-config-qa.test.tsx'],
+    values: ['^qa-placeholder-key-0123456789$'],
+  },
+  {
+    rule: 'nexus-high-entropy-key',
+    paths: ['apps/api/test/helpers/auth.ts'],
+    values: ['^test-only-ticket-secret[-]0123456789[-]abcdefghij$'],
+  },
+  {
+    rule: 'nexus-high-entropy-key',
+    paths: ['apps/api/test/ticket-blob-config.test.ts'],
+    values: ['^config-test-secret[-]0123456789[-]ABCDEFGHIJKLMN$', '^config-test-previous[-]0123456789[-]abcdefghijkl$'],
+  },
+  {
+    rule: 'generic-api-key',
+    paths: ['apps/worker/test/p2-04-job-runner.test.ts'],
+    values: ['^abc123456789$'],
+  },
+  {
+    rule: 'nexus-high-entropy-key',
+    paths: ['tools/model-bench/test/aps-hardening.test.ts'],
+    values: ['^dXJuOmFkc2sud2lwcHJvZDpmcy5(?:)maWxlOnZmLmFiYz92ZXJzaW9uPTE$'],
+  },
+].map((list) => ({
+  ...list,
+  condition: 'AND',
+  paths: list.paths.map(exact),
+  settings: ['condition', 'description', 'paths', 'regexes', 'targetRules'],
+}));
+
+/** Fails unless the allow-lists by value of this text are exactly the copy above, and there is no older form. */
+function checkValueAllowLists(toml) {
+  assert.deepEqual(valueAllowLists(toml), VALUE_ALLOW_LISTS);
+  assert.equal(toml.split('allowlists]]').length - 1 - (toml.split('[[rules.allowlists]]').length - 1), VALUE_ALLOW_LISTS.length);
+  // The old single table `[allowlist]` applies to every rule: not used.
+  assert.doesNotMatch(toml, /^[ \t]*\[[ \t]*allowlist[ \t]*\]/m);
+}
+
+test('review M1: a new, wider or longer allow-list by value fails until the copy in this file says the same', () => {
+  const toml = readFileSync(new URL('../../.gitleaks.toml', import.meta.url), 'utf8');
+  checkValueAllowLists(toml);
+  const change = (from, to) => {
+    assert.equal(toml.split(from).length, 2, from);
+    return toml.replace(from, () => to);
+  };
+  const refused = {
+    // A list for every rule, every file and every value, at the end of the file and before the first rule.
+    'a catch-all list at the end': `${toml}\n[[allowlists]]\ndescription = "everything"\nregexes = ['''.''']\n`,
+    'a catch-all list before the rules': change('[extend]\n', "[[allowlists]]\ndescription = \"all\"\npaths = ['''.*''']\n\n[extend]\n"),
+    'an indented list': `${toml}\n  [[allowlists]]\n  paths = ['''.*''']\n`,
+    'the old table for every rule': `${toml}\n[allowlist]\npaths = ['''.*''']\n`,
+    // A value that matches more than the one made-up text.
+    'a widened value': change("'''^qa-placeholder-key-0123456789$'''", "'''^qa-placeholder-key-.*$'''"),
+    'a value without its end': change("'''^abc123456789$'''", "'''^abc123456789'''"),
+    // One value more, or one file more, in a list that is there.
+    'an extra value': change("regexes = ['''^abc123456789$''']", "regexes = ['''^abc123456789$''', '''^another-value$''']"),
+    'an extra file': change(
+      "paths = ['''^apps/web/test/map-config-qa\\.test\\.tsx$''']",
+      "paths = ['''^apps/web/test/map-config-qa\\.test\\.tsx$''', '''^apps/web/src/config\\.ts$''']",
+    ),
+    'a file pattern': change("'''^infra/modules/keyVault\\.bicep$'''", "'''^infra/modules/.*\\.bicep$'''"),
+    // The rule, the condition, or a setting that changes what the list compares.
+    'another rule': change('targetRules = ["jwt"]', 'targetRules = ["jwt", "generic-api-key"]'),
+    'no rule': change('targetRules = ["jwt"]\n', ''),
+    'OR for AND': change('targetRules = ["jwt"]\ncondition = "AND"', 'targetRules = ["jwt"]\ncondition = "OR"'),
+    'no condition': change('targetRules = ["jwt"]\ncondition = "AND"\n', 'targetRules = ["jwt"]\n'),
+    'the whole line as the target': change('targetRules = ["jwt"]\n', 'targetRules = ["jwt"]\nregexTarget = "line"\n'),
+    'a list removed': change('targetRules = ["jwt"]', 'targetRules = ["jwt"]').replace(/\[\[allowlists\]\]\n[^]*?\n\n/, ''),
+  };
+  for (const [name, text] of Object.entries(refused)) {
+    assert.notEqual(text, toml, name);
+    assert.throws(() => checkValueAllowLists(text), assert.AssertionError, name);
+  }
+});
+
+test('review L2: every checkout of every workflow leaves no credential behind', () => {
+  const folder = new URL('../../.github/workflows/', import.meta.url);
+  let checkouts = 0;
+  for (const file of readdirSync(folder)) {
+    const text = readFileSync(new URL(file, folder), 'utf8');
+    // A step is the text from one `      - ` to the next.
+    const steps = text.split(/^ {6}- /m).slice(1).filter((step) => /^\s*uses: actions\/checkout@/m.test(step));
+    assert.equal(steps.length, text.split('actions/checkout@').length - 1, `${file}: a checkout that was not read`);
+    for (const step of steps) {
+      checkouts += 1;
+      assert.match(step, /^ {8}with:\n(?: {10}.*\n)*? {10}persist-credentials: false$/m, `${file}: ${step.split('\n')[0]}`);
+    }
+  }
+  assert.ok(checkouts >= 16, `${checkouts} checkouts read`);
+  // The reader itself: a checkout without the setting, and one that sets it to true, are refused.
+  const bad = ['uses: actions/checkout@abc # v4\n      ', 'uses: actions/checkout@abc\n        with:\n          persist-credentials: true\n'];
+  for (const step of bad) {
+    assert.doesNotMatch(step, /^ {8}with:\n(?: {10}.*\n)*? {10}persist-credentials: false$/m);
+  }
+});
+
 test('L5, M1: the Nexus secret rules pass on every tracked file, and the allow-list is narrow', () => {
   const { rules, findings } = nexusSecretRules();
   assert.deepEqual(rules.map((r) => r.id).sort(), [
@@ -554,26 +726,8 @@ test('L5, M1: the Nexus secret rules pass on every tracked file, and the allow-l
     }
   }
 
-  // The allow-lists for the rules of gitleaks itself: each names its rule, exact files and, with AND, the exact value.
-  const own = readFileSync(new URL('../../.gitleaks.toml', import.meta.url), 'utf8').split('[[rules]]')[0];
-  const general = own.split(/^\[\[allowlists\]\]$/m).slice(1);
-  assert.equal(general.length, 3);
-  for (const list of general) {
-    assert.match(list, /^targetRules = \["[\w-]+"\]$/m, list);
-    assert.match(list, /^condition = "AND"$/m, list);
-    const quoted = (name) => [...(new RegExp(`^${name} = \\[([^]*?)\\]$`, 'm').exec(list)?.[1] ?? '').matchAll(/'''(.+?)'''/g)];
-    const paths = quoted('paths').map((m) => m[1]);
-    const values = quoted('regexes').map((m) => m[1]);
-    assert.ok(paths.length > 0 && values.length > 0, list);
-    for (const path of paths) {
-      assert.match(path, /^\^.*\$$/, `not one exact file: ${path}`);
-      assert.doesNotMatch(path, /\.\*|\[\^|\(\?:/, `not one exact file: ${path}`);
-    }
-    for (const value of values) {
-      assert.match(value, /^\^.*\$$/, `not one exact value: ${value}`);
-      assert.doesNotMatch(value, /\.[*+]|\[\^/, `not one exact value: ${value}`);
-    }
-  }
+  // The allow-lists by value: exactly the ones copied above, wherever they are in the file.
+  checkValueAllowLists(readFileSync(new URL('../../.gitleaks.toml', import.meta.url), 'utf8'));
 
   const root = new URL('../../', import.meta.url);
   const files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0');

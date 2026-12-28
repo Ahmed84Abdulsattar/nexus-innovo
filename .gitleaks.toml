@@ -1,6 +1,9 @@
-# Secret scan of the repository and its whole history (security review L5). Run by the job `secrets` in
-# .github/workflows/ci.yml with a pinned gitleaks image. Every finding fails the job: there is no severity
-# filter. A finding prints the file, the line and the rule, never the value (--redact).
+# Secret scan of the repository and its whole history (security review L5), with a pinned gitleaks image:
+#   - the job `secrets` of .github/workflows/ci.yml reads the history of the commit under test and the files of
+#     its tree;
+#   - the job `secrets` of .github/workflows/weekly-scan.yml reads every branch and tag of the repository.
+# Every finding fails the job: there is no severity filter. A finding prints the file, the line and the rule,
+# never the value (--verbose --redact).
 #
 # The rules of gitleaks itself stay on. The four rules below are Nexus's own.
 # A real secret that was committed is NOT repaired by an entry here: the secret must be replaced at its
@@ -11,8 +14,9 @@ title = "Nexus secret scan"
 [extend]
 useDefault = true
 
-# Allow-lists for the rules of gitleaks itself (first run of the job on the whole history, 2026-12-28). Each one
-# names its rule, its files AND the exact made-up value: another value in the same file is still a finding.
+# Allow-lists by value (first runs of the scans, 2026-12-28). Each one names its rule, its files AND the exact
+# made-up value: another value in the same file is still a finding. infra/scripts/release-checks.test.mjs holds
+# a copy of every list, so a new or changed list fails there until a reviewer has seen both.
 [[allowlists]]
 description = "One made-up JWT (RS256, sub 1234567890, the word 'signature') in tests that check a token is never logged or stored"
 targetRules = ["jwt"]
@@ -46,6 +50,40 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''^apps/web/test/map-config-qa\.test\.tsx$''']
 regexes = ['''^qa-placeholder-key-0123456789$''']
+
+# Values on branches that are not in main yet (phase 2). The scan of every branch finds them, and they come to
+# main with their branch. A value is written with `[-]` for `-`, or with an empty group, so that this file and
+# the test that copies it hold no long text for the rule to find: they match the same text.
+[[allowlists]]
+description = "The made-up TICKET_SECRET of the API unit tests (P2-06)"
+targetRules = ["nexus-high-entropy-key"]
+condition = "AND"
+paths = ['''^apps/api/test/helpers/auth\.ts$''']
+regexes = ['''^test-only-ticket-secret[-]0123456789[-]abcdefghij$''']
+
+[[allowlists]]
+description = "Two made-up ticket secrets in one API config test (P2-06)"
+targetRules = ["nexus-high-entropy-key"]
+condition = "AND"
+paths = ['''^apps/api/test/ticket-blob-config\.test\.ts$''']
+regexes = [
+  '''^config-test-secret[-]0123456789[-]ABCDEFGHIJKLMN$''',
+  '''^config-test-previous[-]0123456789[-]abcdefghijkl$''',
+]
+
+[[allowlists]]
+description = "A made-up token in the address of a host that cannot exist (source.invalid); the test checks it is cleaned from the error text (P2-04)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/worker/test/p2-04-job-runner\.test\.ts$''']
+regexes = ['''^abc123456789$''']
+
+[[allowlists]]
+description = "A made-up Autodesk model id (base64 of urn:adsk.wipprod:fs.file:vf.abc?version=1) in one test of the model bench (P2-60); an id, not a key"
+targetRules = ["nexus-high-entropy-key"]
+condition = "AND"
+paths = ['''^tools/model-bench/test/aps-hardening\.test\.ts$''']
+regexes = ['''^dXJuOmFkc2sud2lwcHJvZDpmcy5(?:)maWxlOnZmLmFiYz92ZXJzaW9uPTE$''']
 
 # DATOMS gives no fixed token format, so the rule goes by the name: DATOMS_TOKEN, datoms-token,
 # datomsToken, datoms_api_key, DATOMS_PROD_SECRET and the like (up to 20 characters between "datoms" and
