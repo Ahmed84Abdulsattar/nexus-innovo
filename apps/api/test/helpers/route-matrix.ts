@@ -249,6 +249,11 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     scoped: true,
     request: (d) => get(`/v1/projects/${d.project}/models`),
   },
+  'GET /projects/:projectId/zones': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}/zones`),
+  },
 
   // ---- Device card, history, explorer ----
   'GET /assets/:assetId': { ok: 200, scoped: true, request: (d) => get(`/v1/assets/${d.asset}`) },
@@ -622,6 +627,7 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'GET /projects/:projectId/assets': p('asset.read', EVERY_ROLE),
   'GET /projects/:projectId/buildings': p('project.read', EVERY_ROLE),
   'GET /projects/:projectId/models': p('project.read', EVERY_ROLE),
+  'GET /projects/:projectId/zones': p('project.read', EVERY_ROLE),
 
   'GET /assets/:assetId': p('asset.read', EVERY_ROLE),
   'GET /assets/:assetId/trend': p('telemetry.history', HISTORY_ROLES),
@@ -822,6 +828,13 @@ export const SCOPE_CASES: ScopeCase[] = [
     probes: ['path:projectId'],
     status: 404,
     request: (t) => g(`/v1/projects/${t.project}/models`),
+  },
+  {
+    name: 'zones',
+    route: 'GET /projects/:projectId/zones',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}/zones`),
   },
   {
     name: 'device card',

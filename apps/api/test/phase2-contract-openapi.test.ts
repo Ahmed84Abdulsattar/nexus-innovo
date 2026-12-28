@@ -17,6 +17,7 @@ import { parse } from 'yaml';
 const BUILT: readonly string[] = [
   '/v1/projects/{projectId}/buildings',
   '/v1/projects/{projectId}/models',
+  '/v1/projects/{projectId}/zones',
 ];
 /** In the plan, not built yet, on purpose. A path here must NOT be in openapi.json; the task that builds it moves it. */
 const NOT_BUILT_YET: readonly string[] = [

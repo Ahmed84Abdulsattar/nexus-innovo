@@ -707,6 +707,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       'GET /projects/:projectId/assets',
       'GET /projects/:projectId/buildings',
       'GET /projects/:projectId/models',
+      'GET /projects/:projectId/zones',
     ])('%s of a retired project is 404 for every role, even one granted it', async (key) => {
       const url = `/v1${key.slice(4).replace(':projectId', R)}`;
       const wrong: string[] = [];
