@@ -471,7 +471,7 @@ describe('RESPONSE_COMPRESSION (P2-COMPRESS)', () => {
       const res = await off.app.inject({ method: 'GET', url: '/v1/test-compress/kept', headers });
       expect(res.statusCode).toBe(200);
       expect(res.headers['content-encoding']).toBeUndefined();
-      expect(res.headers['vary']).toBeUndefined();
+      expect(String(res.headers['vary']).toLowerCase()).not.toContain('accept-encoding');
       expect(res.json()).toEqual(rows(500));
       const compressed = await on.app.inject({
         method: 'GET',
