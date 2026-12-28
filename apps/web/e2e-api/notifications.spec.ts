@@ -284,8 +284,26 @@ for (const viewport of [
       await page.getByRole('combobox', { name: 'Category' }).selectOption('');
       await expect(page).not.toHaveURL(/category=/);
       await expect(page.getByRole('button', { name: 'Mark these read' })).toBeVisible();
+      // The 30-day list itself must have been read before the late event is stored. The 7-day list stays on screen
+      // until the new one is there and holds the same first events, so what is visible proves nothing: on a CI
+      // runner the event was stored before the list was asked for, and "Mark all read" rightly covered it.
+      const thirtyDayList = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        const days =
+          (Date.parse(url.searchParams.get('to') ?? '') -
+            Date.parse(url.searchParams.get('from') ?? '')) /
+          86_400_000;
+        return (
+          url.pathname === '/v1/events' &&
+          url.searchParams.get('projectId') === PROJECT_01 &&
+          !url.searchParams.has('category') &&
+          days > 29 &&
+          response.ok()
+        );
+      });
       await page.getByRole('combobox', { name: 'Time' }).selectOption('30d');
       await expect(page).toHaveURL(new RegExp(`\\?project=${PROJECT_01}&range=30d$`));
+      await thirtyDayList;
       await expect(item('E2E crane activity 120')).toBeVisible();
       // Q89: after the list was loaded, Nexus stores a violation DATOMS recorded late (it happened an hour ago).
       // "Mark all read" covers only what the list was read with, so the late event stays unread.

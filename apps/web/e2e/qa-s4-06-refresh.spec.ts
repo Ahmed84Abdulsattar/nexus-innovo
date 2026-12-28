@@ -18,9 +18,26 @@ function countGets(page: Page) {
       seen.push(new URL(request.url()).pathname);
     }
   });
+  const finished: string[] = [];
+  page.on('requestfinished', (request) => {
+    if (request.method() === 'GET' && request.url().includes('/v1/')) {
+      finished.push(new URL(request.url()).pathname);
+    }
+  });
   return {
     count: (path: string) => seen.filter((p) => p === path).length,
     all: seen,
+    /**
+     * Waits until `times` reads of each path have been answered. Do this before every move of the clock: a tick
+     * that comes while the read before it is still on its way asks nothing (TanStack Query joins the two), and
+     * the answer then starts the minute again, so the read the test waits for is never sent. A real minute is far
+     * longer than an answer; the fake one is not, on a slow machine (seen in CI).
+     */
+    answered: async (times: number, ...paths: string[]) => {
+      for (const path of paths) {
+        await expect.poll(() => finished.filter((p) => p === path).length).toBe(times);
+      }
+    },
   };
 }
 
@@ -54,6 +71,8 @@ for (const [width, height] of [
     await expect.poll(() => gets.count(`${base}/assets`)).toBe(1);
     await expect.poll(() => gets.count(`${base}/equipment/summary`)).toBe(1);
     await expect.poll(() => gets.count(`${base}/energy/summary`)).toBe(1);
+    const reads = [`${base}/assets`, `${base}/equipment/summary`, `${base}/energy/summary`, base];
+    await gets.answered(1, ...reads);
 
     await page.clock.fastForward(60_000);
     await expect.poll(() => gets.count(`${base}/assets`)).toBe(2);
@@ -61,6 +80,7 @@ for (const [width, height] of [
     await expect.poll(() => gets.count(`${base}/energy/summary`)).toBe(2);
     // The header's project read refreshes with the rest (QA finding 5).
     await expect.poll(() => gets.count(base)).toBe(2);
+    await gets.answered(2, ...reads);
     expect(await overflow(page)).toBeLessThanOrEqual(0);
     await page.screenshot({ path: `e2e/results/qa-s4-06-project-${width}.png`, fullPage: true });
 
@@ -90,9 +110,11 @@ for (const [width, height] of [
     });
     await expect.poll(() => gets.count('/v1/projects')).toBe(1);
     await expect.poll(() => gets.count('/v1/projects/summary')).toBe(1);
+    await gets.answered(1, '/v1/projects', '/v1/projects/summary');
     // fastForward fires a due timer at most once, so one minute per call.
     await page.clock.fastForward(60_000);
     await expect.poll(() => gets.count('/v1/projects')).toBe(2);
+    await gets.answered(2, '/v1/projects', '/v1/projects/summary');
     await page.clock.fastForward(60_000);
     await expect.poll(() => gets.count('/v1/projects')).toBe(3);
     await expect.poll(() => gets.count('/v1/projects/summary')).toBe(3);
