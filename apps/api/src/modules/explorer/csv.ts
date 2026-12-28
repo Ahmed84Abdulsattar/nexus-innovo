@@ -8,6 +8,12 @@
  */
 const FORMULA_START = /^[=+\-@\t\r]/;
 
+/**
+ * The UTF-8 byte order mark (the bytes EF BB BF), the first thing in the file. Without it Excel reads a CSV in the
+ * computer's own code page and shows a non-ASCII asset name wrongly. It belongs to no cell and comes once only.
+ */
+export const CSV_BOM = '\uFEFF';
+
 /** A text cell, guarded against formula injection, quoted when it holds a comma, quote or line break. */
 export function csvText(value: string | null): string {
   if (value === null) return '';

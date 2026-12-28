@@ -4,29 +4,39 @@ on:
   pull_request:
   push:
     branches: [main]
+  # By hand (Actions, "Run workflow", or `gh workflow run ci.yml --ref <branch>`) and once a week on the default
+  # branch (Sunday 02:00 UTC): the same jobs, and the api-perf part also runs the bell at 20,000 assets
+  # (P1-PERF-20K).
+  workflow_dispatch:
+  schedule:
+    - cron: '0 2 * * 0'
 
 permissions:
   contents: read
 
+# The group of a pull request is its ref, so a newer commit cancels the run of the older one. Every other run
+# (a push to main, a run by hand or by the schedule) has a group of its own, its commit: it is never cancelled
+# and never waits for another, so no pending run is dropped either. The release checks need that: they ask for a
+# green run of ci.yml for exactly the commit that is released. Runs by hand and by the schedule also carry
+# `scale-`, so they never share a group with the push of the same commit.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'scale-' || '' }}${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ci:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    # A throw-away PostgreSQL 16 for the database integration tests and `pnpm db:check`.
-    # The password below is only for this disposable CI container; it protects nothing.
+    # A throw-away PostgreSQL 16 for the database integration tests and `pnpm db:check`. Its password protects
+    # nothing, and it trusts every connection: the db tests sign in as login roles they create without a password
+    # (as a local trust setup does). Both are safe only because this container lives for one job.
     services:
       postgres:
         # Debian (bookworm), not Alpine: it ships the ICU collations the location truth table needs (Q71 final review).
-        image: postgres:16-bookworm
+        image: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          # The db tests sign in as login roles they create without a password (as a local
-          # trust setup does). Trust is safe only because this container lives for one job.
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5432:5432
@@ -51,7 +61,6 @@ jobs:
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm typecheck
-      - run: pnpm test
       # S1-01: migrations applied to an empty database must equal db/schema.sql (and db/src/types.ts).
       - name: Database schema check
         env:
@@ -67,6 +76,68 @@ jobs:
           pnpm openapi:generate
           git diff --exit-code -- apps/api/openapi.json apps/web/src/api/schema.d.ts
 
+  # The tests, split over five parallel runners: all of them together on one runner passed the
+  # 25-minute limit. Measured on 2026-12-25, whole job: web, api, api-perf and rest about 3.5 min
+  # each, db 1 min. db is short and still stays a part of its own. Each part builds what it needs
+  # (turbo `^build`). fail-fast is off so one red part does not hide the others.
+  # api-perf (P1-FLAKE-FIX): the response time tests of the API (`apps/api/test/*-perf.test.ts`, seven files), one file
+  # at a time on a runner and a PostgreSQL of their own. In the api part they shared both with a hundred other test
+  # files, and their p95 figures doubled (docs/14). The api part leaves them out (apps/api/vitest.config.ts).
+  test:
+    name: test (${{ matrix.part.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - { name: web, task: test, filter: '--filter=@nexus/web' }
+          - { name: db, task: test, filter: '--filter=@nexus/db' }
+          - { name: api, task: test, filter: '--filter=@nexus/api' }
+          - { name: api-perf, task: 'test:perf', filter: '--filter=@nexus/api' }
+          - {
+              name: rest,
+              task: test,
+              filter: '--filter=!@nexus/web --filter=!@nexus/db --filter=!@nexus/api',
+            }
+    # The same throw-away PostgreSQL as the ci job (trust: it lives for one job only).
+    services:
+      postgres:
+        image: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Tests (${{ matrix.part.name }})
+        env:
+          TEST_TASK: ${{ matrix.part.task }}
+          TEST_FILTER: ${{ matrix.part.filter }}
+          # P1-PERF-20K: the bell at the design target (20,000 assets, events-20k-perf.test.ts) runs in the api-perf
+          # part of a run started by hand or by the weekly schedule only: with it the part took 4 min 53 s to
+          # 6 min 29 s (2026-12-25).
+          PERF_SCALE_20K: ${{ matrix.part.name == 'api-perf' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'true' || 'false' }}
+        # The task and the filter come from the fixed matrix above, never from the event.
+        run: pnpm turbo run "$TEST_TASK" $TEST_FILTER
+
   # S0-02: compile and lint the Bicep templates (main, roles) and the dev parameter file. No Azure login, nothing is
   # deployed (deploys are S0-03 / S7-05). Linter levels: infra/bicepconfig.json. Build output goes to
   # the runner's temp folder, never into the repository (.gitignore: infra/**/*.json).
@@ -79,6 +150,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # The ops script tests below run on the Node version of the repository, not on the runner's.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
       - name: Bicep build, lint and build-params
         run: |
           az bicep install --version v0.49.2

@@ -1,5 +1,6 @@
-import { readdirSync } from 'node:fs';
-import { MIGRATIONS_DIR, readSql, ROLES_FILE, SCHEMA_FILE, SEEDS_DIR } from './paths.js';
+import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { DB_ROOT, readSql } from './paths.js';
 import { SERVER_WIDE_ALLOW_LIST, type AllowedStatement } from './server-wide-allow-list.js';
 
 /**
@@ -205,27 +206,29 @@ const EXTENSIONS: Record<string, readonly string[]> = { migrations: ['.sql'], se
 const isReadable = (file: string): boolean =>
   EXTENSIONS[file.split('/')[0]!]?.some((end) => file.endsWith(end)) ?? true;
 
-/** Every file a test run or a deploy applies to a server: `db/`-relative name and text (empty when it is refused). */
-function readFiles(): Record<string, string> {
-  const files: Record<string, string> = {
-    'roles.sql': readSql(ROLES_FILE),
-    'schema.sql': readSql(SCHEMA_FILE),
-  };
-  for (const [name, dir] of [
-    ['migrations', MIGRATIONS_DIR],
-    ['seeds', SEEDS_DIR],
-  ] as const) {
-    for (const f of readdirSync(dir).sort()) {
-      files[`${name}/${f}`] = isReadable(`${name}/${f}`) ? readSql(`${dir}/${f}`) : '';
+/**
+ * Every file a test run or a deploy applies to a server: `db/`-relative name and text (empty when it is refused).
+ * `root` is the `db/` folder: the repository's, or `/app` in the migrate job image. The image has no `schema.sql` and
+ * only some of the seeds (db/Dockerfile), so `schema.sql` is read only where it exists.
+ */
+export function readFiles(root: string = DB_ROOT): Record<string, string> {
+  const files: Record<string, string> = { 'roles.sql': readSql(join(root, 'roles.sql')) };
+  if (existsSync(join(root, 'schema.sql'))) files['schema.sql'] = readSql(join(root, 'schema.sql'));
+  for (const name of ['migrations', 'seeds']) {
+    for (const f of readdirSync(join(root, name)).sort()) {
+      files[`${name}/${f}`] = isReadable(`${name}/${f}`) ? readSql(join(root, name, f)) : '';
     }
   }
   return files;
 }
 
 /**
- * The check that runs before anything is applied (`pnpm db:check`, `migrate()` up, a new test template): one problem for
- * each server-wide statement that is not on the allow-list, for each file of another type than the folder may hold, and
- * for each allow-list entry that no longer matches a statement. Empty when all is well.
+ * The check that runs before anything is applied (`migrate()` up, a new test template): one problem for each
+ * server-wide statement that is not on the allow-list, for each file of another type than the folder may hold, and
+ * for each allow-list entry that no longer matches a statement of its file. Empty when all is well.
+ *
+ * It judges the files that are there. An entry for a file that is not in `files` is left alone: the migrate job image
+ * holds only part of `db/`, and what is not there cannot be applied. `repositoryServerWideProblems` is the strict one.
  */
 export function serverWideProblems(
   files: Record<string, string> = readFiles(),
@@ -254,7 +257,27 @@ export function serverWideProblems(
     problems.push(`db/${file}: not a ${allowedEnds} file, so it is not checked. Remove it or move it out of this folder.`);
   }
   for (const a of unused) {
+    if (!(a.file in files)) continue;
     problems.push(`db/src/admin/server-wide-allow-list.ts: no longer in db/${a.file}, remove the entry: ${a.statement}`);
+  }
+  return problems;
+}
+
+/**
+ * `pnpm db:check`: `serverWideProblems`, and the repository must be whole. It also fails when `db/schema.sql` is
+ * missing, and for each allow-list entry whose file is not there, so an entry cannot outlive its file.
+ */
+export function repositoryServerWideProblems(
+  files: Record<string, string> = readFiles(),
+  allowed: readonly AllowedStatement[] = SERVER_WIDE_ALLOW_LIST,
+): string[] {
+  const problems = serverWideProblems(files, allowed);
+  if (!('schema.sql' in files)) problems.push('db/schema.sql: the file is missing, so it is not checked.');
+  for (const a of allowed) {
+    if (a.file in files) continue;
+    problems.push(
+      `db/src/admin/server-wide-allow-list.ts: db/${a.file} does not exist, remove the entry: ${a.statement}`,
+    );
   }
   return problems;
 }

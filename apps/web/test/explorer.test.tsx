@@ -450,7 +450,12 @@ describe('explorer: CSV export', () => {
     expect(await screen.findByText('The CSV was downloaded.')).toBeInTheDocument();
     expect(click).toHaveBeenCalled();
     expect(created[0]?.type).toMatch(/^text\/csv/);
-    expect((await created[0]!.text()).split('\r\n')[0]).toMatch(/^asset_id,asset_name,parameter/);
+    // The API's bytes are saved as they came, the UTF-8 byte order mark included (Excel needs it).
+    const bytes = new Uint8Array(await created[0]!.arrayBuffer());
+    expect([...bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(new TextDecoder().decode(bytes).split('\r\n')[0]).toMatch(
+      /^asset_id,asset_name,parameter/,
+    );
   });
 
   it.each([

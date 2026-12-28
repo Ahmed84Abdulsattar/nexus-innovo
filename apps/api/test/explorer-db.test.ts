@@ -410,9 +410,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
       const res = await post('/v1/explorer/export', body(ids, extra), user);
       expect(res.statusCode, `${user}: ${res.body}`).toBe(200);
       const out: Record<string, number[]> = {};
-      for (const line of res.body.split('\r\n').filter((l) => l !== '')) {
+      // The first line is the header, behind the byte order mark.
+      for (const line of res.body.split('\r\n').slice(1)) {
+        if (line === '') continue;
         const cells = line.split(',');
-        if (cells[0] === 'asset_id') continue;
         (out[cells[0]!.replaceAll('"', '')] ??= []).push(Number(cells[9]));
       }
       return out;
@@ -680,9 +681,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
         /^attachment; filename="nexus-explorer-\d{4}-\d{2}-\d{2}\.csv"$/,
       );
       expect(res.headers['cache-control']).toBe('no-store');
+      // The file starts with the UTF-8 byte order mark, once, so Excel reads non-ASCII names correctly (N8).
+      expect([...res.rawPayload.subarray(0, 4)]).toEqual([0xef, 0xbb, 0xbf, 'a'.charCodeAt(0)]);
+      expect(res.body.split('\uFEFF')).toHaveLength(2);
       const lines = res.body.split('\r\n').filter((l) => l !== '');
       expect(lines[0]).toBe(
-        'asset_id,asset_name,parameter,display_name,unit,range,bucket_start_utc,bucket_start_dubai,resolution,min,avg,max,last,count,packets,expected_packets',
+        '\uFEFFasset_id,asset_name,parameter,display_name,unit,range,bucket_start_utc,bucket_start_dubai,resolution,min,avg,max,last,count,packets,expected_packets',
       );
       expect(lines).toHaveLength(1 + 6);
       const first = lines[1]!.split(',');
@@ -799,6 +803,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('explorer API on PostgreSQL 
       );
       expect(res.statusCode).toBe(200);
       expect(res.body.split('\r\n').filter((l) => l !== '')).toHaveLength(1);
+      expect(res.body.startsWith('\uFEFFasset_id,')).toBe(true); // the mark also on a file without rows
       await admin.query(
         `UPDATE core.feature_flag SET enabled = false WHERE key = 'explorer.csv_export'`,
       );

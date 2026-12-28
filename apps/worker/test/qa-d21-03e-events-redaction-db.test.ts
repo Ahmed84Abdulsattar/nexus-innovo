@@ -75,8 +75,12 @@ function hostile(id: string, entityType: string, entityExternalId: string, at: D
 /** Captures every Nest log line (all levels) of the job, as the worker would print it. */
 class CaptureLogger implements LoggerService {
   lines: string[] = [];
-  private push = (level: string, message: unknown, ...rest: unknown[]) =>
+  /** The same lines as values (not as text), for the leak checks. */
+  values: unknown[][] = [];
+  private push = (level: string, message: unknown, ...rest: unknown[]) => {
+    this.values.push([level, message, ...rest]);
     this.lines.push(`${level} ${JSON.stringify([message, ...rest])}`);
+  };
   log = (m: unknown, ...r: unknown[]) => this.push('log', m, ...r);
   warn = (m: unknown, ...r: unknown[]) => this.push('warn', m, ...r);
   error = (m: unknown, ...r: unknown[]) => this.push('error', m, ...r);
@@ -85,10 +89,93 @@ class CaptureLogger implements LoggerService {
   fatal = (m: unknown, ...r: unknown[]) => this.push('fatal', m, ...r);
 }
 
-function expectNoLeak(text: string, what: string) {
-  for (const s of [...SECRET_TEXT, ...COORDS])
-    expect(text, `${what} contains ${s}`).not.toContain(s);
+const TIMESTAMP = /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)?/g;
+const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
+
+/**
+ * Every place a value could leak to: each key, each string and each number of `value`, as text. Timestamps and uuids
+ * are cut out of the strings first. They are made by the clock and by chance, never from an event's content, and
+ * they made this file fail at random: a time such as `…:25.204Z` holds the coordinate text `25.20`, and a uuid can
+ * hold `99999`.
+ */
+function leakSurface(value: unknown): string[] {
+  const out: string[] = [];
+  const text = (t: string) => out.push(t.replace(TIMESTAMP, ' ').replace(UUID, ' '));
+  const walk = (v: unknown): void => {
+    if (typeof v === 'string') text(v);
+    else if (typeof v === 'number') out.push(String(v));
+    else if (Array.isArray(v)) v.forEach(walk);
+    else if (v !== null && typeof v === 'object') {
+      for (const [key, inner] of Object.entries(v)) {
+        text(key);
+        walk(inner);
+      }
+    }
+  };
+  // Through JSON, so a Date, a Map or a class instance is seen as it would be written to a log or a row.
+  walk(JSON.parse(JSON.stringify(value ?? null)));
+  return out;
 }
+
+/**
+ * `secrets` must be nowhere in `value`. A secret is looked for as a substring, so a rounded or cut coordinate is
+ * caught too. With `whole`, a secret is an id and must stand alone: `99999` inside a longer number is not a leak.
+ */
+function expectNoLeak(
+  value: unknown,
+  what: string,
+  secrets: readonly string[] = [...SECRET_TEXT, ...COORDS],
+  whole = false,
+) {
+  const surface = leakSurface(value);
+  for (const s of secrets) {
+    const escaped = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const found = whole
+      ? surface.filter((t) => new RegExp(`(?<![0-9A-Za-z])${escaped}(?![0-9A-Za-z])`).test(t))
+      : surface.filter((t) => t.includes(s));
+    expect(found, `${what} contains ${s}`).toEqual([]);
+  }
+}
+
+describe('QA D21-03e/f: the leak check of this file', () => {
+  it('finds a secret in a string, a number or a key, also rounded or cut', () => {
+    const leaks = (value: unknown, secret: string, whole = false): boolean => {
+      try {
+        expectNoLeak(value, 'probe', [secret], whole);
+        return false;
+      } catch {
+        return true;
+      }
+    };
+    expect(leaks({ message: 'left the geofence at 25.2048, 55.2708' }, '25.20')).toBe(true);
+    expect(leaks({ payload: { ruleParams: [{ param: 'lat', value: 25.2048 }] } }, '25.2048')).toBe(
+      true,
+    );
+    expect(leaks({ payload: { ruleParams: [{ param: 'lat', value: 25.204 }] } }, '25.20')).toBe(
+      true,
+    );
+    expect(leaks([{ value: 25.2 }], '25.2')).toBe(true);
+    expect(leaks({ 'PRADO 3': 1 }, 'PRADO')).toBe(true);
+    expect(leaks(['log', 'unresolved entity 99999'], '99999', true)).toBe(true);
+    expect(leaks(['log', { entity: 'GW-1' }], 'GW-1', true)).toBe(true);
+    expect(
+      leaks({ at: new Date('2026-12-28T10:11:25.204Z'), text: 'SECRETMSG' }, 'SECRETMSG'),
+    ).toBe(true);
+  });
+
+  it('does not take a timestamp or a uuid for a secret', () => {
+    const clean = {
+      occurred_at: '2026-12-28T10:11:25.204Z',
+      created_at: '2026-12-28T10:55:27.2048+00:00',
+      at: new Date('2026-12-28T10:11:25.2Z'),
+      line: 'run at 2026-12-28 10:11:55.27+00 took 12 ms',
+      id: '6994f7ce-88e3-432f-b811-07797a999995',
+      ms: 1798499999123,
+    };
+    expect(() => expectNoLeak(clean, 'clean', ['25.2', '25.20', '55.27', '25.2048'])).not.toThrow();
+    expect(() => expectNoLeak(clean, 'clean', ['99999'], true)).not.toThrow();
+  });
+});
 
 describe.skipIf(testDatabaseAdminUrl === undefined)(
   'QA D21-03e/f: redaction on write, store and job wiring through EventsSyncJob (PostgreSQL, worker login)',
@@ -262,11 +349,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         // operator and unit that hold no coordinates (ADR 0015 section 7, Q87 interim rule); every other case loses
         // them too.
         const keepsOpUnit = r.external_id === 'unreviewed' || r.external_id === 'site';
-        const text = JSON.stringify(r.row);
-        for (const s of ['SECRETMSG', 'SECRETRULE', 'PRADO', ...COORDS]) {
-          expect(text, `row ${r.external_id} contains ${s}`).not.toContain(s);
-        }
-        if (!keepsOpUnit) expectNoLeak(text, `row ${r.external_id}`);
+        expectNoLeak(r.row, `row ${r.external_id}`, [
+          'SECRETMSG',
+          'SECRETRULE',
+          'PRADO',
+          ...COORDS,
+        ]);
+        if (!keepsOpUnit) expectNoLeak(r.row, `row ${r.external_id}`);
         expect(r.payload.ruleParams.map((p) => p.param)).toEqual(['temp']);
         expect(r.message).toBeNull();
         expect(r.title).toBe('');
@@ -282,13 +371,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const runs = await runRows();
       expect(runs.length).toBeGreaterThan(0);
       for (const r of runs) expect(eventsSyncDetailsSchema.safeParse(r.details).success).toBe(true);
-      expectNoLeak(JSON.stringify(runs), 'sync_run');
-      expectNoLeak(JSON.stringify(metrics), 'metrics');
+      expectNoLeak(runs, 'sync_run');
+      expectNoLeak(metrics, 'metrics');
       expect(capture.lines.length).toBeGreaterThan(0);
-      expectNoLeak(capture.lines.join('\n'), 'logs');
+      expectNoLeak(capture.values, 'logs');
       // The ids of the events and entities are not logged either (counts only).
-      expect(capture.lines.join('\n')).not.toContain('99999');
-      expect(capture.lines.join('\n')).not.toContain('GW-1');
+      expectNoLeak(capture.values, 'logs', ['99999', 'GW-1'], true);
     });
 
     it('the synthetic fixtures through the job: Car 46493 and DG 43512 (unreviewed) `lat` elements stored redacted, nothing in logs', async () => {
@@ -327,11 +415,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const latText = withLat.flatMap((e) =>
         e.ruleParams.filter((p) => p.param === 'lat').map((p) => String(p.value)),
       );
-      for (const v of latText) {
-        expect(JSON.stringify(rows.map((r) => r.row))).not.toContain(v);
-        expect(capture.lines.join('\n')).not.toContain(v);
-        expect(JSON.stringify(await runRows())).not.toContain(v);
-      }
+      expect(latText.length).toBeGreaterThan(0);
+      // The fixture values are short (25.2), so a timestamp would hold them by chance: see leakSurface.
+      expectNoLeak(
+        rows.map((r) => r.row),
+        'rows',
+        latText,
+      );
+      expectNoLeak(capture.values, 'logs', latText);
+      expectNoLeak(await runRows(), 'sync_run', latText);
     });
 
     it('store through the job: a re-read writes nothing, unresolved is counted once, a later link fills once and keeps the redaction', async () => {
@@ -373,7 +465,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       for (const r of rows) {
         expect(r.message).toBeNull();
         expect(r.payload.ruleParams.map((p) => p.param)).toEqual(['temp']);
-        expectNoLeak(JSON.stringify(r.row), r.external_id);
+        expectNoLeak(r.row, r.external_id);
       }
       // Nothing more is written by later re-reads.
       await tick();

@@ -146,7 +146,9 @@ async function checkPage(page: Page, name: string) {
   ).toBeLessThanOrEqual(0);
 }
 
-const notice = (page: Page, text: RegExp) => expect(page.getByText(text)).toBeVisible();
+/** The notice line of a tab or of the page (a `role="status"` line), never other text of the page. */
+const notice = (page: Page, text: RegExp) =>
+  expect(page.getByRole('status').filter({ hasText: text })).toBeVisible();
 
 test.beforeEach(async () => {
   await cleanup();
