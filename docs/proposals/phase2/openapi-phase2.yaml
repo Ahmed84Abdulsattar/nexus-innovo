@@ -726,7 +726,8 @@ paths:
       x-scope: project
       x-feature-flag: project.bim
       description: |
-        `Cache-Control: no-store`. Ask again one minute before `expiresAt`. Rate-limited per user, in its own
+        `Cache-Control: no-store`. Give `expiresInSeconds` to the viewer as it is; the viewer asks for a token
+        again near its end, and that call is answered from this route again. Rate-limited per user, in its own
         bucket: 30 calls a minute, then a 429 `model_access_rate_limited` with `Retry-After`.
 
         **The live answer is `aps_viewable`** (ADR 0025): the URN, the region and a short Autodesk viewer
@@ -761,6 +762,7 @@ paths:
                     region: EMEA
                     token: EXAMPLE-NOT-A-REAL-TOKEN
                     expiresAt: '2027-01-14T10:33:00Z'
+                    expiresInSeconds: 3540
         '404':
           $ref: '#/components/responses/NotFound'
         '429':
@@ -2353,7 +2355,7 @@ components:
         The live answer. The browser gives the URN and the token to the Autodesk viewer, which streams the
         model from Autodesk. `urn` and `region` are the stored `provider_ref` of the version, written by the
         worker when it made the version (ADR 0025); the API adds only the token and its expiry.
-      required: [delivery, versionId, urn, region, token, expiresAt]
+      required: [delivery, versionId, urn, region, token, expiresAt, expiresInSeconds]
       properties:
         delivery: { const: aps_viewable }
         versionId: { type: string, format: uuid }
@@ -2361,6 +2363,15 @@ components:
         region: { type: string, minLength: 1, maxLength: 20, description: 'The Autodesk region of the hub, as the hub gives it.' }
         token: { type: string, minLength: 1, description: 'A short-lived Autodesk viewer token. Give it to the viewer''s token callback only. Never log it, store it or put it in an address.' }
         expiresAt: { type: string, format: date-time, description: 'Never less than 15 minutes ahead when handed out.' }
+        expiresInSeconds:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 86400
+          description: |
+            How many seconds the token still lives, counted by the server when it answered. Give it to the
+            viewer's token callback as it is. The browser's clock plays no part: do not work it out from
+            `expiresAt`. Never less than 900 when handed out.
     ModelAccessArcgis:
       type: object
       description: Not built (ADR 0026). Waits for route A1 (P2-21).

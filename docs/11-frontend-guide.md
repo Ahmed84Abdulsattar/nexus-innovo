@@ -305,7 +305,7 @@ Support colours are darkened in light where the original fails 3:1 on white. `--
 - **The three calls.** All read Nexus only; the browser reaches Autodesk only through the viewer.
   1. `GET /v1/projects/{projectId}/buildings`: the buildings, each with `modelId` and its `levels[]`. The floor rail is `levels[]` in the order sent. The viewer's own levels panel is not shown.
   2. `GET /v1/projects/{projectId}/models`: the models that can be opened. A building whose `modelId` is absent or null, or is not in this list, has no model: show no "Open model" action for it.
-  3. `POST /v1/projects/{projectId}/models/{modelId}/access`: `{ delivery, versionId, urn, region, token, expiresAt }`. Call it when the panel opens, never before.
+  3. `POST /v1/projects/{projectId}/models/{modelId}/access`: `{ delivery, versionId, urn, region, token, expiresAt, expiresInSeconds }`. Call it when the panel opens, never before.
 - **The access answer.**
   - `token` goes to the viewer's token callback, `urn` to the document load, and `region` to the viewer's start options (see "Starting the viewer"). Nothing else goes to Autodesk.
   - `delivery` is always `aps_viewable` today. Branch on it only inside the wrapper. `arcgis_scene_layer` is in the file and **not built**: for any other value show "Model unavailable" and do not guess.
@@ -313,15 +313,14 @@ Support colours are darkened in light where the original fails 3:1 on white. `--
   - The answer is `no-store`. Keep it in memory only, for this panel.
 - **The token.**
   - **Never** put it in the page address, in `localStorage`, `sessionStorage` or IndexedDB, in a TanStack Query cache that is persisted, in a log, in an error report or in a timing mark. It lives in a variable inside `aps/`.
-  - **How the viewer gets it.** The viewer's start options carry `getAccessToken(onTokenReady)`. Answer it with `onTokenReady(token, seconds)`, where `seconds` is `expiresAt − now − 60 s`. The viewer then calls `getAccessToken` again by itself one minute before the token ends.
+  - **How the viewer gets it.** The viewer's start options carry `getAccessToken(onTokenReady)`. Answer it with `onTokenReady(token, expiresInSeconds)`: pass `expiresInSeconds` from the access answer as it is. The server counted it, so the browser's clock plays no part: do not work out seconds from `expiresAt`, and add no margin of your own. The viewer then calls `getAccessToken` again by itself near the token's end (the viewer's own refresh margin is checked in the spike, P2-41a).
   - **Refresh.** Answer that next call from a new `POST …/access`, not from the old answer. There is no timer of our own. The API never hands out a token with less than 15 minutes left. After the panel closes, answer no call.
-  - **Clock skew.** The user's clock can be wrong, so `seconds` can come out tiny or negative. Never give the viewer less than 60: the panel never refreshes more often than once a minute.
   - Many users share one token per model version on the server. Do not call access in a loop, on every render or for a panel that is closed: it is rate-limited per user, 30 calls a minute (429 `model_access_rate_limited` with `Retry-After`).
 - **Starting the viewer.** All of this is inside `aps/`. The names are Autodesk's; the spike (P2-41a) confirms them on the pinned version.
   - **Region.** `region` picks the `api` start option: `US` → `streamingV2`, `EMEA` → `streamingV2_EU`. **Any other value shows "Model unavailable"** until P2-41a adds it. Do not fall back to a default region.
-  - **Load.** `Autodesk.Viewing.Document.load('urn:' + urn, onLoaded, onFailed)`. Put `urn:` in front and change nothing else in the URN.
+  - **Load.** `Autodesk.Viewing.Document.load('urn:' + urn, onLoaded, onFailed)`. Change nothing in it except the `urn:` prefix.
   - **Levels.** Call `doc.downloadAecModelData()` and wait for it before loading a view. Without it `Autodesk.AEC.LevelsExtension` has no floors.
-  - **3D.** Load the document's default 3D view with `viewer.loadDocumentNode(doc, node)`.
+  - **3D.** The default 3D view is `doc.getRoot().getDefaultGeometry()`. Load it with `viewer.loadDocumentNode(doc, node)`.
   - **2D.** Find the node by its guid, then load it in the same viewer:
 
     ```ts
@@ -362,7 +361,7 @@ Support colours are darkened in light where the original fails 3:1 on white. `--
   - `GET …/buildings` and `GET …/models` give four sample buildings with their four models. Building A has a plan on every floor (two sheets and a view). Building B is `not_read_yet`. Building C mixes a plan with `no_2d_view_for_level`. Building D has a plan and no outline.
   - `POST …/access` gives the `autodeskViewer` example. **Its URN and token are not real**, so the Autodesk viewer cannot load them: build the states and the wiring against the mock, and use the spike's dev URN (P2-41a) to see a real model.
   - `Prefer: code=503` on `POST …/access` gives the `model_host_unavailable` problem, `Prefer: code=429` the `model_access_rate_limited` problem, and `Prefer: code=404` the "gone" case. Do not rely on the mock's `Retry-After` value: test the wait with a fake answer.
-- **Tests the frontend should have.** The token is in no storage and no address after the panel opens and closes. One access call per open panel, and one more each time the viewer asks for a token again. The seconds given to the viewer are `expiresAt − now − 60`, and never under 60 with a wrong clock. A differing `versionId` triggers one re-read and not a load; a second difference shows "Model unavailable". A region other than `US` and `EMEA` loads nothing. A 429 waits `Retry-After` and tries once. Each row of the table above. A page that never opens the panel requests nothing from an Autodesk host.
+- **Tests the frontend should have.** The token is in no storage and no address after the panel opens and closes. One access call per open panel, and one more each time the viewer asks for a token again. The seconds given to the viewer are `expiresInSeconds` as sent, whatever the browser's clock says. A differing `versionId` triggers one re-read and not a load; a second difference shows "Model unavailable". A region other than `US` and `EMEA` loads nothing. A 429 waits `Retry-After` and tries once. Each row of the table above. A page that never opens the panel requests nothing from an Autodesk host.
 
 ## Building shapes on the maps (phase 2, P2-48, package F-8; proposal, not built)
 

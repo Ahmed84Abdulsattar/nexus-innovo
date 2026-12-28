@@ -1062,7 +1062,20 @@ describe('bim: models and their delivery to the viewer', () => {
       ...Object.keys(shared.apsProviderRefSchema.shape),
       'token',
       'expiresAt',
+      'expiresInSeconds',
     ]);
+    // The seconds are the server's count: a whole number, at least 1, the same bounds here and in the YAML.
+    const seconds = component('ModelAccessAps', 'properties', 'expiresInSeconds') as Json;
+    expect([seconds['type'], seconds['minimum'], seconds['maximum']]).toEqual([
+      'integer',
+      1,
+      shared.MODEL_ACCESS_EXPIRES_IN_SECONDS_MAX,
+    ]);
+    expect(aps['expiresInSeconds']).toBeGreaterThanOrEqual(15 * 60);
+    refuses(shared.modelAccessApsSchema, without(aps, 'expiresInSeconds'));
+    for (const bad of [0, -1, 1.5, '3540', null, shared.MODEL_ACCESS_EXPIRES_IN_SECONDS_MAX + 1]) {
+      refuses(shared.modelAccessApsSchema, { ...aps, expiresInSeconds: bad });
+    }
     expect(component('ModelAccessAps', 'required')).toEqual(
       Object.keys(shared.modelAccessApsSchema.shape),
     );
