@@ -82,6 +82,8 @@ jobs:
       PLAYWRIGHT_HTML_OPEN: never
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -145,8 +147,10 @@ jobs:
               exit 1
             fi
           done
+          # The arguments are none, one or more words with a space between them: an array, without globbing.
+          read -r -a args <<< "$E2E_ARGS"
           pnpm --filter @nexus/web run "$E2E_SCRIPT" \
-            --forbid-only --trace=retain-on-failure --reporter=list,github,html,json $E2E_ARGS
+            --forbid-only --trace=retain-on-failure --reporter=list,github,html,json "${args[@]}"
       - name: The suite ran what it should (${{ matrix.suite.check }})
         env:
           E2E_CHECK: ${{ matrix.suite.check }}

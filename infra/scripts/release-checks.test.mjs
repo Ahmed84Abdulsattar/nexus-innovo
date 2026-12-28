@@ -7,7 +7,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fillConfig } from './fill-web-config.mjs';
-import { checkImages, checkWeb, createChecks, devImages, webInfo } from './release-checks.mjs';
+import {
+  checkImages,
+  checkWeb,
+  createChecks,
+  devImages,
+  releasedImages,
+  webInfo,
+} from './release-checks.mjs';
 
 const REPO = 'owner/nexus';
 const OLD = 'a'.repeat(40);
@@ -290,6 +297,13 @@ test('M5: a web app that was built for other addresses is refused', () => {
     });
     writeFileSync(config, good);
     writeFileSync(code, `const base="${web.API_ORIGIN}";`);
+    // Info of the review: the page that may be framed is there, and it is empty.
+    const redirectPage = join(folder, 'site', 'auth-redirect.html');
+    assert.throws(() => checkWeb(folder, template, web), /has no auth-redirect\.html/);
+    writeFileSync(redirectPage, '<!doctype html><html><body><SCRIPT src="/x.js"></SCRIPT></body></html>');
+    assert.throws(() => checkWeb(folder, template, web), /auth-redirect\.html holds a script/);
+    const page = new URL('../../apps/web/public/auth-redirect.html', import.meta.url);
+    writeFileSync(redirectPage, readFileSync(page, 'utf8'));
     checkWeb(folder, template, web);
 
     const others = {
@@ -362,7 +376,7 @@ test('M2: every action is pinned, and so is every container', () => {
     }
     // A `docker run` names its image in one of three ways: a line with a digest, the variable POSTGRES_IMAGE (which
     // must then hold a digest), or the image this job built itself a few steps earlier.
-    const literal = /^\s+(mcr\.microsoft\.com|aquasec)\/\S+@sha256:[0-9a-f]{64}$/gm;
+    const literal = /^\s+(mcr\.microsoft\.com|aquasec|zricethezav|rhysd)\/\S+@sha256:[0-9a-f]{64}(?: \\)?$/gm;
     const variable = /^\s+POSTGRES_IMAGE: postgres:[\w.-]+@sha256:[0-9a-f]{64}$/gm;
     const blocks = dockerRuns(text);
     assert.equal(blocks.length, text.split('docker run').length - 1, `${file}: a docker run that was not read`);
@@ -386,4 +400,423 @@ test('M2: every action is pinned, and so is every container', () => {
     }
     if (text.includes('id-token: write')) assert.ok(!text.includes('static-web-apps-deploy@'));
   }
+});
+
+test('L5: the DATOMS token rules find a written token and leave the code alone', () => {
+  const read = (file) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+  // Go syntax to JavaScript: (?i) becomes the flag, (?P<name> becomes (?<name>.
+  const js = (go) => new RegExp(go.replace('(?i)', '').replaceAll('(?P<', '(?<'), 'i');
+  const gitleaks = /id = "nexus-datoms-token"[^]*?regex = '''(.+)'''/.exec(read('.gitleaks.toml'));
+  const trivy = [...read('.github/trivy-secret.yaml').matchAll(/^ {4}regex: '(.+)'$/gm)];
+  assert.equal(trivy.length, 2);
+  const image = trivy.map(([, go]) => js(go.replaceAll("''", "'")));
+  const rules = { repository: [js(gitleaks[1])], image };
+  // Made up here, so that no token-like text is written in this file.
+  const value = 'Zx9'.repeat(8);
+  const written = [
+    `DATOMS_TOKEN=${value}`,
+    `datomsToken: '${value}'`,
+    `"datoms-token": "${value}"`,
+    `datoms_api_key = "${value}"`,
+    `DATOMS_PROD_SECRET=${value}`,
+    `datoms.contract.key: "${value}:${value}"`,
+  ];
+  const harmless = [
+    'DATOMS_TOKEN=',
+    "token: env['DATOMS_TOKEN'] ?? '',",
+    "if (!config.token) throw new Error('DATOMS_TOKEN is not set.');",
+    "envFromVault('DATOMS_TOKEN', 'datoms-token')",
+    'az keyvault secret set --name datoms-token --file /dev/stdin',
+  ];
+  for (const [where, list] of Object.entries(rules)) {
+    for (const line of written) assert.ok(list.some((r) => r.test(line)), `${where}: ${line}`);
+    for (const line of harmless) assert.ok(!list.some((r) => r.test(line)), `${where}: ${line}`);
+  }
+  // No severity filter on a secret scan, and none of the rule files is switched off.
+  const deploy = read('.github/workflows/deploy-dev.yml');
+  const step = /- name: Scan for secrets\n([^]*?)\n {6}- /.exec(deploy)[1];
+  assert.ok(step.includes('--secret-config /trivy-secret.yaml') && !step.includes('--severity'));
+  // gitleaks, three calls, each with file, line and rule in the log and never the value (--verbose --redact):
+  //  - ci.yml: the whole history of the commit under test (full-history, HEAD), and the files of its tree;
+  //  - weekly-scan.yml: every branch and tag (full-history, --all).
+  // Nothing narrows them (no --since, no range), and each job fetches the whole history itself.
+  const job = (file, name) => {
+    const text = read(file);
+    const from = text.indexOf(`\n  ${name}:\n`);
+    assert.ok(from >= 0, `${file}: no job ${name}`);
+    const next = /\n {2}[\w-]+:\n|\n {2}#/.exec(text.slice(from + 1));
+    return text.slice(from, next ? from + 1 + next.index : undefined);
+  };
+  const scan = 'git --config /repo/.gitleaks.toml --verbose --redact --no-banner --exit-code 1';
+  const ci = job('.github/workflows/ci.yml', 'secrets');
+  assert.ok(ci.includes(`${scan}\n          --log-opts "--full-history HEAD" /repo\n`));
+  assert.ok(ci.includes('dir --config /repo/.gitleaks.toml --verbose --redact --no-banner --exit-code 1 .\n'));
+  const all = job('.github/workflows/weekly-scan.yml', 'secrets');
+  assert.ok(all.includes(`${scan}\n          --log-opts "--full-history --all" /repo\n`));
+  for (const [file, text, calls] of [
+    ['.github/workflows/ci.yml', ci, 2],
+    ['.github/workflows/weekly-scan.yml', all, 1],
+  ]) {
+    assert.match(text, /^ {10}fetch-depth: 0$/m, `${file}: the secrets job does not fetch the whole history`);
+    assert.equal(text.split('gitleaks:v').length - 1, calls, `${file}: gitleaks calls in the secrets job`);
+    assert.equal(text.split('--verbose --redact').length - 1, calls, file);
+    // Outside its secrets job the file runs no gitleaks and sets no log options.
+    const whole = read(file);
+    assert.equal(whole.split('gitleaks:v').length - 1, calls, `${file}: gitleaks outside the secrets job`);
+    assert.equal(whole.split('--log-opts').length - 1, 1, `${file}: --log-opts`);
+    assert.doesNotMatch(text, /--since|--max-count|--no-git|--baseline|--ignore-gitleaks-allow|continue-on-error|\|\| true/, file);
+  }
+  // The scan of every branch runs every day while the repository is public, and on the weekly schedule too.
+  const weeklyScan = read('.github/workflows/weekly-scan.yml');
+  assert.match(weeklyScan, /^ {4}- cron: '47 2 \* \* \*'$/m);
+  assert.doesNotMatch(all, /^ {4}if:/m, 'the job secrets of weekly-scan.yml runs on every trigger');
+  assert.match(read('.gitleaks.toml'), /\[extend\]\nuseDefault = true/);
+});
+
+test('L11: the weekly scan reads the released digests, always from the registry of dev', () => {
+  const name = (registry, app, digit) =>
+    `${registry}.azurecr.io/nexus-${app}@sha256:${String(digit).repeat(64)}`;
+  const record = (registry, digits) =>
+    JSON.stringify({
+      sha: SHA,
+      images: {
+        api: name(registry, 'api', digits[0]),
+        worker: name(registry, 'worker', digits[1]),
+        migrate: name(registry, 'migrate', digits[2]),
+      },
+    });
+  // Prod runs an older api than dev; the worker and the migrate image are the same.
+  const found = releasedImages([record('crnexusdev', '123'), record('crnexusprod', '423')], 'crnexusdev');
+  assert.deepEqual(found, [
+    ['api', name('crnexusdev', 'api', 1)],
+    ['worker', name('crnexusdev', 'worker', 2)],
+    ['migrate', name('crnexusdev', 'migrate', 3)],
+    ['api', name('crnexusdev', 'api', 4)],
+  ]);
+  const good = JSON.parse(record('crnexusdev', '123'));
+  const refused = [
+    set(good, 'images.api', 'docker.io/library/nexus-api:latest'),
+    set(good, 'images.api', good.images.worker),
+    set(good, 'images.worker', `${good.images.worker}; rm -rf /`),
+    set(good, 'images.migrate', undefined),
+    { sha: SHA },
+  ];
+  for (const bad of refused) {
+    assert.throws(() => releasedImages([JSON.stringify(bad)], 'crnexusdev'), /no valid/);
+  }
+  assert.throws(() => releasedImages([], 'crnexusdev'), /no release record/);
+  assert.throws(() => releasedImages([record('crnexusdev', '123')], undefined), /registry/);
+
+  // Every scheduled or weekly check that the docs promise is really in a workflow.
+  const read = (file) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+  const weekly = read('.github/workflows/weekly-scan.yml');
+  assert.match(weekly, /schedule:\n(\s+#.*\n)?\s+- cron: /);
+  assert.ok(weekly.includes('release-checks.mjs released'));
+  assert.ok(weekly.includes('--secret-config /trivy-secret.yaml'));
+  for (const file of ['.github/workflows/ci.yml', '.github/workflows/weekly-scan.yml']) {
+    assert.ok(read(file).includes('pnpm audit --audit-level high'), file);
+  }
+  const renovate = JSON.parse(read('renovate.json'));
+  assert.ok(renovate.extends.includes('helpers:pinGitHubActionDigests'));
+  assert.ok(renovate.extends.includes('docker:pinDigests'));
+  assert.equal(renovate.automerge, false);
+});
+
+/** A stand-in for gitleaks: the Nexus rules of .gitleaks.toml with their allow-lists, in JavaScript. */
+function nexusSecretRules() {
+  const text = readFileSync(new URL('../../.gitleaks.toml', import.meta.url), 'utf8');
+  const entropy = (s) => {
+    const counts = new Map();
+    for (const c of s) counts.set(c, (counts.get(c) ?? 0) + 1);
+    return [...counts.values()].reduce((h, n) => h - (n / s.length) * Math.log2(n / s.length), 0);
+  };
+  const quoted = (block) => [...block.matchAll(/'''(.+?)'''/g)].map((m) => m[1]);
+  const js = (go) => new RegExp(go.replace('(?i)', ''), go.startsWith('(?i)') ? 'i' : '');
+  const rules = text
+    .split('[[rules]]')
+    .slice(1)
+    .map((block) => {
+      const [head, ...lists] = block.split('[[rules.allowlists]]');
+      const allow = lists.map((list) => ({
+        paths: quoted(/paths = \[([^]*?)\]/.exec(list)?.[1] ?? '').map(js),
+        regexes: quoted(/regexes = \[([^]*?)\]/.exec(list)?.[1] ?? '').map(js),
+        target: /regexTarget = "(\w+)"/.exec(list)?.[1] ?? 'secret',
+      }));
+      return {
+        id: /id = "([\w-]+)"/.exec(head)[1],
+        regex: js(quoted(head)[0]),
+        minEntropy: Number(/entropy = ([\d.]+)/.exec(head)?.[1] ?? 0),
+        allow,
+      };
+    });
+  /** The ids of the rules that report this line of this file. */
+  const findings = (path, line) =>
+    rules
+      .filter(({ regex, minEntropy, allow }) => {
+        const match = regex.exec(line);
+        if (!match || entropy(match[1]) < minEntropy) return false;
+        const texts = { secret: match[1], match: match[0], line };
+        return !allow.some(
+          (a) => a.paths.some((p) => p.test(path)) || a.regexes.some((r) => r.test(texts[a.target])),
+        );
+      })
+      .map((rule) => rule.id);
+  return { rules, findings };
+}
+
+/**
+ * The allow-lists by value of .gitleaks.toml (`[[allowlists]]`), wherever they are in the file, as written: the
+ * rule, the condition, the files, the values, and the names of every setting of the list.
+ */
+function valueAllowLists(toml) {
+  return toml
+    .split(/^[ \t]*\[\[[ \t]*allowlists[ \t]*\]\].*$/m)
+    .slice(1)
+    .map((block) => {
+      const own = block.split(/^[ \t]*\[/m)[0];
+      const quoted = (name) =>
+        [...(new RegExp(`^${name} = \\[([^]*?)\\]$`, 'm').exec(own)?.[1] ?? '').matchAll(/'''(.+?)'''/g)].map((m) => m[1]);
+      return {
+        rule: /^targetRules = \["([\w-]+)"\]$/m.exec(own)?.[1],
+        condition: /^condition = "(\w+)"$/m.exec(own)?.[1],
+        paths: quoted('paths'),
+        values: quoted('regexes'),
+        settings: [...own.matchAll(/^[ \t]*([\w.]+)[ \t]*=/gm)].map((m) => m[1]).sort(),
+      };
+    });
+}
+
+/**
+ * A copy of every allow-list by value of .gitleaks.toml. A list needs its rule, its exact files AND its exact
+ * values, so a new list, another file, a wider value or one value more fails here until this copy says the same:
+ * the reviewer of the pull request sees both. The last four are for values on branches that are not in main yet;
+ * they are written as in the file (`[-]`, an empty group), so that no long text stands here either.
+ */
+const JWT = ['^eyJhbGciOiJSUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', '(?:c2lnbmF0dXJl)+$'].join(String.raw`\.`);
+const exact = (path) => `^${path.replaceAll('.', String.raw`\.`)}$`;
+const VALUE_ALLOW_LISTS = [
+  {
+    rule: 'jwt',
+    paths: [
+      'apps/api/test/admin-integrations-db.test.ts',
+      'apps/api/test/audit-db.test.ts',
+      'apps/api/test/audit-sanitize.test.ts',
+      'apps/api/test/audit-sanitize-review.test.ts',
+      'packages/connectors/core/test/safe-error-codes.test.ts',
+      'packages/datoms-client/test/safe-text-codes.test.ts',
+    ],
+    values: [JWT],
+  },
+  {
+    rule: 'generic-api-key',
+    paths: ['infra/modules/keyVault.bicep', 'infra/modules/keyVaultSecretReaders.bicep'],
+    values: ['^4633458b-17de-408a-b874-0445c86b69e6$', '^b86a8fe4-44ce-4948-aee5-eccb2c155cd7$'],
+  },
+  {
+    rule: 'generic-api-key',
+    paths: ['apps/web/test/map-config-qa.test.tsx'],
+    values: ['^qa-placeholder-key-0123456789$'],
+  },
+  {
+    rule: 'nexus-high-entropy-key',
+    paths: ['apps/api/test/helpers/auth.ts'],
+    values: ['^test-only-ticket-secret[-]0123456789[-]abcdefghij$'],
+  },
+  {
+    rule: 'nexus-high-entropy-key',
+    paths: ['apps/api/test/ticket-blob-config.test.ts'],
+    values: ['^config-test-secret[-]0123456789[-]ABCDEFGHIJKLMN$', '^config-test-previous[-]0123456789[-]abcdefghijkl$'],
+  },
+  {
+    rule: 'generic-api-key',
+    paths: ['apps/worker/test/p2-04-job-runner.test.ts'],
+    values: ['^abc123456789$'],
+  },
+  {
+    rule: 'nexus-high-entropy-key',
+    paths: ['tools/model-bench/test/aps-hardening.test.ts'],
+    values: ['^dXJuOmFkc2sud2lwcHJvZDpmcy5(?:)maWxlOnZmLmFiYz92ZXJzaW9uPTE$'],
+  },
+].map((list) => ({
+  ...list,
+  condition: 'AND',
+  paths: list.paths.map(exact),
+  settings: ['condition', 'description', 'paths', 'regexes', 'targetRules'],
+}));
+
+/** Fails unless the allow-lists by value of this text are exactly the copy above, and there is no older form. */
+function checkValueAllowLists(toml) {
+  assert.deepEqual(valueAllowLists(toml), VALUE_ALLOW_LISTS);
+  assert.equal(toml.split('allowlists]]').length - 1 - (toml.split('[[rules.allowlists]]').length - 1), VALUE_ALLOW_LISTS.length);
+  // The old single table `[allowlist]` applies to every rule: not used.
+  assert.doesNotMatch(toml, /^[ \t]*\[[ \t]*allowlist[ \t]*\]/m);
+}
+
+test('review M1: a new, wider or longer allow-list by value fails until the copy in this file says the same', () => {
+  const toml = readFileSync(new URL('../../.gitleaks.toml', import.meta.url), 'utf8');
+  checkValueAllowLists(toml);
+  const change = (from, to) => {
+    assert.equal(toml.split(from).length, 2, from);
+    return toml.replace(from, () => to);
+  };
+  const refused = {
+    // A list for every rule, every file and every value, at the end of the file and before the first rule.
+    'a catch-all list at the end': `${toml}\n[[allowlists]]\ndescription = "everything"\nregexes = ['''.''']\n`,
+    'a catch-all list before the rules': change('[extend]\n', "[[allowlists]]\ndescription = \"all\"\npaths = ['''.*''']\n\n[extend]\n"),
+    'an indented list': `${toml}\n  [[allowlists]]\n  paths = ['''.*''']\n`,
+    'the old table for every rule': `${toml}\n[allowlist]\npaths = ['''.*''']\n`,
+    // A value that matches more than the one made-up text.
+    'a widened value': change("'''^qa-placeholder-key-0123456789$'''", "'''^qa-placeholder-key-.*$'''"),
+    'a value without its end': change("'''^abc123456789$'''", "'''^abc123456789'''"),
+    // One value more, or one file more, in a list that is there.
+    'an extra value': change("regexes = ['''^abc123456789$''']", "regexes = ['''^abc123456789$''', '''^another-value$''']"),
+    'an extra file': change(
+      "paths = ['''^apps/web/test/map-config-qa\\.test\\.tsx$''']",
+      "paths = ['''^apps/web/test/map-config-qa\\.test\\.tsx$''', '''^apps/web/src/config\\.ts$''']",
+    ),
+    'a file pattern': change("'''^infra/modules/keyVault\\.bicep$'''", "'''^infra/modules/.*\\.bicep$'''"),
+    // The rule, the condition, or a setting that changes what the list compares.
+    'another rule': change('targetRules = ["jwt"]', 'targetRules = ["jwt", "generic-api-key"]'),
+    'no rule': change('targetRules = ["jwt"]\n', ''),
+    'OR for AND': change('targetRules = ["jwt"]\ncondition = "AND"', 'targetRules = ["jwt"]\ncondition = "OR"'),
+    'no condition': change('targetRules = ["jwt"]\ncondition = "AND"\n', 'targetRules = ["jwt"]\n'),
+    'the whole line as the target': change('targetRules = ["jwt"]\n', 'targetRules = ["jwt"]\nregexTarget = "line"\n'),
+    'a list removed': change('targetRules = ["jwt"]', 'targetRules = ["jwt"]').replace(/\[\[allowlists\]\]\n[^]*?\n\n/, ''),
+  };
+  for (const [name, text] of Object.entries(refused)) {
+    assert.notEqual(text, toml, name);
+    assert.throws(() => checkValueAllowLists(text), assert.AssertionError, name);
+  }
+});
+
+test('review L2: every checkout of every workflow leaves no credential behind', () => {
+  const folder = new URL('../../.github/workflows/', import.meta.url);
+  let checkouts = 0;
+  for (const file of readdirSync(folder)) {
+    const text = readFileSync(new URL(file, folder), 'utf8');
+    // A step is the text from one `      - ` to the next.
+    const steps = text.split(/^ {6}- /m).slice(1).filter((step) => /^\s*uses: actions\/checkout@/m.test(step));
+    assert.equal(steps.length, text.split('actions/checkout@').length - 1, `${file}: a checkout that was not read`);
+    for (const step of steps) {
+      checkouts += 1;
+      assert.match(step, /^ {8}with:\n(?: {10}.*\n)*? {10}persist-credentials: false$/m, `${file}: ${step.split('\n')[0]}`);
+    }
+  }
+  assert.ok(checkouts >= 16, `${checkouts} checkouts read`);
+  // The reader itself: a checkout without the setting, and one that sets it to true, are refused.
+  const bad = ['uses: actions/checkout@abc # v4\n      ', 'uses: actions/checkout@abc\n        with:\n          persist-credentials: true\n'];
+  for (const step of bad) {
+    assert.doesNotMatch(step, /^ {8}with:\n(?: {10}.*\n)*? {10}persist-credentials: false$/m);
+  }
+});
+
+test('L5, M1: the Nexus secret rules pass on every tracked file, and the allow-list is narrow', () => {
+  const { rules, findings } = nexusSecretRules();
+  assert.deepEqual(rules.map((r) => r.id).sort(), [
+    'nexus-bearer-token',
+    'nexus-database-url-password',
+    'nexus-datoms-token',
+    'nexus-high-entropy-key',
+  ]);
+  // An allow-list names its files: no entry for a whole kind of file.
+  for (const { allow } of rules) {
+    for (const path of allow.flatMap((a) => a.paths)) {
+      assert.match(path.source, /^\^.*\$$/, `not one exact file: ${path.source}`);
+      assert.doesNotMatch(path.source, /\.\*|\[\^|\(\?:/, `not one exact file: ${path.source}`);
+    }
+  }
+
+  // The allow-lists by value: exactly the ones copied above, wherever they are in the file.
+  checkValueAllowLists(readFileSync(new URL('../../.gitleaks.toml', import.meta.url), 'utf8'));
+
+  const root = new URL('../../', import.meta.url);
+  const files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0');
+  const found = [];
+  for (const file of files.filter(Boolean)) {
+    if (/\.(png|jpe?g|pdf|docx|xlsx|woff2?|ico)$/i.test(file)) continue;
+    let text;
+    try {
+      text = readFileSync(new URL(file, root), 'utf8');
+    } catch {
+      continue; // deleted in the work folder
+    }
+    text.split('\n').forEach((line, index) => {
+      if (line.length > 5000) return;
+      for (const id of findings(file, line)) found.push(`${file}:${index + 1} ${id}`);
+    });
+  }
+  // Locations only: a finding is never printed with its text.
+  assert.deepEqual(found, []);
+
+  // An allow-list by commit names whole commit ids, and opens no file: the shared URL list of the database tests
+  // had a made-up password in one commit, and a password written into it again is still a finding.
+  const toml = readFileSync(new URL('.gitleaks.toml', root), 'utf8');
+  const commits = [...toml.matchAll(/^\s*commits = \[(.*)\]$/gm)].flatMap((m) => m[1].split(',').map((c) => c.trim()));
+  assert.deepEqual(commits, ['"5d67cd8ba129cf19ff71218776a2b40907563eee"']);
+  const withPassword = ['postgresql://someone', 'made-up-value@db.example.com/nexus'].join(':');
+  assert.deepEqual(findings('db/test/entra-url-cases.json', `"url": "${withPassword}"`), ['nexus-database-url-password']);
+  assert.deepEqual(findings('db/test/entra-url-cases.json', '"url": "postgresql://someone:<password>@db.example.com/nexus"'), []);
+
+  // M1: the three lines of ci.yml with the login of the throw-away database (the ci job, its schema check, and the
+  // test jobs) are allowed as whole lines...
+  const ci = readFileSync(new URL('.github/workflows/ci.yml', root), 'utf8').split('\n');
+  const database = { regexTarget: 'line' };
+  const login = ci.filter((line) => line.includes('postgres://postgres:'));
+  assert.equal(login.length, 3);
+  assert.match(ci[49], /TEST_DATABASE_ADMIN_URL: postgres:/);
+  assert.match(ci[67], /DATABASE_ADMIN_URL: postgres:/);
+  assert.match(ci[118], /TEST_DATABASE_ADMIN_URL: postgres:/);
+  const dbRule = rules.find((r) => r.id === 'nexus-database-url-password');
+  assert.equal(dbRule.allow.find((a) => a.regexes.length > 0).target, database.regexTarget);
+  for (const line of login) {
+    assert.match(line, dbRule.regex);
+    assert.deepEqual(findings('.github/workflows/ci.yml', line), []);
+  }
+  // ...and nothing else is: another password, another host, another port, another file.
+  const word = ['made', 'up', 'word'].join('-');
+  // Put together here, so that this file holds no such address itself.
+  const ciLogin = ['postgres://postgres', 'postgres@localhost'].join(':');
+  const refused = [
+    `DATABASE_URL: postgres://nexus_api:${word}@psql-nexus-prod.example:5432/nexus`,
+    `DATABASE_ADMIN_URL: postgres://postgres:${word}@localhost:5432/postgres`,
+    `DATABASE_ADMIN_URL: ${ciLogin}.evil.example:5432/postgres`,
+    `DATABASE_ADMIN_URL: ${ciLogin}:6543/postgres`,
+    `url = "postgresql://nexusadmin:${word}@db.example/nexus?sslmode=verify-full"`,
+  ];
+  for (const line of refused) {
+    for (const file of ['.github/workflows/ci.yml', 'apps/api/src/config/env.ts', 'apps/api/test/new.test.ts']) {
+      assert.deepEqual(findings(file, line), ['nexus-database-url-password'], `${file}: ${line}`);
+    }
+  }
+});
+
+test('review L1: the weekly scan has an environment of its own, limited to main', () => {
+  const scan = {
+    'environments/scan': {
+      deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
+      protection_rules: [{ type: 'branch_policy' }],
+    },
+    'environments/scan/deployment-branch-policies': {
+      total_count: 1,
+      branch_policies: [{ name: 'main', type: 'branch' }],
+    },
+  };
+  checks(scan).environment('scan');
+  // GitHub made it by itself, open to every branch: refused before the image job can sign in.
+  const open = set(scan, 'environments/scan', { deployment_branch_policy: null });
+  assert.throws(() => checks(open).environment('scan'), /Selected branches/);
+  assert.throws(() => checks({}).environment('scan'), /does not exist/);
+  assert.throws(() => checks(scan).environment('staging'), /dev, prod or scan/);
+
+  const weekly = readFileSync(new URL('../../.github/workflows/weekly-scan.yml', import.meta.url), 'utf8');
+  // The only job that signs in uses `scan`, never the identity that can release.
+  assert.deepEqual(
+    [...weekly.matchAll(/^ {4}environment: (\S+)$/gm)].map((m) => m[1]),
+    ['scan'],
+  );
+  const records = weekly.slice(weekly.indexOf('\n  records:\n'), weekly.indexOf('\n  images:\n'));
+  assert.ok(records.includes('release-checks.mjs environment scan'));
+  assert.ok(!records.includes('id-token'));
+  const images = weekly.slice(weekly.indexOf('\n  images:\n'));
+  assert.match(images, /needs: records\n\s+if: \$\{\{ needs\.records\.outputs\.found == 'true' \}\}/);
 });

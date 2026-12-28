@@ -1,22 +1,32 @@
 import { runner } from 'node-pg-migrate';
 import pg from 'pg';
-import { assertMayMigrate, markEnvironment, parseAppEnv } from './environment.js';
+import { parseDatabaseAuth, pgConnectionOptions } from '../entra-auth.js';
+import {
+  BOOTSTRAP_ADMIN_GROUP_ENV,
+  bootstrapAdminGroup,
+  parseBootstrapAdminGroupId,
+  type BootstrapAdminOutcome,
+} from './bootstrap-admin.js';
+import { assertMayMigrate, assertMayMigrateBeforeRoles, markEnvironment, parseAppEnv } from './environment.js';
 import { assertMayRevert } from './guards.js';
 import { MIGRATIONS_DIR, readSql, ROLES_FILE } from './paths.js';
+import {
+  ADMIN_LOGIN_SETTING,
+  checkAdminLogin,
+  checkAppLogins,
+  MIGRATOR_ROLE,
+  parseAppLogins,
+  prepareRoles,
+  withBootstrapLock,
+  type AppLogins,
+} from './role-bootstrap.js';
 import { assertNoServerWide } from './server-wide.js';
 
-/**
- * Serialises role bootstrap between sessions connected to the SAME database (two deploys, a retry). Advisory locks
- * belong to one database, so this does not serialise migrations of different databases on one server; callers that
- * migrate several databases at once take SERVER_ROLE_LOCK (../locks.ts) in the `postgres` database around it.
- */
-const BOOTSTRAP_LOCK = 7_241_865_325_823_965n;
+// The role steps live in role-bootstrap.ts; the name of the owner role is still exported from here.
+export { MIGRATOR_ROLE };
 
 /** Table that records applied migrations. It lives in `public`, because `core` does not exist before 0001. */
 export const MIGRATIONS_TABLE = 'pgmigrations';
-
-/** The role that owns every table and function (db/roles.sql). Migrations and seeds run as it. */
-export const MIGRATOR_ROLE = 'nexus_migrator';
 
 export type MigrateDirection = 'up' | 'down';
 
@@ -36,11 +46,33 @@ export interface MigrateOptions {
    * database (public.nexus_environment), which the dev seeds check (docs/06 section 8).
    */
   appEnv?: string | undefined;
+  /**
+   * `up` with DATABASE_AUTH=entra only: the PostgreSQL logins of the api and worker identities. Defaults to
+   * DATABASE_API_LOGIN and DATABASE_WORKER_LOGIN of process.env (set by infra/modules/migrateJob.bicep). Checked
+   * like the settings (role-bootstrap.ts checkAppLogins).
+   */
+  appLogins?: AppLogins;
+  /**
+   * `up` with DATABASE_AUTH=entra only: the password administrator login of the server, when one exists.
+   * Defaults to DATABASE_PASSWORD_ADMIN_LOGIN of process.env (set by infra/modules/migrateJob.bicep while
+   * password logins are on). The job gives it ADMIN OPTION on the three Nexus roles, for the emergency way back
+   * (docs/runbooks/database-entra-auth.md section 7), after checking that it is an administrator login of the
+   * server. Unset: nothing extra is granted. Checked like the setting (checkAdminLogin).
+   */
+  adminLogin?: string | undefined;
+  /**
+   * Object id of the Entra group of the Nexus administrators (Q340, bootstrap-admin.ts). Defaults to
+   * process.env.NEXUS_BOOTSTRAP_ADMIN_GROUP_ID. Optional; only `up` reads it. It fills the gap of a database without
+   * an admin group mapping and never changes an existing mapping.
+   */
+  bootstrapAdminGroupId?: string | undefined;
   log?: (message: string) => void;
 }
 
 export interface MigrateResult {
   applied: string[];
+  /** What the admin bootstrap did; absent when the setting is not set or the direction is down. */
+  adminBootstrap?: BootstrapAdminOutcome;
 }
 
 /**
@@ -48,13 +80,19 @@ export interface MigrateResult {
  * table and function has its grants. Safe to run again. `up` refuses to start, before it connects, when the SQL in
  * `db/` has a server-wide statement that is not on the allow-list (Q73, server-wide.ts).
  *
- * The administrator connection needs to be able to create roles (locally the superuser `nexus`; in
- * Azure a member of azure_pg_admin). Everything after that runs as nexus_migrator, so the objects are
+ * The administrator connection needs to be able to create roles (locally the superuser `nexus`; in Azure a
+ * member of azure_pg_admin: the migrate job's managed identity, docs/runbooks/database-entra-auth.md section 1).
+ * Everything after the role steps (role-bootstrap.ts prepareRoles) runs as nexus_migrator, so the objects are
  * owned by it and the SECURITY DEFINER partition functions can do their job.
+ *
+ * Order of an `up`: settings checked, connect, environment checks where this login can already read the marker
+ * (nothing changed yet), the three roles, environment checks as nexus_migrator, the grants, migrations, marker,
+ * db/roles.sql, the first admin group. A `down` creates the roles when missing and grants nothing.
  */
 export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
   const log = options.log ?? ((): void => undefined);
-  if (options.direction === 'down') {
+  const up = options.direction === 'up';
+  if (!up) {
     assertMayRevert({
       appEnv: 'appEnv' in options ? options.appEnv : process.env['APP_ENV'],
       url: options.url,
@@ -62,22 +100,52 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
     });
   }
   // `up` needs a valid APP_ENV: it becomes the database's environment marker (environment.ts).
-  const upEnv =
-    options.direction === 'up'
-      ? parseAppEnv('appEnv' in options ? options.appEnv : process.env['APP_ENV'])
-      : undefined;
-  if (options.direction === 'up') assertNoServerWide();
-  const client = new pg.Client({ connectionString: options.url, application_name: 'nexus-migrate' });
+  const upEnv = up ? parseAppEnv('appEnv' in options ? options.appEnv : process.env['APP_ENV']) : undefined;
+  if (up) assertNoServerWide();
+  // DATABASE_AUTH=entra: the migrate job signs in as its managed identity, an Entra administrator of the server,
+  // and is the one grantor of the role memberships. The names it grants to are read only then, and only for
+  // `up`: the password mode and a revert grant nothing. They are checked before anything connects, the same way
+  // whether they come from the settings or from the caller.
+  const grants = up && parseDatabaseAuth(process.env).mode === 'entra';
+  const appLogins = grants
+    ? options.appLogins !== undefined
+      ? checkAppLogins(options.appLogins)
+      : parseAppLogins(process.env)
+    : undefined;
+  const adminLogin = grants
+    ? checkAdminLogin('adminLogin' in options ? options.adminLogin : process.env[ADMIN_LOGIN_SETTING], appLogins)
+    : undefined;
+  // Checked before anything is connected or changed: a bad value stops the job with the database untouched.
+  const adminGroupId = up
+    ? parseBootstrapAdminGroupId(
+        'bootstrapAdminGroupId' in options ? options.bootstrapAdminGroupId : process.env[BOOTSTRAP_ADMIN_GROUP_ENV],
+      )
+    : undefined;
+  const client = new pg.Client({ ...pgConnectionOptions(options.url), application_name: 'nexus-migrate' });
   await client.connect();
   try {
-    await bootstrapRoles(client);
-    await client.query(`SET ROLE ${MIGRATOR_ROLE}`);
+    const environment = { url: options.url, confirmDatabase: options.confirmDatabase };
     if (upEnv !== undefined) {
-      // Read (and the first-use checks) under the same lock as the role bootstrap; see markEnvironment for the write.
-      await withBootstrapLock(client, () =>
-        assertMayMigrate(client, { env: upEnv, url: options.url, confirmDatabase: options.confirmDatabase }),
-      );
+      // A wrong APP_ENV or a missing --confirm-database stops the run before the server-wide steps below, wherever
+      // this login can read the marker already (assertMayMigrateBeforeRoles says when it cannot).
+      await withBootstrapLock(client, () => assertMayMigrateBeforeRoles(client, { env: upEnv, ...environment }));
     }
+    // The roles, then the environment checks once more, then the grants, then SET ROLE nexus_migrator
+    // (role-bootstrap.ts prepareRoles). The checks run as the owner of the marker, which can always read it, and
+    // before any grant: a refusal that comes only here (the first run of this login on a server) leaves the three
+    // roles and the database rights, and no membership. Read under the same lock as the role bootstrap; see
+    // markEnvironment for the write.
+    // With Entra sign-in and no password administrator named, the job takes back the memberships WITH ADMIN OPTION
+    // an earlier run gave one (after the way back; role-bootstrap.ts revokeAdminMembership).
+    await prepareRoles(client, {
+      appLogins,
+      adminLogin,
+      takeBackAdminMembership: grants,
+      ...(upEnv !== undefined
+        ? { afterRoles: () => withBootstrapLock(client, () => assertMayMigrate(client, { env: upEnv, ...environment })) }
+        : {}),
+      log,
+    });
 
     const before = await appliedMigrations(client);
     await runner({
@@ -99,23 +167,18 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
       await withBootstrapLock(client, () => markEnvironment(client, upEnv));
       await applyRoles(client);
     }
+    const adminBootstrap =
+      upEnv !== undefined && adminGroupId !== undefined
+        ? await bootstrapAdminGroup(client, adminGroupId, log)
+        : undefined;
 
     const applied =
       options.direction === 'up'
         ? after.filter((n) => !before.includes(n))
         : before.filter((n) => !after.includes(n));
-    return { applied };
+    return { applied, ...(adminBootstrap !== undefined ? { adminBootstrap } : {}) };
   } finally {
     await client.end();
-  }
-}
-
-async function withBootstrapLock<T>(client: pg.Client, fn: () => Promise<T>): Promise<T> {
-  await client.query('SELECT pg_advisory_lock($1)', [BOOTSTRAP_LOCK.toString()]);
-  try {
-    return await fn();
-  } finally {
-    await client.query('SELECT pg_advisory_unlock($1)', [BOOTSTRAP_LOCK.toString()]);
   }
 }
 
@@ -128,37 +191,6 @@ async function appliedMigrations(client: pg.Client): Promise<string[]> {
     `SELECT name FROM public.${MIGRATIONS_TABLE} ORDER BY id`,
   );
   return res.rows.map((r) => r.name);
-}
-
-/**
- * Creates the three NOLOGIN roles if missing and lets nexus_migrator create things in this database.
- * Needs a role that can create roles. Idempotent.
- */
-export async function bootstrapRoles(client: pg.Client): Promise<void> {
-  await client.query('SELECT pg_advisory_lock($1)', [BOOTSTRAP_LOCK.toString()]);
-  try {
-    await client.query(`
-      DO $$
-      BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_migrator') THEN CREATE ROLE nexus_migrator NOLOGIN; END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_api')      THEN CREATE ROLE nexus_api NOLOGIN; END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_worker')   THEN CREATE ROLE nexus_worker NOLOGIN; END IF;
-        -- Needed for SET ROLE by an administrator that is not a superuser (Azure).
-        IF NOT pg_has_role(current_user, 'nexus_migrator', 'MEMBER') THEN
-          EXECUTE format('GRANT nexus_migrator TO %I', current_user);
-        END IF;
-        EXECUTE format('GRANT CREATE ON DATABASE %I TO nexus_migrator', current_database());
-        -- Only the Nexus roles (and the owner / superusers) may connect or create temp tables: every
-        -- other role of the server loses the default PUBLIC rights. One server per environment (docs/06 section 9).
-        EXECUTE format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
-        EXECUTE format('GRANT CONNECT ON DATABASE %I TO nexus_migrator, nexus_api, nexus_worker', current_database());
-      END $$;
-      -- Databases upgraded in place from PostgreSQL 14 or older still let every role create objects in public.
-      REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-      GRANT USAGE, CREATE ON SCHEMA public TO nexus_migrator;`);
-  } finally {
-    await client.query('SELECT pg_advisory_unlock($1)', [BOOTSTRAP_LOCK.toString()]);
-  }
 }
 
 /** db/roles.sql: roles and grants. Run as nexus_migrator after the schema exists. Idempotent. */

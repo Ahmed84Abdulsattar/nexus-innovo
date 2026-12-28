@@ -201,6 +201,7 @@ const ADMIN_WIDE_INTEGRATIONS =
 export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // ---- Public and any signed-in user ----
   'GET /health/live': { ok: 200, request: () => get('/health/live') },
+  'GET /health/ready': { ok: 200, request: () => get('/health/ready') },
   'GET /me': { ok: 200, request: () => get('/v1/me') },
   'GET /config': { ok: 200, request: () => get('/v1/config') },
 
@@ -597,6 +598,7 @@ const p = (key: PermissionKey, roles: readonly RoleCode[]): RouteAccess => ({
  */
 export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'GET /health/live': { access: 'public', roles: EVERY_ROLE },
+  'GET /health/ready': { access: 'public', roles: EVERY_ROLE },
   'GET /me': { access: 'any-signed-in', roles: EVERY_ROLE },
   'GET /config': { access: 'any-signed-in', roles: EVERY_ROLE },
 

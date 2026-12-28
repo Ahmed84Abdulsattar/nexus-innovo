@@ -4,6 +4,9 @@
 // The migrate job is in migrateJob.bicep (it must exist before the app secrets do).
 // Settings follow docs/04 "Environment variables" and the deploy assertions of docs/12 section 6.
 // Secrets are Key Vault references read with each app's own identity; no value is in this file.
+// PostgreSQL sign-in (Q103 (a)): with databaseAuth 'entra' each app signs in as its own managed identity
+// with an Entra token (DATABASE_AUTH=entra; AZURE_CLIENT_ID picks the identity), so its database URL holds
+// a role name and no password and is a plain setting. With 'password' the URL is a Key Vault secret.
 // Dev only: an empty image name runs the pinned public placeholder (before S0-03 builds images).
 // Prod never falls back: an empty image there fails the deployment.
 import { placeholderImage, kvReference, envValue, envFromVault } from 'shared.bicep'
@@ -28,6 +31,15 @@ param apiIdentityId string
 param apiIdentityClientId string
 param workerIdentityId string
 param workerIdentityClientId string
+
+@allowed(['entra', 'password'])
+param databaseAuth string
+
+@description('PostgreSQL roles of the app identities (the identity names), used in the entra mode.')
+param apiDatabaseRole string
+param workerDatabaseRole string
+param postgresFqdn string
+param databaseName string
 param apiImage string
 param workerImage string
 param apiCpu string
@@ -56,17 +68,22 @@ var apiIsPlaceholder = placeholderAllowed && empty(apiImage)
 var apiPort = apiIsPlaceholder ? 80 : 3000
 
 // Not a secret: Application Insights accepts telemetry only with an Entra token (DisableLocalAuth).
+// Only the api reads it (apps/api/src/common/observability/telemetry.ts) and signs in with its identity
+// (AZURE_CLIENT_ID). Secrets reach the apps as Key Vault references below, so no app needs the vault address.
 resource appInsights 'Microsoft.Insights/components@2020-02-02' existing = {
   name: appInsightsName
 }
 
 var telemetryEnv = envValue('APPLICATIONINSIGHTS_CONNECTION_STRING', appInsights.properties.ConnectionString)
 
+var databaseEntra = databaseAuth == 'entra'
+var databaseAddress = '${postgresFqdn}:5432/${databaseName}?sslmode=verify-full'
+
 // ---------------------------------------------------------------------
 // api
 // ---------------------------------------------------------------------
 var apiVaultRefs = concat(
-  [kvReference(vaultItems.databaseUrlApi, keyVaultUri, apiIdentityId)],
+  databaseEntra ? [] : [kvReference(vaultItems.databaseUrlApi, keyVaultUri, apiIdentityId)],
   arcgisKeyConfigured ? [kvReference(vaultItems.arcgisApiKey, keyVaultUri, apiIdentityId)] : []
 )
 
@@ -79,25 +96,30 @@ var apiEnv = concat(
     envValue('ENTRA_API_CLIENT_ID', entraApiClientId)
     envValue('ENTRA_API_AUDIENCE', entraApiAudience)
     envValue('ENTRA_WEB_CLIENT_ID', entraWebClientId)
-    envFromVault('DATABASE_URL', vaultItems.databaseUrlApi)
     envValue('CORS_ALLOWED_ORIGINS', corsAllowedOrigins)
     // Container Apps ingress with nothing in front of it (Q46). Change only with docs/08 section 6.
     envValue('TRUST_PROXY', '1')
-    envValue('KEY_VAULT_URI', keyVaultUri)
     envValue('WEB_PUBSUB_ENDPOINT', webPubSubEndpoint)
     envValue('WEB_PUBSUB_HUB', webPubSubHub)
     envValue('LIVE_MODE', liveMode)
     telemetryEnv
     envValue('LOG_LEVEL', logLevel)
-    // Picks the user-assigned identity for @azure/identity (Web PubSub, Key Vault, Azure Monitor).
+    // Picks the user-assigned identity for @azure/identity (PostgreSQL, Web PubSub, Key Vault, Azure Monitor).
     envValue('AZURE_CLIENT_ID', apiIdentityClientId)
   ],
+  databaseEntra
+    ? [
+        envValue('DATABASE_AUTH', 'entra')
+        envValue('DATABASE_URL', 'postgresql://${uriComponent(apiDatabaseRole)}@${databaseAddress}')
+      ]
+    : [envFromVault('DATABASE_URL', vaultItems.databaseUrlApi)],
   arcgisKeyConfigured ? [envFromVault('ARCGIS_API_KEY', vaultItems.arcgisApiKey)] : []
 )
 
-// /health/live is the one @Public route (docs/10). The placeholder image has no such route.
-// S1-09b adds /health/ready (with a database check): add a 'Readiness' probe on it here, and change
-// HEALTH_PATH in infra/scripts/release.mjs.
+// /health/* is the one @Public area (docs/10). The placeholder image has no such routes.
+// Startup and liveness use /health/live, which never asks the database: a database outage must not
+// make the platform restart healthy containers. Readiness uses /health/ready (S1-09b), which asks the
+// database with a 2 s limit: a replica that cannot reach it gets no traffic until it can again.
 var apiHealthProbes = [
   {
     type: 'Startup'
@@ -116,6 +138,18 @@ var apiHealthProbes = [
     }
     periodSeconds: 30
     failureThreshold: 3
+  }
+  {
+    type: 'Readiness'
+    httpGet: {
+      path: '/health/ready'
+      port: apiPort
+    }
+    // The check answers within 2 s (READINESS_TIMEOUT_MS). Three misses in a row = 30 s without the database.
+    periodSeconds: 10
+    timeoutSeconds: 4
+    failureThreshold: 3
+    successThreshold: 1
   }
 ]
 var apiProbes = apiIsPlaceholder ? [] : apiHealthProbes
@@ -156,6 +190,10 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
       secrets: apiVaultRefs
     }
     template: {
+      // On SIGTERM the api finishes the requests that are running (apps/api/src/common/http/shutdown.ts).
+      // The longest one is a CSV export, at most 60 s (EXPORT_DEADLINE_MS), so the platform waits 75 s
+      // before it kills the container; its default of 30 s would cut an export.
+      terminationGracePeriodSeconds: 75
       containers: [
         {
           name: 'api'
@@ -190,7 +228,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
 // worker
 // ---------------------------------------------------------------------
 var workerVaultRefs = concat(
-  [kvReference(vaultItems.databaseUrlWorker, keyVaultUri, workerIdentityId)],
+  databaseEntra ? [] : [kvReference(vaultItems.databaseUrlWorker, keyVaultUri, workerIdentityId)],
   datomsLive ? [kvReference(vaultItems.datomsToken, keyVaultUri, workerIdentityId)] : []
 )
 
@@ -201,20 +239,25 @@ var workerEnv = concat(
   [
     envValue('NODE_ENV', 'production')
     envValue('APP_ENV', appEnv)
-    envFromVault('WORKER_DATABASE_URL', vaultItems.databaseUrlWorker)
     // Fixtures unless true. Outside prod a live worker also needs poll.subset_external_ids (ADR 0005).
     envValue('DATOMS_LIVE', datomsLive ? 'true' : 'false')
     envValue('DATOMS_ORG_ID', datomsOrgId)
     // Required in every environment: at most 0.1 in dev, 1 in prod (docs/12 section 6; main.bicep clamps dev).
     envValue('DATOMS_MAX_SHARE_CEILING', datomsMaxShareCeiling)
-    envValue('KEY_VAULT_URI', keyVaultUri)
     envValue('WEB_PUBSUB_ENDPOINT', webPubSubEndpoint)
     envValue('WEB_PUBSUB_HUB', webPubSubHub)
     envValue('LIVE_MODE', liveMode)
-    telemetryEnv
+    // No APPLICATIONINSIGHTS_CONNECTION_STRING: the worker sends no telemetry. Its health signal is the
+    // heartbeat line in the log (nexus.worker.heartbeat), which the alert rules read (Q292).
     envValue('LOG_LEVEL', logLevel)
     envValue('AZURE_CLIENT_ID', workerIdentityClientId)
   ],
+  databaseEntra
+    ? [
+        envValue('DATABASE_AUTH', 'entra')
+        envValue('WORKER_DATABASE_URL', 'postgresql://${uriComponent(workerDatabaseRole)}@${databaseAddress}')
+      ]
+    : [envFromVault('WORKER_DATABASE_URL', vaultItems.databaseUrlWorker)],
   datomsLive ? [envFromVault('DATOMS_TOKEN', vaultItems.datomsToken)] : [],
   monthlyAllowanceEnv
 )

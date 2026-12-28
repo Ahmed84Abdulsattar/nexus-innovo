@@ -1,8 +1,8 @@
 # Nexus migrate job image (S0-03; the rules are in docs/12 section 6). Build from the repository root:
 #   docker build -f db/Dockerfile -t nexus-migrate .
 #
-# Runs as the Container Apps job `migrate` (infra/modules/migrateJob.bicep) with the server administrator
-# login, so it holds only the migrations, the seeds and db/docker/migrate-job.mjs, which can go forward
+# Runs as the Container Apps job `migrate` (infra/modules/migrateJob.bicep) as an administrator of the
+# server (its managed identity, signed in with an Entra token: DATABASE_AUTH=entra), so it holds only the migrations, the seeds and db/docker/migrate-job.mjs, which can go forward
 # only: `down` and `redo` are not in this image.
 # No ARG, no secret and no .env: build arguments and ENV values stay readable in the finished image.
 
@@ -44,6 +44,6 @@ COPY --from=build \
 COPY --from=build /repo/db/roles.sql ./roles.sql
 COPY --from=build /repo/db/docker/migrate-job.mjs ./docker/migrate-job.mjs
 USER 65532:65532
-# The job gets PGPASSWORD. Never put a shell, `env`, `printenv` or `set -x` here: console output goes to
+# The job signs in with a token (or, in the password mode, gets PGPASSWORD). Never put a shell, `env`, `printenv` or `set -x` here: console output goes to
 # Log Analytics. Arguments of the job are added to this command (see migrate-job.mjs).
 ENTRYPOINT ["/usr/bin/tini", "--", "/nodejs/bin/node", "docker/migrate-job.mjs"]

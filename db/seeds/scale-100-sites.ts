@@ -74,6 +74,22 @@ async function step(client: pg.Client, name: string, sql: string, params: unknow
   return result;
 }
 
+/**
+ * A temporary table for this session, readable by nexus_migrator. `db:migrate` revokes TEMPORARY on the database
+ * from PUBLIC and nexus_migrator is not given it, so the connecting administrator makes the table and grants
+ * SELECT on it; the role is put back even when the statement fails. The table is dropped with the session. No
+ * database grant: nothing outlives the run, and the Q73 allow-list stays as it is.
+ */
+async function tempTable(client: pg.Client, name: string, select: string): Promise<void> {
+  await client.query('RESET ROLE');
+  try {
+    await client.query(`CREATE TEMP TABLE ${name} AS ${select}`);
+    await client.query(`GRANT SELECT ON TABLE pg_temp.${name} TO ${MIGRATOR_ROLE}`);
+  } finally {
+    await client.query(`SET ROLE ${MIGRATOR_ROLE}`);
+  }
+}
+
 const fmtBytes = (n: number): string =>
   n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(2)} GB` : `${(n / 2 ** 20).toFixed(0)} MB`;
 
@@ -174,8 +190,7 @@ await runScript(async () => {
 
     // ---- packets ---------------------------------------------------------------------------
     // A random sample of physical assets, so the four categories appear in their 2:1:4:3 proportions.
-    await client.query(`
-      CREATE TEMP TABLE pk AS
+    await tempTable(client, 'pk', `
       SELECT a.id AS asset_id, a.source_type_name,
              (SELECT array_agg(p.key ORDER BY p.key) FROM telemetry.parameter p
               WHERE p.source_system = a.source_system AND p.source_type_name = a.source_type_name) AS keys
@@ -220,7 +235,7 @@ await runScript(async () => {
         SELECT telemetry.refresh_rollup_combine('telemetry.rollup_1h', 'telemetry.rollup_1d', '1 day', ${window}, 'Asia/Dubai')`);
     }
 
-    await client.query(`CREATE TEMP TABLE tpl AS SELECT DISTINCT ON (asset_id) asset_id, stats FROM telemetry.rollup_1h ORDER BY asset_id, bucket DESC`);
+    await tempTable(client, 'tpl', `SELECT DISTINCT ON (asset_id) asset_id, stats FROM telemetry.rollup_1h ORDER BY asset_id, bucket DESC`);
     if (options.historyDays > 0) {
       await step(client, `synthetic hourly history (${options.historyDays} d)`, `
         INSERT INTO telemetry.rollup_1h (asset_id, bucket, stats, packets)
@@ -237,7 +252,7 @@ await runScript(async () => {
 
     // ---- events and a scoped user ----------------------------------------------------------
     if (options.events > 0) {
-      await client.query(`CREATE TEMP TABLE alist AS SELECT (row_number() OVER (ORDER BY external_id) - 1) AS n, id, project_id FROM core.asset WHERE kind = 'physical'`);
+      await tempTable(client, 'alist', `SELECT (row_number() OVER (ORDER BY external_id) - 1) AS n, id, project_id FROM core.asset WHERE kind = 'physical'`);
       await step(client, `events (${options.events})`, `
         -- ADR 0015 section 4 (migration 0015, CHECK event_one_link_check): an asset event links its asset only (its
         -- project is found at read time through core.asset_project_period), a site event its project only. One event
@@ -265,7 +280,7 @@ await runScript(async () => {
       await client.query(`INSERT INTO access.app_user (entra_oid, tenant_id, email, display_name)
         SELECT gen_random_uuid(), gen_random_uuid(), 'scale-reporter-' || g || '@example.invalid', 'Reporter ' || g
           FROM generate_series(1, 5) g`);
-      await client.query(`CREATE TEMP TABLE plist AS SELECT (row_number() OVER (ORDER BY code) - 1)::int AS n, id FROM core.project WHERE code LIKE 'SC-%'`);
+      await tempTable(client, 'plist', `SELECT (row_number() OVER (ORDER BY code) - 1)::int AS n, id FROM core.project WHERE code LIKE 'SC-%'`);
       await step(client, `data issues (${options.dataIssues})`, `
         WITH r AS (SELECT array_agg(id ORDER BY email) AS ids FROM access.app_user WHERE email LIKE 'scale-reporter-%'),
              t AS (SELECT g, now() - random() * interval '365 days' - interval '2 hours' AS at

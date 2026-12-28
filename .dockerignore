@@ -1,15 +1,75 @@
-.env
-.env.*
-!.env.example
-**/node_modules
-**/dist
-**/.turbo
-.git
-.github
-**/test
-**/*.test.ts
-**/*.spec.ts
-docs
+# What never enters an image build (security review L4, Q295; Ahmed, 2026-12-22: block them all).
+# The three Dockerfiles start with `COPY . .`, so every file that is not listed here lands in a build layer.
+# Before you add a line, check the COPY and RUN lines of apps/api/Dockerfile, apps/worker/Dockerfile and
+# db/Dockerfile: a build needs package.json, pnpm-lock.yaml, pnpm-workspace.yaml, tsconfig.base.json,
+# scripts/check-api-dist.mjs, every package.json of the workspace, the sources of apps/api, apps/worker, db
+# and packages/, packages/datoms-client/fixtures, and db/migrations, db/seeds, db/roles.sql, db/docker.
+
+# Secrets and local settings, in every folder. The Dockerfiles also stop when they find an .env file.
+**/.env*
+!**/.env.example
+**/*.pem
+**/*.pfx
+**/*.p12
+**/*.key
+**/*.crt
+**/*.cer
+**/*.jks
+**/*.keystore
+**/id_rsa*
+**/id_ed25519*
+**/.npmrc
+**/.netrc
+**/.git-credentials
+**/.azure
+**/.aws
+**/.ssh
+**/local.settings.json
+**/*.tfvars
+**/*.tfstate
+**/*.local
+
+# Copies of a database
+**/*.dump
+**/*.bak
+**/*.sql.gz
 
 # Local sign-in code must never be in an image (Q50, docs/12 section 6)
 apps/api/src/dev
+
+# Installed and built files: the build makes its own
+**/node_modules
+**/dist
+**/build
+**/coverage
+**/.turbo
+**/.vite
+**/*.tsbuildinfo
+**/*.log
+
+# Tests
+**/test
+**/*.test.ts
+**/*.spec.ts
+**/playwright-report
+**/test-results
+tests
+
+# The web app is not in an image (Static Web Apps). Its package.json stays: pnpm reads every workspace
+# package named in pnpm-lock.yaml.
+apps/web/src
+apps/web/public
+apps/web/e2e
+apps/web/e2e-api
+apps/web/e2e-nav
+
+# Tools, deployment files and documents
+.git
+.github
+**/.claude
+.husky
+.vscode
+infra
+docs
+*.md
+docker-compose.yml

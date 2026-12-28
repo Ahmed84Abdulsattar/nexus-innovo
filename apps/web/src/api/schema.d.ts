@@ -20,6 +20,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/health/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["HealthController_ready"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me": {
         parameters: {
             query?: never;
@@ -823,6 +839,10 @@ export interface components {
         HealthLiveDto_Output: {
             /** @constant */
             status: "ok";
+        };
+        HealthReadyDto_Output: {
+            /** @enum {string} */
+            status: "ok" | "unavailable";
         };
         MeResponseDto_Output: {
             /** Format: uuid */
@@ -2416,6 +2436,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthLiveDto_Output"];
+                };
+            };
+        };
+    };
+    HealthController_ready: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The database answers. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HealthReadyDto_Output"];
+                };
+            };
+            /** @description The database did not answer within 2 seconds. The body is `{ "status": "unavailable" }` and nothing else: no reason, version or host name (not problem+json; a probe reads the status code). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HealthReadyDto_Output"];
                 };
             };
         };
