@@ -596,13 +596,13 @@ Two things are not in this table:
 
 **What the demo shows:** the maps as they are; on the project page the building from the top, streamed from Autodesk; the floor list from the model; the flip to a floor's 2D plan. **If Forma access has not arrived by 2 January,** the code is done against fixtures and proved on the sample file, and the demo shows no Innovo model, the same as the current plan. The sample file is never shown as Innovo's (no sample data in the demo).
 
-**The frontend guide in short** (the full text moves to `05` section 12.4 in P2-40):
+**The frontend guide in short** (the full text is `docs/11-frontend-guide.md`, "Model panel, the Autodesk viewer", since P2-40):
 
 1. One wrapper, `<ModelViewer>`, in `components/model-viewer/`. Only its `aps/` folder loads Autodesk's script, from Autodesk's address, pinned to a version. Use only what is safe in viewer 8; the version itself (8 preview or a pinned 7) is set by the spike.
 2. Load nothing until the panel is opened. Then call `POST …/access` and give the viewer the URN and the token through its token callback. Ask again one minute before `expiresAt`.
 3. Open on the default 3D view with the camera above the model. The floor rail comes from our API (`levels[]`). The viewer's own levels panel is not shown.
-4. A floor click isolates that level in 3D through `Autodesk.AEC.LevelsExtension`, inside `aps/`, matched to our level by name and elevation. "2D" loads `level.plan` (a sheet or a view) in the same viewer. A level with no plan shows "No plan for this floor yet".
-5. Never put the token in the page address, in storage or in a log. A 503, or a script that does not load, shows "Could not load the model" with "Try again". A 404 means the model is gone: close the panel.
+4. The floor match, the 2D view and the texts for a floor with no plan: see `docs/11-frontend-guide.md`, "Model panel, the Autodesk viewer" (P2-40). What stood here is replaced by it.
+5. The token rules and the error texts: the same section of the guide.
 6. Do not use `Autodesk.DataVisualization`, `viewer.impl` or three.js objects: version 8 removes them [S10].
 7. Send the timing marks of `06` section 8.5 for this viewer too.
 

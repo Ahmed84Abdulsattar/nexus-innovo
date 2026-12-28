@@ -118,6 +118,9 @@ export class PostgresBuildingsRepository implements BuildingsRepository {
           elevationSource: known.elevationSource,
           heightM: known.heightM,
           sortOrder: l.sort_order,
+          // `core.level.model_level_guid` is planned (P2-28's migration, Q507) and not in the schema yet, so no
+          // level has one stored: null, never a guess from the name. The task that adds the column reads it here.
+          modelLevelGuid: null,
           ...levelPlanOf(currentVersionId, l.id, links),
           arcgisLevelValue: arcgisLevelValueOf(l.arcgis_level_value),
           slice: slice.slice,

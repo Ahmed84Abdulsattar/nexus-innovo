@@ -88,7 +88,15 @@ export type ModelList = z.infer<typeof modelListSchema>;
 
 // ---- POST /v1/projects/{projectId}/models/{modelId}/access ----
 
+/**
+ * How many times one user may call model access in a minute, over all models (P2-38). A fixed number, not a setting:
+ * a panel needs one call when it opens and one near each token's end. Past it: 429 `model_access_rate_limited` with
+ * `Retry-After`, and nothing is asked of Autodesk.
+ */
+export const MODEL_ACCESS_MAX_PER_USER_PER_MINUTE = 30;
+
 export const MODEL_URN_MAX = 2000;
+export const MODEL_ACCESS_EXPIRES_IN_SECONDS_MAX = 86_400;
 /** A URN is base64url with no padding (as the Autodesk viewer takes it): no `=`, `+`, `/`, `:` or space. */
 export const MODEL_URN_PATTERN = /^[A-Za-z0-9_-]+$/;
 export const MODEL_REGION_MAX = 20;
@@ -119,6 +127,11 @@ export const modelAccessApsSchema = z.object({
   ...apsProviderRefSchema.shape,
   token: z.string().min(1),
   expiresAt: z.iso.datetime(),
+  /**
+   * The seconds the token still lives, counted by the server when it answered. The browser gives it to the viewer's
+   * token callback as it is, so the browser's clock plays no part.
+   */
+  expiresInSeconds: z.number().int().min(1).max(MODEL_ACCESS_EXPIRES_IN_SECONDS_MAX),
 });
 export type ModelAccessAps = z.infer<typeof modelAccessApsSchema>;
 
