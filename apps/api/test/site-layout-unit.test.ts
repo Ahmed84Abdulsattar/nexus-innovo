@@ -6,6 +6,11 @@ import {
   type StoredBuildingShape,
 } from '../src/modules/spatial/building-shape.js';
 import { levelPlanOf, NoPlanLinks, type PlanLinks } from '../src/modules/spatial/level-plan.js';
+import {
+  OncePerInterval,
+  SHAPE_WARNING_INTERVAL_MS,
+  SHAPE_WARNING_MAX_KEYS,
+} from '../src/modules/spatial/shape-warnings.js';
 
 /** P2-09: the pure parts of the site layout reads. The routes themselves are in site-layout-db.test.ts. */
 
@@ -360,6 +365,70 @@ describe('buildingShapeOf: the stored shape of a building, and its slices (P2-48
     expect(
       Object.is(buildingShapeOf(NOTHING, [{ elevationM: 0, heightM: null }]).shape.drawOffsetM, -0),
     ).toBe(false);
+  });
+});
+
+describe('OncePerInterval: the warn line of a bad stored shape, at most once an hour (P2-48a)', () => {
+  const HOUR = 60 * 60 * 1000;
+
+  it('is one hour and 10,000 keys by default', () => {
+    expect(SHAPE_WARNING_INTERVAL_MS).toBe(HOUR);
+    expect(SHAPE_WARNING_MAX_KEYS).toBe(10_000);
+  });
+
+  it('lets a key through once, then again only when the hour has passed', () => {
+    let now = 1_000_000;
+    const once = new OncePerInterval(HOUR, 10, () => now);
+    expect(once.allow('a')).toBe(true);
+    expect(once.allow('a')).toBe(false);
+    now += HOUR - 1;
+    expect(once.allow('a')).toBe(false);
+    now += 1;
+    expect(once.allow('a')).toBe(true);
+    expect(once.allow('a')).toBe(false);
+  });
+
+  it('counts each key on its own', () => {
+    const once = new OncePerInterval(HOUR, 10, () => 5);
+    expect(once.allow('a')).toBe(true);
+    expect(once.allow('b')).toBe(true);
+    expect(once.allow('a')).toBe(false);
+    expect(once.allow('b')).toBe(false);
+  });
+
+  it('1,000 reads of one bad building in an hour write one line', () => {
+    let now = 0;
+    const once = new OncePerInterval(HOUR, 10, () => now);
+    let lines = 0;
+    for (let i = 0; i < 1000; i++) {
+      now += 3000;
+      if (once.allow('building')) lines += 1;
+    }
+    expect(lines).toBe(1);
+  });
+
+  it('never holds more keys than its cap: passed ones go first, then the oldest', () => {
+    let now = 0;
+    const once = new OncePerInterval(HOUR, 3, () => now);
+    for (const key of ['a', 'b', 'c']) {
+      expect(once.allow(key)).toBe(true);
+      now += 1000;
+    }
+    // Full, and nothing has passed its hour: the oldest key, a, makes room.
+    expect(once.allow('d')).toBe(true);
+    expect(once.size).toBe(3);
+    expect(once.allow('b')).toBe(false);
+    expect(once.allow('c')).toBe(false);
+    expect(once.allow('d')).toBe(false);
+    // a was dropped early, so it logs again. That takes b's place.
+    expect(once.allow('a')).toBe(true);
+    expect(once.size).toBe(3);
+    // After the hour every key has passed: one new key clears them all.
+    now += HOUR;
+    expect(once.allow('e')).toBe(true);
+    expect(once.size).toBe(1);
+    for (let i = 0; i < 50; i++) once.allow(`k${i}`);
+    expect(once.size).toBe(3);
   });
 });
 

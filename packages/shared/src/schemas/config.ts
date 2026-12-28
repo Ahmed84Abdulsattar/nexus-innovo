@@ -11,44 +11,7 @@ const extentSchema = z.object({
   ymax: z.number().min(-90).max(90),
 });
 
-/**
- * GET /v1/config (docs/10, @AnySignedIn): the ArcGIS key and settings, the enums (project states,
- * display statuses) and the feature flags (docs/11 "coming later" slots).
- *
- * `arcgis.apiKey` is the referrer-restricted browser key (docs/09 section 1). An empty string means
- * "no key configured": the web app then shows "Map key not configured" and never falls back to a
- * built-in key. The key must never be logged, put in a URL or written to storage. It is the only
- * credential this response may ever carry.
- *
- * `arcgis.basemaps` and `arcgis.extent` are additions to the S0-09 shape (additive: a reader that
- * only knows `apiKey` keeps working because zod strips unknown keys).
- */
-export const configResponseSchema = z.object({
-  arcgis: z.object({
-    apiKey: z.string(),
-    /** ArcGIS basemap style ids (docs/09 sections 3 and 4). */
-    basemaps: z.object({
-      map2d: z.string().min(1),
-      satellite: z.string().min(1),
-      scene3d: z.string().min(1),
-    }),
-    /** The UAE extent plus a margin the map is constrained to, and the first view (docs/09 section 3). */
-    extent: extentSchema,
-    initialView: z.object({
-      latitude: z.number().min(-90).max(90),
-      longitude: z.number().min(-180).max(180),
-      zoom: z.number().min(0).max(24),
-    }),
-  }),
-  enums: z.object({
-    projectStates: z.array(enumEntrySchema),
-    displayStatuses: z.array(enumEntrySchema),
-  }),
-  featureFlags: z.record(z.string(), z.boolean()),
-});
-export type ConfigResponse = z.infer<typeof configResponseSchema>;
-
-// ---- Phase 2: the building shape settings of the maps (P2-48, openapi-phase2.yaml `ClientConfig`) ----
+// ---- Phase 2: the building shape settings of the maps (P2-48, openapi-phase2.yaml `BuildingShapesConfig`) ----
 
 export const BUILDING_SHAPES_MIN_SCALE_MIN = 500;
 export const BUILDING_SHAPES_MIN_SCALE_MAX = 1_000_000;
@@ -76,11 +39,44 @@ export const buildingShapesConfigSchema = z.object({
 export type BuildingShapesConfig = z.infer<typeof buildingShapesConfigSchema>;
 
 /**
- * GET /v1/config as phase 2 answers it: the phase 1 answer plus `arcgis.buildingShapes`. It is its own schema
- * until P2-48a builds the field, so that the phase 1 endpoint and its readers are not changed by this file.
+ * GET /v1/config (docs/10, @AnySignedIn): the ArcGIS key and settings, the enums (project states,
+ * display statuses) and the feature flags (docs/11 "coming later" slots).
+ *
+ * `arcgis.apiKey` is the referrer-restricted browser key (docs/09 section 1). An empty string means
+ * "no key configured": the web app then shows "Map key not configured" and never falls back to a
+ * built-in key. The key must never be logged, put in a URL or written to storage. It is the only
+ * credential this response may ever carry.
+ *
+ * `arcgis.basemaps` and `arcgis.extent` are additions to the S0-09 shape (additive: a reader that
+ * only knows `apiKey` keeps working because zod strips unknown keys). `arcgis.buildingShapes` is the phase 2
+ * addition (P2-48a), added the same way. This is the one schema of the answer.
  */
-export const clientConfigSchema = z.object({
-  ...configResponseSchema.shape,
-  arcgis: configResponseSchema.shape.arcgis.extend({ buildingShapes: buildingShapesConfigSchema }),
+export const configResponseSchema = z.object({
+  arcgis: z.object({
+    apiKey: z.string(),
+    /** ArcGIS basemap style ids (docs/09 sections 3 and 4). */
+    basemaps: z.object({
+      map2d: z.string().min(1),
+      satellite: z.string().min(1),
+      scene3d: z.string().min(1),
+    }),
+    /** The UAE extent plus a margin the map is constrained to, and the first view (docs/09 section 3). */
+    extent: extentSchema,
+    initialView: z.object({
+      latitude: z.number().min(-90).max(90),
+      longitude: z.number().min(-180).max(180),
+      zoom: z.number().min(0).max(24),
+    }),
+    /**
+     * Phase 2 (P2-48a): when the maps show building shapes. An addition to the phase 1 answer: no phase 1 field
+     * is changed, renamed or removed.
+     */
+    buildingShapes: buildingShapesConfigSchema,
+  }),
+  enums: z.object({
+    projectStates: z.array(enumEntrySchema),
+    displayStatuses: z.array(enumEntrySchema),
+  }),
+  featureFlags: z.record(z.string(), z.boolean()),
 });
-export type ClientConfig = z.infer<typeof clientConfigSchema>;
+export type ConfigResponse = z.infer<typeof configResponseSchema>;
