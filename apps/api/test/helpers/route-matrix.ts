@@ -238,6 +238,18 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     request: (d) => get(`/v1/projects/${d.project}/assets`),
   },
 
+  // ---- Site layout (P2-09): behind the feature flag project.bim, which the matrix test turns on ----
+  'GET /projects/:projectId/buildings': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}/buildings`),
+  },
+  'GET /projects/:projectId/models': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}/models`),
+  },
+
   // ---- Device card, history, explorer ----
   'GET /assets/:assetId': { ok: 200, scoped: true, request: (d) => get(`/v1/assets/${d.asset}`) },
   'GET /assets/:assetId/trend': {
@@ -608,6 +620,8 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'GET /projects/:projectId/energy/summary': p('project.read', EVERY_ROLE),
   'GET /projects/:projectId/energy/assets': p('asset.read', EVERY_ROLE),
   'GET /projects/:projectId/assets': p('asset.read', EVERY_ROLE),
+  'GET /projects/:projectId/buildings': p('project.read', EVERY_ROLE),
+  'GET /projects/:projectId/models': p('project.read', EVERY_ROLE),
 
   'GET /assets/:assetId': p('asset.read', EVERY_ROLE),
   'GET /assets/:assetId/trend': p('telemetry.history', HISTORY_ROLES),
@@ -794,6 +808,20 @@ export const SCOPE_CASES: ScopeCase[] = [
     probes: ['path:projectId'],
     status: 404,
     request: (t) => g(`/v1/projects/${t.project}/assets`),
+  },
+  {
+    name: 'buildings',
+    route: 'GET /projects/:projectId/buildings',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}/buildings`),
+  },
+  {
+    name: 'models',
+    route: 'GET /projects/:projectId/models',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}/models`),
   },
   {
     name: 'device card',

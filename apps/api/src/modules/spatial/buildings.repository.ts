@@ -1,0 +1,181 @@
+import { Inject, Injectable } from '@nestjs/common';
+import type { Database } from '@nexus/db';
+import {
+  ELEVATION_M_MAX,
+  ELEVATION_SOURCES,
+  MODULE_FEATURE_FLAGS,
+  type Building,
+  type ElevationSource,
+  type Level,
+} from '@nexus/shared';
+import { sql } from 'kysely';
+import type { AccessContext } from '../../common/auth/access-context.js';
+import { withProjectScope } from '../../common/auth/project-scope.js';
+import { DB } from '../../common/db/database.module.js';
+import { projectModuleIsOpen } from '../../common/db/project-gate.js';
+import { CURRENT_VERSION_DELIVERIES, CURRENT_VERSION_STATUS } from '../bim/current-version.js';
+import { shapeNotWorkedOut, sliceNotWorkedOut } from './building-shape.js';
+import { levelPlanOf, PLAN_LINK_READER, type PlanLinkReader } from './level-plan.js';
+
+export const BUILDINGS_REPOSITORY = Symbol('BUILDINGS_REPOSITORY');
+
+/**
+ * Reads of `core.building` and `core.level` for the site layout (P2-09; `05` section 7.2). The rows are a read copy
+ * that the worker fills from the Autodesk model (ADR 0026); the API only reads them. Every query goes through
+ * withProjectScope (CLAUDE.md rule 6). Retired rows are never returned.
+ */
+export interface BuildingsRepository {
+  /**
+   * The live buildings of a project, by name then id, each with its live levels in `sort_order`, then id.
+   * null when the project does not exist, is retired or is out of the caller's scope, or the site layout module
+   * is off (the feature flag `project.bim`).
+   */
+  buildings(access: AccessContext, projectId: string): Promise<Building[] | null>;
+}
+
+/** The bounds of a PostgreSQL `int`, which the contract gives `arcgisLevelValue` (`format: int32`). */
+const INT4_MAX = 2_147_483_647;
+
+/** A stored numeric as a number, or null. */
+const num = (value: string | null): number | null => (value === null ? null : Number(value));
+
+const isElevationSource = (value: string | null): value is ElevationSource =>
+  (ELEVATION_SOURCES as readonly (string | null)[]).includes(value);
+
+/**
+ * `elevationM` and `elevationSource` of a level, null together. The column has no bound of its own, so an elevation
+ * outside the contract's range (100 km above or below zero) is answered as "not known": one bad row must not fail
+ * the whole list, and such a value is never a real floor.
+ */
+function elevationOf(
+  stored: string | null,
+  source: string | null,
+): Pick<Level, 'elevationM' | 'elevationSource'> {
+  const elevationM = num(stored);
+  if (elevationM === null || Math.abs(elevationM) > ELEVATION_M_MAX || !isElevationSource(source)) {
+    return { elevationM: null, elevationSource: null };
+  }
+  return { elevationM, elevationSource: source };
+}
+
+/** `bim_ref.arcgisLevelValue` when it is a whole number that fits the contract (a scene layer level, route A1). */
+function arcgisLevelValueOf(stored: string | null): number | null {
+  if (stored === null) return null;
+  const value = Number(stored);
+  return Number.isInteger(value) && Math.abs(value) <= INT4_MAX ? value : null;
+}
+
+@Injectable()
+export class PostgresBuildingsRepository implements BuildingsRepository {
+  constructor(
+    @Inject(DB) private readonly db: Database,
+    @Inject(PLAN_LINK_READER) private readonly planLinks: PlanLinkReader,
+  ) {}
+
+  async buildings(access: AccessContext, projectId: string): Promise<Building[] | null> {
+    if (
+      !(await projectModuleIsOpen(this.db, access, projectId, MODULE_FEATURE_FLAGS.site_layout))
+    ) {
+      return null;
+    }
+    // One query for the buildings and one for all their levels, whatever their number (never one per building).
+    const [buildingRows, levelRows, links] = await Promise.all([
+      this.buildingRows(access, projectId),
+      this.levelRows(access, projectId),
+      this.planLinks.plansOfProject(access, projectId),
+    ]);
+
+    const levelsOf = new Map<string, typeof levelRows>();
+    for (const row of levelRows) {
+      const list = levelsOf.get(row.building_id);
+      if (list) list.push(row);
+      else levelsOf.set(row.building_id, [row]);
+    }
+
+    return buildingRows.map((b): Building => {
+      // A building has a model only when that model has a current version: the one the models list shows and
+      // that a viewer can open.
+      const currentVersionId = b.version_id;
+      const levels = (levelsOf.get(b.id) ?? []).map((l): Level => ({
+        id: l.id,
+        name: l.name,
+        ...elevationOf(l.elevation_m, l.elevation_source),
+        heightM: num(l.height_m),
+        sortOrder: l.sort_order,
+        ...levelPlanOf(currentVersionId, l.id, links),
+        arcgisLevelValue: arcgisLevelValueOf(l.arcgis_level_value),
+        ...sliceNotWorkedOut(),
+      }));
+      return {
+        id: b.id,
+        name: b.name,
+        modelId: currentVersionId === null ? null : b.model_id,
+        shape: shapeNotWorkedOut(levels.map((l) => l.elevationM)),
+        levels,
+      };
+    });
+  }
+
+  /**
+   * The live buildings of the project, each with its model and that model's current version when it has one.
+   * At most one row per building: a building belongs to one model (`model_building_uq`) and a model has one
+   * current version (`model_version_current_uq`).
+   */
+  private buildingRows(access: AccessContext, projectId: string) {
+    return withProjectScope(
+      this.db
+        .selectFrom('core.building as b')
+        .leftJoin('bim.model as m', (join) =>
+          join
+            .onRef('m.building_id', '=', 'b.id')
+            .onRef('m.project_id', '=', 'b.project_id')
+            .on('m.retired_at', 'is', null),
+        )
+        .leftJoin('bim.model_version as v', (join) =>
+          join
+            .onRef('v.model_id', '=', 'm.id')
+            .on('v.status', '=', CURRENT_VERSION_STATUS)
+            .on('v.delivery', 'in', CURRENT_VERSION_DELIVERIES),
+        )
+        .where('b.project_id', '=', projectId)
+        .where('b.retired_at', 'is', null),
+      access,
+      'b.project_id',
+    )
+      .select(['b.id', 'b.name', 'm.id as model_id', 'v.id as version_id'])
+      .orderBy('b.name')
+      .orderBy('b.id')
+      .execute();
+  }
+
+  /** Every live level of every live building of the project, in the order of the answer. */
+  private levelRows(access: AccessContext, projectId: string) {
+    return withProjectScope(
+      this.db
+        .selectFrom('core.level as l')
+        .innerJoin('core.building as b', 'b.id', 'l.building_id')
+        .where('b.project_id', '=', projectId)
+        .where('b.retired_at', 'is', null)
+        .where('l.retired_at', 'is', null),
+      access,
+      'b.project_id',
+    )
+      .select([
+        'l.id',
+        'l.building_id',
+        'l.name',
+        'l.elevation_m',
+        'l.elevation_source',
+        'l.height_m',
+        'l.sort_order',
+        sql<
+          string | null
+        >`CASE WHEN jsonb_typeof(l.bim_ref -> 'arcgisLevelValue') = 'number' THEN l.bim_ref ->> 'arcgisLevelValue' END`.as(
+          'arcgis_level_value',
+        ),
+      ])
+      .orderBy('l.sort_order')
+      .orderBy('l.id')
+      .execute();
+  }
+}
