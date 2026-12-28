@@ -138,13 +138,41 @@ for (const [width, height] of [
         : page.getByRole('region', { name: 'Selected asset' });
       await expect(root.getByText('11 kW')).toBeVisible({ timeout: 60_000 });
       expect(await sideways(page)).toBeLessThanOrEqual(0);
-      const spill = await root
-        .locator('dl, dt, dd')
-        .evaluateAll(
-          (all) =>
-            all.filter((el) => el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0).length,
+      // Each element whose content is wider than its box, described, so a failure says which one and why:
+      // where it is, its text, both widths, its font, and whether fonts or animations were still on their way.
+      const spill = await root.locator('dl, dt, dd').evaluateAll((all) => {
+        const path = (el: Element) => {
+          const parts: string[] = [];
+          for (let at: Element | null = el; at && parts.length < 4; at = at.parentElement) {
+            const index = at.parentElement ? [...at.parentElement.children].indexOf(at) + 1 : 1;
+            parts.unshift(`${at.tagName.toLowerCase()}:nth-child(${index})`);
+          }
+          return parts.join(' > ');
+        };
+        const fonts = [...document.fonts].map(
+          (face) =>
+            `${face.family} ${face.weight} ${face.unicodeRange.slice(0, 14)} ${face.status}`,
         );
-      expect(spill).toBe(0);
+        return all
+          .filter((el) => el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0)
+          .map((el) => ({
+            selector: path(el),
+            text: (el.textContent ?? '').slice(0, 80),
+            scrollWidth: el.scrollWidth,
+            clientWidth: el.clientWidth,
+            boxWidth: el.getBoundingClientRect().width,
+            children: [...el.children].map(
+              (c) => `${c.tagName.toLowerCase()} ${c.getBoundingClientRect().width}`,
+            ),
+            font: getComputedStyle(el).fontFamily.slice(0, 40),
+            fontsStatus: document.fonts.status,
+            fontsInUse: fonts.filter((line) => !line.endsWith(' unloaded')),
+            animations: document
+              .getAnimations()
+              .map((an) => `${an.playState} ${(an as CSSAnimation).animationName ?? ''}`),
+          }));
+      });
+      expect(spill).toEqual([]);
       await root.getByText('k_49').scrollIntoViewIfNeeded();
       // Every scrolled element, so the panel's own box on a wide screen and the sheet on a phone.
       const scrolls = () =>
