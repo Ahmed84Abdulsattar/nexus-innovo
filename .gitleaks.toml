@@ -11,6 +11,42 @@ title = "Nexus secret scan"
 [extend]
 useDefault = true
 
+# Allow-lists for the rules of gitleaks itself (first run of the job on the whole history, 2026-12-28). Each one
+# names its rule, its files AND the exact made-up value: another value in the same file is still a finding.
+[[allowlists]]
+description = "One made-up JWT (RS256, sub 1234567890, the word 'signature') in tests that check a token is never logged or stored"
+targetRules = ["jwt"]
+condition = "AND"
+paths = [
+  '''^apps/api/test/admin-integrations-db\.test\.ts$''',
+  '''^apps/api/test/audit-db\.test\.ts$''',
+  '''^apps/api/test/audit-sanitize\.test\.ts$''',
+  '''^apps/api/test/audit-sanitize-review\.test\.ts$''',
+  '''^packages/connectors/core/test/safe-error-codes\.test\.ts$''',
+  '''^packages/datoms-client/test/safe-text-codes\.test\.ts$''',
+]
+regexes = ['''^eyJhbGciOiJSUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.(?:c2lnbmF0dXJl)+$''']
+
+[[allowlists]]
+description = "Public ids of two built-in Azure roles (Key Vault Secrets User, Key Vault Secrets Officer); not secrets"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''^infra/modules/keyVault\.bicep$''',
+  '''^infra/modules/keyVaultSecretReaders\.bicep$''',
+]
+regexes = [
+  '''^4633458b-17de-408a-b874-0445c86b69e6$''',
+  '''^b86a8fe4-44ce-4948-aee5-eccb2c155cd7$''',
+]
+
+[[allowlists]]
+description = "A placeholder ArcGIS key in one web test"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/web/test/map-config-qa\.test\.tsx$''']
+regexes = ['''^qa-placeholder-key-0123456789$''']
+
 # DATOMS gives no fixed token format, so the rule goes by the name: DATOMS_TOKEN, datoms-token,
 # datomsToken, datoms_api_key, DATOMS_PROD_SECRET and the like (up to 20 characters between "datoms" and
 # "token", "key" or "secret"), set to a value of 16 or more characters. The token is only

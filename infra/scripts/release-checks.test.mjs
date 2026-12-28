@@ -437,7 +437,13 @@ test('L5: the DATOMS token rules find a written token and leave the code alone',
   const step = /- name: Scan for secrets\n([^]*?)\n {6}- /.exec(deploy)[1];
   assert.ok(step.includes('--secret-config /trivy-secret.yaml') && !step.includes('--severity'));
   const ci = read('.github/workflows/ci.yml');
-  assert.match(ci, /git --config \/repo\/\.gitleaks\.toml --redact --no-banner --exit-code 1 \/repo/);
+  // The whole history of the commit under test (full-history, HEAD), and nothing that narrows it (no --since, no range).
+  assert.match(
+    ci,
+    /git --config \/repo\/\.gitleaks\.toml --redact --no-banner --exit-code 1\n\s+--log-opts "--full-history HEAD" \/repo\n/,
+  );
+  assert.equal(ci.split('--log-opts').length - 1, 1);
+  assert.match(ci, /fetch-depth: 0\n/);
   assert.match(read('.gitleaks.toml'), /\[extend\]\nuseDefault = true/);
 });
 
@@ -545,6 +551,27 @@ test('L5, M1: the Nexus secret rules pass on every tracked file, and the allow-l
     for (const path of allow.flatMap((a) => a.paths)) {
       assert.match(path.source, /^\^.*\$$/, `not one exact file: ${path.source}`);
       assert.doesNotMatch(path.source, /\.\*|\[\^|\(\?:/, `not one exact file: ${path.source}`);
+    }
+  }
+
+  // The allow-lists for the rules of gitleaks itself: each names its rule, exact files and, with AND, the exact value.
+  const own = readFileSync(new URL('../../.gitleaks.toml', import.meta.url), 'utf8').split('[[rules]]')[0];
+  const general = own.split(/^\[\[allowlists\]\]$/m).slice(1);
+  assert.equal(general.length, 3);
+  for (const list of general) {
+    assert.match(list, /^targetRules = \["[\w-]+"\]$/m, list);
+    assert.match(list, /^condition = "AND"$/m, list);
+    const quoted = (name) => [...(new RegExp(`^${name} = \\[([^]*?)\\]$`, 'm').exec(list)?.[1] ?? '').matchAll(/'''(.+?)'''/g)];
+    const paths = quoted('paths').map((m) => m[1]);
+    const values = quoted('regexes').map((m) => m[1]);
+    assert.ok(paths.length > 0 && values.length > 0, list);
+    for (const path of paths) {
+      assert.match(path, /^\^.*\$$/, `not one exact file: ${path}`);
+      assert.doesNotMatch(path, /\.\*|\[\^|\(\?:/, `not one exact file: ${path}`);
+    }
+    for (const value of values) {
+      assert.match(value, /^\^.*\$$/, `not one exact value: ${value}`);
+      assert.doesNotMatch(value, /\.[*+]|\[\^/, `not one exact value: ${value}`);
     }
   }
 

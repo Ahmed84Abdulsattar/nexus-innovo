@@ -135,8 +135,11 @@ jobs:
           # part of a run started by hand or by the weekly schedule only: with it the part took 4 min 53 s to
           # 6 min 29 s (2026-12-25).
           PERF_SCALE_20K: ${{ matrix.part.name == 'api-perf' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'true' || 'false' }}
-        # The task and the filter come from the fixed matrix above, never from the event.
-        run: pnpm turbo run "$TEST_TASK" $TEST_FILTER
+        # The task and the filter come from the fixed matrix above, never from the event. The filter is one or
+        # more arguments with a space between them: `read` splits it into an array, without globbing.
+        run: |
+          read -r -a filters <<< "$TEST_FILTER"
+          pnpm turbo run "$TEST_TASK" "${filters[@]}"
 
   # S0-02: compile and lint the Bicep templates (main, roles) and the dev parameter file. No Azure login, nothing is
   # deployed (deploys are S0-03 / S7-05). Linter levels: infra/bicepconfig.json. Build output goes to
@@ -173,6 +176,10 @@ jobs:
   # rules and with the Nexus rules in .gitleaks.toml (DATOMS token, Bearer token, long random keys, database
   # passwords). No severity filter: every finding fails. The log shows file, line and rule, never the value.
   # The container has no network and reads the repository read-only.
+  # It reads the history of the commit under test (`HEAD`: on a pull request the merge with its base, so the
+  # branch and main), not every branch of the repository: left to itself gitleaks reads `--all`, and a
+  # made-up test value on somebody else's branch would turn every pull request red. Each branch is read by its
+  # own pull request, and main by its push.
   secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -186,7 +193,8 @@ jobs:
           docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo
           --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/repo
           zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
-          git --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1 /repo
+          git --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1
+          --log-opts "--full-history HEAD" /repo
 
   # Security review L11: known problems in the packages of pnpm-lock.yaml, the web bundle included (Trivy
   # sees only the images). High and critical fail. weekly-scan.yml repeats it without a commit.

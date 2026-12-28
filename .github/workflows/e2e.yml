@@ -147,8 +147,10 @@ jobs:
               exit 1
             fi
           done
+          # The arguments are none, one or more words with a space between them: an array, without globbing.
+          read -r -a args <<< "$E2E_ARGS"
           pnpm --filter @nexus/web run "$E2E_SCRIPT" \
-            --forbid-only --trace=retain-on-failure --reporter=list,github,html,json $E2E_ARGS
+            --forbid-only --trace=retain-on-failure --reporter=list,github,html,json "${args[@]}"
       - name: The suite ran what it should (${{ matrix.suite.check }})
         env:
           E2E_CHECK: ${{ matrix.suite.check }}

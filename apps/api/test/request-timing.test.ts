@@ -22,9 +22,9 @@ afterEach(async () => {
 /** The lines of the Metrics logger, parsed. */
 function metricLines(spy: ReturnType<typeof vi.spyOn>): Record<string, unknown>[] {
   return spy.mock.calls
-    .map((c) => String(c[0]))
-    .filter((l) => l.startsWith('{') && l.includes(REQUESTS_METRIC))
-    .map((l) => JSON.parse(l) as Record<string, unknown>);
+    .map((c: unknown[]) => String(c[0]))
+    .filter((l: string) => l.startsWith('{') && l.includes(REQUESTS_METRIC))
+    .map((l: string) => JSON.parse(l) as Record<string, unknown>);
 }
 
 describe('request times in the log (Q292)', () => {
