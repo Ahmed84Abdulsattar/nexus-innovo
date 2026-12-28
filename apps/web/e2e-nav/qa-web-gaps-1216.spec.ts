@@ -83,6 +83,11 @@ async function open(page: Page, path: string) {
     }
     return json({ title: 'Not Found', status: 404 }, 404);
   });
+  // TEMPORARY (P1-FLAKE-NAV experiment): fonts arrive 4 s late.
+  await page.route(/\.woff2?(\?|$)/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    await route.continue();
+  });
   await page.goto('/');
   await page.getByRole('banner').getByRole('button', { name: 'User menu' }).click();
   await page.getByRole('menuitem', { name: 'Sign in as Admin' }).click();

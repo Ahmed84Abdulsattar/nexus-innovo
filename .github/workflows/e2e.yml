@@ -38,7 +38,7 @@ jobs:
           - {
               name: nav,
               script: 'test:e2e:nav',
-              args: 'qa-web-gaps-1216 -g side.panel --repeat-each=20',
+              args: 'qa-web-gaps-1216 -g side.panel --repeat-each=3',
               check: '.expected >= 35',
             }
           # The api suite takes 23 minutes on one runner (183 tests, one at a time: they share a database), so it
