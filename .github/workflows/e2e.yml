@@ -15,9 +15,10 @@ on:
 permissions:
   contents: read
 
+# As in ci.yml: the group of a pull request is its ref, so a newer commit cancels the run of the older one. A
+# push to main has a group of its own, its commit: it is never cancelled and never waits for another push.
 concurrency:
-  group: e2e-${{ github.ref }}
-  # A newer commit of a pull request replaces the run of the older one. A push to main is never cancelled.
+  group: e2e-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -81,17 +82,6 @@ jobs:
       PLAYWRIGHT_HTML_OPEN: never
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # Traces are kept for failed tests and uploaded, and with a real ArcGIS key the key is in the tile URLs.
-      # So this workflow must never have one: the job stops here if a key is set. Only whether it is set is
-      # looked at, never its value. Whoever adds a key must turn the traces off first.
-      - name: No ArcGIS key in this workflow
-        run: |
-          for name in ARCGIS_API_KEY VITE_ARCGIS_API_KEY VITE_DEV_ARCGIS_API_KEY; do
-            if [ -n "${!name:-}" ]; then
-              echo "::error::$name is set in e2e.yml. Traces are uploaded, and a trace would hold the key."
-              exit 1
-            fi
-          done
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -137,6 +127,9 @@ jobs:
       # Traces are off in the configs because a real ArcGIS key would be in the tile URLs. There is no key here, so
       # a trace is kept for every failed test. A trace of the api suite holds the token of the dev sign-in: the API
       # of this job made it for a sample user (AUTH_MODE=dev) and stops with the job, so it opens nothing.
+      # So this step must never have a key: it looks first, in the very environment the tests get, and stops if
+      # one is set. Only whether it is set is looked at, never its value. Whoever adds a key must turn the
+      # traces off first.
       # `--forbid-only` fails the run on a `test.only` left behind.
       - name: Playwright (${{ matrix.suite.name }})
         env:
@@ -145,9 +138,15 @@ jobs:
           # The JSON report the count check below reads, outside the repository.
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/playwright-results.json
         # The script and the arguments come from the fixed matrix above, never from the event.
-        run: >-
-          pnpm --filter @nexus/web run "$E2E_SCRIPT"
-          --forbid-only --trace=retain-on-failure --reporter=list,github,html,json $E2E_ARGS
+        run: |
+          for name in ARCGIS_API_KEY VITE_ARCGIS_API_KEY VITE_DEV_ARCGIS_API_KEY; do
+            if [ -n "${!name:-}" ]; then
+              echo "::error::$name is set for the Playwright step. Traces are uploaded, and a trace would hold the key."
+              exit 1
+            fi
+          done
+          pnpm --filter @nexus/web run "$E2E_SCRIPT" \
+            --forbid-only --trace=retain-on-failure --reporter=list,github,html,json $E2E_ARGS
       - name: The suite ran what it should (${{ matrix.suite.check }})
         env:
           E2E_CHECK: ${{ matrix.suite.check }}

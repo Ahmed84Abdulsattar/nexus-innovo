@@ -14,13 +14,13 @@ on:
 permissions:
   contents: read
 
-# Runs by hand and by the schedule have a group of their own: they never cancel the run of a push to the same
-# branch, and a push never cancels them.
+# The group of a pull request is its ref, so a newer commit cancels the run of the older one. Every other run
+# (a push to main, a run by hand or by the schedule) has a group of its own, its commit: it is never cancelled
+# and never waits for another, so no pending run is dropped either. The release checks need that: they ask for a
+# green run of ci.yml for exactly the commit that is released. Runs by hand and by the schedule also carry
+# `scale-`, so they never share a group with the push of the same commit.
 concurrency:
-  group: ci-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'scale-' || '' }}${{ github.ref }}
-  # A newer commit of a pull request replaces the run of the older one. A push to main is never cancelled:
-  # the release checks ask for a green run of exactly that commit. Runs by hand and by the schedule wait
-  # for the one before them.
+  group: ci-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'scale-' || '' }}${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
