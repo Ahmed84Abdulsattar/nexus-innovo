@@ -87,18 +87,12 @@ export function addModel(admin: pg.Client, projectId: string, model: ModelInput)
 }
 
 /**
- * The delivery kind the tests give a version that a viewer could open. The contract's kinds are `aps_viewable` and
- * `arcgis_scene_layer`; the column's CHECK does not know `aps_viewable` until the Autodesk migration (P2-37, P2-28),
- * so the fixture uses the scene layer kind, which both sides know. Its `provider_ref` holds the four keys the CHECK
- * wants; none is a secret, and no route of these tests returns it.
+ * The delivery kind the tests give a version that a viewer can open: `aps_viewable`, the only kind the column's
+ * CHECK takes since migration 0031 (Q532). Its `provider_ref` holds the two keys the CHECK wants; neither is a
+ * secret, and no route of these tests returns it.
  */
-export const KNOWN_DELIVERY = 'arcgis_scene_layer';
-const SCENE_LAYER_REF = {
-  host: 'online',
-  itemId: '0'.repeat(32),
-  serviceUrl: 'https://example.invalid/layer',
-  credentialRef: 'test-credential',
-};
+export const KNOWN_DELIVERY = 'aps_viewable';
+const VIEWABLE_REF = { urn: 'dXJuOnRlc3Q', region: 'EMEA' };
 
 export interface VersionInput {
   versionNo: number;
@@ -130,7 +124,7 @@ export function addVersion(
       version.versionNo,
       `test-source-version-${next()}`,
       delivery,
-      delivery === 'arcgis_scene_layer' ? JSON.stringify(SCENE_LAYER_REF) : null,
+      delivery === KNOWN_DELIVERY ? JSON.stringify(VIEWABLE_REF) : null,
       status,
       wasCurrent ? (version.readyAt ?? '2027-01-11T05:10:00.000Z') : null,
     ],

@@ -82,7 +82,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('worker_only (PostgreSQL)', 
   const version = (c: pg.Client, modelId: string, projectId: string) =>
     one(
       c,
-      `INSERT INTO bim.model_version (model_id, project_id, version_no, source_version_id, delivery) VALUES ($1, $2, $3, $4, 'none') RETURNING id`,
+      `INSERT INTO bim.model_version (model_id, project_id, version_no, source_version_id, delivery, provider_ref) VALUES ($1, $2, $3, $4, 'aps_viewable', '{"urn":"dXJu","region":"EMEA"}') RETURNING id`,
       [modelId, projectId, ++versionNo, `sv-${tag()}`],
     );
 
@@ -163,7 +163,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('worker_only (PostgreSQL)', 
         `INSERT INTO bim.model (project_id, kind, name, source_system, external_id) VALUES ('${p}', 'site', 'M', 'bim', '${tag()}')`,
         `UPDATE bim.model SET name = 'x' WHERE id = '${m}'`,
         `UPDATE bim.model SET retired_at = now() WHERE id = '${m}'`,
-        `INSERT INTO bim.model_version (model_id, project_id, version_no, source_version_id, delivery) VALUES ('${m}', '${p}', 999, 'x', 'none')`,
+        `INSERT INTO bim.model_version (model_id, project_id, version_no, source_version_id, delivery, provider_ref) VALUES ('${m}', '${p}', 999, 'x', 'aps_viewable', '{"urn":"dXJu","region":"EMEA"}')`,
         `UPDATE bim.model_version SET status = 'superseded' WHERE id = '${v}'`,
         `UPDATE bim.model_version SET retired_at = now() WHERE id = '${v}'`,
         `INSERT INTO core.zone (project_id, name) VALUES ('${p}', 'Laydown')`,

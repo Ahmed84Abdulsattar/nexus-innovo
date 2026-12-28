@@ -88,8 +88,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await admin.query(
         `INSERT INTO bim.model_version (model_id, project_id, version_no, source_version_id, delivery, provider_ref,
                                         status, ready_at)
-         SELECT m.id, m.project_id, v, 'perf-version-' || v, 'arcgis_scene_layer',
-                '{"host":"online","itemId":"00000000000000000000000000000000","serviceUrl":"https://example.invalid/layer","credentialRef":"test-credential"}'::jsonb,
+         SELECT m.id, m.project_id, v, 'perf-version-' || v, 'aps_viewable',
+                '{"urn":"dXJuOnRlc3Q","region":"EMEA"}'::jsonb,
                 CASE WHEN v = 3 THEN 'ready' ELSE 'superseded' END, now() - (4 - v) * interval '1 day'
            FROM bim.model m CROSS JOIN generate_series(1, 3) v
           WHERE m.external_id LIKE 'perf-model-%'`,
