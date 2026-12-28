@@ -647,8 +647,8 @@ CREATE TRIGGER zone_source_guard BEFORE INSERT OR UPDATE ON core.zone
   FOR EACH ROW EXECUTE FUNCTION core.spatial_source_guard();
 
 -- The other side of the zone-project rule (migration worker_only), for every session: a level cannot move to a
--- building of another project, and a building cannot move to another project, while a live zone would then be in
--- the wrong project (SQLSTATE 23514).
+-- building of another project, and a building cannot move to another project, while a zone, live or retired, would
+-- then be in the wrong project (SQLSTATE 23514).
 CREATE FUNCTION core.zone_parent_project_guard() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
@@ -656,17 +656,19 @@ AS $$
 BEGIN
   -- For EVERY session. The rule "a zone on a level is in the project of that level's building" is checked on the zone
   -- by core.spatial_source_guard; this is the other side: the level moves to another building, or the building to
-  -- another project. Retired zones are not counted: they are history.
+  -- another project. Retired zones count too, like in the up check of this migration: a retired zone can be made live
+  -- again (the worker un-retires a zone that is back in the model), and that write does not place the zone, so it is
+  -- not checked there. Take a zone off the level first (level_id NULL) to move the level or the building.
   IF TG_TABLE_NAME = 'level' THEN
     IF EXISTS (SELECT 1 FROM core.zone z JOIN core.building b ON b.id = NEW.building_id
-                WHERE z.level_id = NEW.id AND z.retired_at IS NULL AND z.project_id <> b.project_id) THEN
-      RAISE EXCEPTION 'level: a live zone on this level is in another project than the new building (docs/06 section 3)'
+                WHERE z.level_id = NEW.id AND z.project_id <> b.project_id) THEN
+      RAISE EXCEPTION 'level: a zone on this level, live or retired, is in another project than the new building (docs/06 section 3)'
         USING ERRCODE = 'check_violation';
     END IF;
   ELSE
     IF EXISTS (SELECT 1 FROM core.level l JOIN core.zone z ON z.level_id = l.id
-                WHERE l.building_id = NEW.id AND z.retired_at IS NULL AND z.project_id <> NEW.project_id) THEN
-      RAISE EXCEPTION 'building: a live zone on a level of this building is in another project than the new one (docs/06 section 3)'
+                WHERE l.building_id = NEW.id AND z.project_id <> NEW.project_id) THEN
+      RAISE EXCEPTION 'building: a zone on a level of this building, live or retired, is in another project than the new one (docs/06 section 3)'
         USING ERRCODE = 'check_violation';
     END IF;
   END IF;

@@ -197,7 +197,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('worker_only (PostgreSQL)', 
     }
   });
 
-  it('zone-project rule, the other side: a level or a building cannot move while a live zone would be in the wrong project', async () => {
+  it('zone-project rule, the other side: a level or a building cannot move while a zone, live or retired, would be in the wrong project', async () => {
     const p = await project();
     const q = await project();
     const b1 = await building(admin, p);
@@ -217,13 +217,35 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('worker_only (PostgreSQL)', 
     expect(await rehome(q)).toBe('23514');
     expect(await rehome(p)).toBeUndefined();
     const refusal = await failure(admin.query(`UPDATE core.building SET project_id = $2 WHERE id = $1`, [b1, q]));
-    expect(refusal?.message).toMatch(/a live zone on a level of this building is in another project/);
-    // A retired zone is history: it does not hold the level or the building.
-    await admin.query(`UPDATE core.zone SET retired_at = now() WHERE id = $1`, [z]);
+    expect(refusal?.message).toMatch(/a zone on a level of this building, live or retired, is in another project/);
+    // A retired zone holds them too (security review L1): the worker can make it live again, and that write does not
+    // place the zone, so nothing would check it then.
+    await worker.query(`UPDATE core.zone SET retired_at = now() WHERE id = $1`, [z]);
+    expect(await move(b2)).toBe('23514');
+    expect(await rehome(q)).toBe('23514');
+    expect(await move(b1b)).toBeUndefined();
+    expect(await move(b1)).toBeUndefined();
+    // The un-retire path: the zone is live again, and it is still in the project of its level's building.
+    await worker.query(`UPDATE core.zone SET retired_at = NULL WHERE id = $1`, [z]);
+    expect(
+      (
+        await admin.query(
+          `SELECT z.retired_at IS NULL AS live, z.project_id = b.project_id AS same_project
+             FROM core.zone z JOIN core.level l ON l.id = z.level_id JOIN core.building b ON b.id = l.building_id WHERE z.id = $1`,
+          [z],
+        )
+      ).rows,
+    ).toEqual([{ live: true, same_project: true }]);
+    // Off the level, the zone holds nothing: the level and the building can move.
+    await worker.query(`UPDATE core.zone SET level_id = NULL, retired_at = now() WHERE id = $1`, [z]);
     expect(await move(b2)).toBeUndefined();
     expect(await move(b1)).toBeUndefined();
     expect(await rehome(q)).toBeUndefined();
     expect(await rehome(p)).toBeUndefined();
+    // And it cannot come back onto a level of another project, retired or not.
+    await admin.query(`UPDATE core.level SET building_id = $2 WHERE id = $1`, [l, b2]);
+    expect(await sqlState(worker.query(`UPDATE core.zone SET level_id = $2 WHERE id = $1`, [z, l]))).toBe('23514');
+    await admin.query(`UPDATE core.level SET building_id = $2 WHERE id = $1`, [l, b1]);
     // A zone with no level, and a level with no zone, hold nothing.
     await zone(admin, p, null);
     const empty = await level(admin, b1);
