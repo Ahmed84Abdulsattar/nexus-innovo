@@ -12,8 +12,11 @@ import {
 
 /**
  * P2-09: the site layout reads at the size the task names. One project with 20 buildings of 40 levels (800 levels,
- * each building with a model and a current version) answers within 200 ms at the 95th percentile, while 50 other
- * projects of the same size (40,000 more levels) sit in the same tables.
+ * each building with a model and a current version) answers within 200 ms at the 95th percentile, while 250 other
+ * projects of the same size (200,000 more levels) sit in the same tables. The rows are laid out as a sync writes
+ * them: the levels of one building together. Both matter to the plan: `core.level` has no project column, so when
+ * one project is a large share of the table, or its levels are spread over every page, PostgreSQL rightly reads the
+ * whole table (Q537).
  *
  * Two kinds of check. The time, which depends on the machine. And the plan of each statement the API really sent
  * (`EXPLAIN (ANALYZE, BUFFERS)` of the captured text and values), which does not: the levels are reached through
@@ -24,8 +27,8 @@ const P95_LIMIT_MS = 200;
 const RUNS = 100;
 const BUILDINGS = 20;
 const LEVELS = 40;
-const OTHER_PROJECTS = 50;
-/** 8 kB pages one statement may touch. The 800 levels of one project fill about 12; a table scan reads over 500. */
+const OTHER_PROJECTS = 250;
+/** 8 kB pages one statement may touch. The 800 levels of one project fill about 16; a table scan reads over 3,000. */
 const MAX_BUFFERS = 300;
 
 function p95(samples: number[]): number {
@@ -72,7 +75,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
          SELECT b.id, 'L' || lpad(l::text, 2, '0'), l, (l - 1) * 3.6, 'model', 3.6, 'bim',
                 'perf-level-' || b.id || '-' || l
            FROM core.building b CROSS JOIN generate_series(1, $1::int) l
-          WHERE b.external_id LIKE 'perf-building-%'`,
+          WHERE b.external_id LIKE 'perf-building-%'
+          ORDER BY b.project_id, b.name, l`,
         [LEVELS],
       );
       await admin.query(
@@ -174,7 +178,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect(buffers, `${name}: the plan has a Buffers line`).not.toBeNull();
           expect(buffers, `${name}: pages read`).toBeLessThan(MAX_BUFFERS);
           expect(repeatedSeqScans(plan), `${name}: no table is scanned once per row`).toEqual([]);
-          // The levels of one project are 2% of the table: they are reached by level_live_building_idx.
+          // The levels of one project are 0.4% of the table: they are reached by level_live_building_idx.
           expect(
             plan.filter((line) => /Seq Scan on level\b/.test(line)),
             `${name}: the levels are not read by a scan of the whole table`,
