@@ -205,7 +205,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('422 of the service checks o
   });
 
   it('the explorer: range, retention, points and compare, for the query and the export', async () => {
-    // One clock for every bound: two Date.now() calls a millisecond apart made at(7)..at(0) longer than 7 days.
+    // One clock for both ends: with two `Date.now()` calls, `at(7)` to `at(0)` is 7 days and 1 ms when the
+    // millisecond turns between them, and the API then answers "range too long" instead of "too many points".
     const now = Date.now();
     const at = (daysAgo: number) => new Date(now - daysAgo * DAY).toISOString();
     const series = (n: number) =>

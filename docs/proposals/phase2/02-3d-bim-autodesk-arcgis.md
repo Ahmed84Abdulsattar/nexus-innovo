@@ -237,7 +237,7 @@ erDiagram
 
 | Table | Main columns | Purpose |
 |---|---|---|
-| `bim.model` | `id`, `project_id`, `building_id` (null for a whole-site model), `name`, `kind` (`building`, `site`, `mesh`), `provider` (`arcgis_i3s`, `gltf`, `tiles3d`, `aps`), `current_version_id`, `retired_at` | One row per model shown in Nexus. Stable over time. |
+| `bim.model` | `id`, `project_id`, `building_id` (null for a whole-site model), `name`, `kind` (`building`, `site`, `mesh`), `provider` (`arcgis_i3s`, `gltf`, `tiles3d`, `aps`), `retired_at` | One row per model shown in Nexus. Stable over time. **There is no `current_version_id`** (P2-05 review, 2026-12-25): the current version of a model is its one `ready` version (`model_version_current_uq`; `docs/06-database.md` section 3 item 22). |
 | `bim.model_version` | `id`, `model_id`, `version_no`, `status` (`uploaded`, `converting`, `ready`, `failed`, `retired`), `provider_ref` jsonb (ArcGIS item id, service URL, or Blob path), `authoring_tool`, `manifest` jsonb, `uploaded_by`, `uploaded_at`, `published_at`, `retired_at`, `note` | One row per upload. Old versions are retired, never deleted. (`crs_epsg` and `vertical_datum` were listed here; they are gone since P2-01d: the georeference is read from the model and what a team states is not stored.) |
 | `bim.file` | `id`, `model_version_id`, `role` (`source_rvt`, `source_ifc`, `slpk`, `glb`, `plan_dwg`, `plan_pdf`, `zoning_dwg`, `manifest`), `blob_path`, `size_bytes`, `sha256`, `content_type` | Every stored file, with its hash. |
 | `bim.floor_plan` | `id`, `model_version_id`, `level_id`, `format` (`geojson`, `pdf`), `blob_path`, `bbox` | The 2D plan of one level. |
@@ -283,7 +283,7 @@ Rules kept:
 2. The converter makes a new `.slpk` and manifest. It is published as a **new, separate** hosted layer first.
 3. Checks: it opens, it is in the right place, the level list is read.
 4. **Swap.** ArcGIS Online "Replace layer" puts the new content behind the **same item id and URL** and keeps an archive of the old content for a revert. Conditions from Esri: same layer type, same coordinate system, published from an `.slpk`, and **no associated feature layer**.
-5. Nexus sets `current_version_id` to the new version and `retired_at` on the old one. Nothing is deleted.
+5. Nexus makes the new version the current one, in one transaction: the old version's status goes to `superseded` and the new one's to `ready` (there is no `current_version_id`; the current version is the one `ready` version). Nothing is deleted.
 6. Levels and zones are upserted by `external_id`. A level or room that is gone gets `retired_at`. Assets that pointed to it keep the link and show it as retired until an admin moves them.
 7. Element links whose key is not in the new manifest are listed for the admin ("element no longer in the model"). They are not removed.
 8. The audit log gets one row per upload, publish, swap and revert.

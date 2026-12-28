@@ -210,7 +210,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
     expect(
       (await admin.query(`SELECT tgrelid::regclass::text || ' ' || tgname AS d FROM pg_trigger
                            WHERE tgrelid IN ${SPATIAL} AND NOT tgisinternal ORDER BY 1`)).rows.map((r) => r.d),
-    ).toEqual(['core.building building_source_guard', 'core.level level_source_guard', 'core.zone zone_source_guard', 'core.zone zone_touch']);
+    ).toEqual([
+      'core.building building_source_guard',
+      'core.building building_zone_project_guard',
+      'core.level level_source_guard',
+      'core.level level_zone_project_guard',
+      'core.zone zone_source_guard',
+      'core.zone zone_touch',
+    ]);
     expect(
       (await admin.query(`SELECT has_function_privilege(r, 'core.spatial_source_guard()', 'EXECUTE') AS x
                             FROM unnest(ARRAY['nexus_api', 'nexus_worker', 'public']) AS r`)).rows.every((r) => r.x === false),
