@@ -19,6 +19,10 @@ import { APP_CONFIG, loadConfig } from '../src/config/env.js';
 const JWT = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlc2lnbmF0dXJl';
 const ACTOR = '00000000-0000-4000-8000-00000000d001';
 const OTHER = '00000000-0000-4000-8000-00000000d002';
+/** The server's request id: a random (version 4) UUID, Fastify `genReqId` in createHttpAdapter. */
+const SERVER_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+/** An `X-Correlation-Id` the API must not keep: spaces are outside `[\w-]` (clientCorrelationId). */
+const UNSAFE_CLIENT_ID = 'unsafe id with spaces';
 const ctx = (userId: string | null = ACTOR): AuditContext => ({
   actor: userId ? { userId, oid: userId, displayName: 'Demo Admin' } : null,
   ip: '10.9.8.7',
@@ -560,7 +564,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
       });
       expect(res.statusCode).toBe(403);
       const cid = res.json<{ correlationId: string }>().correlationId;
-      expect(cid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      expect(cid).toMatch(SERVER_UUID);
       const { rows: users } = await admin.query<{ id: string }>(
         `SELECT id FROM access.app_user WHERE entra_oid = $1`,
         [leadership.oid],
@@ -575,10 +579,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('audit log on PostgreSQL', (
       const res = await app.inject({
         method: 'GET',
         url: '/v1/admin/audit',
-        headers: { 'x-correlation-id': 'bad id with spaces' },
+        headers: { 'x-correlation-id': UNSAFE_CLIENT_ID },
       });
       expect(res.statusCode).toBe(401);
-      expect(res.json<{ correlationId: string }>().correlationId).not.toContain('bad');
+      // The answer carries the server's own request id (a random UUID) and nothing of the client's value. The check
+      // is on the whole shape: a random UUID can contain any hex word ("bad"), so a substring check would be flaky.
+      const cid = res.json<{ correlationId: string }>().correlationId;
+      expect(cid).toMatch(SERVER_UUID);
+      expect(cid).not.toBe(UNSAFE_CLIENT_ID);
+      expect(res.body).not.toContain(UNSAFE_CLIENT_ID);
+      expect(res.body).not.toContain('unsafe'); // no part of it either: "u", "n" and "s" are not hex digits
     });
 
     it('writes dev.token_issued when the dev route issues a token (L4)', async () => {
