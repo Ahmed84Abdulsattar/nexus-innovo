@@ -2309,7 +2309,7 @@ components:
         delivery: { const: aps_viewable }
         versionId: { type: string, format: uuid }
         urn: { type: string, minLength: 1, maxLength: 2000, pattern: '^[A-Za-z0-9_-]+$', description: 'The viewable of the file version, as Autodesk names it: base64url with no padding. Nothing else is taken, so it is safe in the viewer call.' }
-        region: { type: string, minLength: 1, maxLength: 20, description: 'The Autodesk region of the hub, as the hub gives it.' }
+        region: { type: string, minLength: 1, maxLength: 20, pattern: '^[A-Za-z0-9_-]{1,20}$', description: 'The Autodesk region of the hub, as the hub gives it: a short ASCII code.' }
         token: { type: string, minLength: 1, description: 'A short-lived Autodesk viewer token. Give it to the viewer''s token callback only. Never log it, store it or put it in an address.' }
         expiresAt: { type: string, format: date-time, description: 'Never less than 15 minutes ahead when handed out.' }
     ModelAccessArcgis:

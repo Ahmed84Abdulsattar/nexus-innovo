@@ -1,0 +1,48 @@
+{
+  "note": "Values for bim.model_version.provider_ref. The CHECK model_version_provider_ref_chk (db/test/bim.test.ts) and apsProviderRefSchema of @nexus/shared (packages/shared/test/phase2-contract.test.ts) both read this file: each must take every value of 'accepted' and refuse every value of 'refused'. A value {\"$repeat\": [text, n]} stands for the text repeated n times.",
+  "accepted": [
+    { "urn": "dXJuOlNZTlRIRVRJQy1OT1QtQS1SRUFMLVVSTg", "region": "EMEA" },
+    { "urn": "a", "region": "x" },
+    { "urn": "A-b_9", "region": "US" },
+    { "urn": { "$repeat": ["x", 2000] }, "region": { "$repeat": ["r", 20] } },
+    { "urn": "dXJu", "region": "eu-west_1" }
+  ],
+  "refused": [
+    null,
+    {},
+    [],
+    "dXJu",
+    7,
+    { "urn": "dXJu" },
+    { "region": "EMEA" },
+    { "urn": "dXJu", "region": "EMEA", "token": "not-a-token" },
+    { "urn": "dXJu", "region": "EMEA", "credentialRef": "x" },
+    {
+      "host": "online",
+      "itemId": "00000000000000000000000000000000",
+      "serviceUrl": "https://example.invalid/layer",
+      "credentialRef": "arcgis-p1"
+    },
+    { "urn": "", "region": "EMEA" },
+    { "urn": "dXJu", "region": "" },
+    { "urn": { "$repeat": ["x", 2001] }, "region": "EMEA" },
+    { "urn": "dXJu", "region": { "$repeat": ["r", 21] } },
+    { "urn": 7, "region": "EMEA" },
+    { "urn": "dXJu", "region": null },
+    { "urn": null, "region": "EMEA" },
+    { "urn": { "value": "dXJu" }, "region": "EMEA" },
+    { "urn": ["dXJu"], "region": "EMEA" },
+    { "urn": "dXJu", "region": { "value": "EMEA" } },
+    { "urn": "dXJu=", "region": "EMEA" },
+    { "urn": "dXJu+", "region": "EMEA" },
+    { "urn": "dXJu/x", "region": "EMEA" },
+    { "urn": "urn:adsk.wipprod:fs.file:vf.x?version=1", "region": "EMEA" },
+    { "urn": "dX Ju", "region": "EMEA" },
+    { "urn": "dXJu\n", "region": "EMEA" },
+    { "urn": "\ndXJu", "region": "EMEA" },
+    { "urn": "dXJu", "region": "ÉMEA" },
+    { "urn": "dXJu", "region": "EU West" },
+    { "urn": "dXJu", "region": "EMEA\n" },
+    { "urn": "dXJu", "region": "eu.west" }
+  ]
+}

@@ -92,6 +92,8 @@ export const MODEL_URN_MAX = 2000;
 /** A URN is base64url with no padding (as the Autodesk viewer takes it): no `=`, `+`, `/`, `:` or space. */
 export const MODEL_URN_PATTERN = /^[A-Za-z0-9_-]+$/;
 export const MODEL_REGION_MAX = 20;
+/** A region is a short ASCII code (`US`, `EMEA`): letters, digits, `_` and `-`. The database CHECK has the same. */
+export const MODEL_REGION_PATTERN = /^[A-Za-z0-9_-]{1,20}$/;
 
 /**
  * `bim.model_version.provider_ref` of an `aps_viewable` version (ADR 0025): where Autodesk keeps the viewable. The
@@ -102,7 +104,7 @@ export const apsProviderRefSchema = z.strictObject({
   /** The viewable of the file version, as Autodesk names it. */
   urn: z.string().min(1).max(MODEL_URN_MAX).regex(MODEL_URN_PATTERN),
   /** The Autodesk region of the hub, as the hub gives it. */
-  region: z.string().min(1).max(MODEL_REGION_MAX),
+  region: z.string().min(1).max(MODEL_REGION_MAX).regex(MODEL_REGION_PATTERN),
 });
 export type ApsProviderRef = z.infer<typeof apsProviderRefSchema>;
 

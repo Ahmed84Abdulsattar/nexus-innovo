@@ -15,7 +15,7 @@
 | One package per source (built later, each in its own task)  | `packages/connectors/<source>/`                                                                       |
 | One section per source (endpoints, limits, access)          | Added to this document by the task that builds the connector                                          |
 
-**Status (P2-28).** The worker job `bim-source-sync` and the source catalogue (migration `0032_bim_source`, `docs/06` §3 item 23) are built against `ModelSourceConnector` and tested on a synthetic Autodesk-shaped tree (`AutodeskShapedTree` in the test kit). The job is not wired to a connector yet, so it does not start (Q527).
+**Status (P2-28).** The worker job `bim-source-sync` and the source catalogue (migration `0032_bim_source`, `docs/06` §3 item 24) are built against `ModelSourceConnector` and tested on a synthetic Autodesk-shaped tree (`AutodeskShapedTree` in the test kit). The job is not wired to a connector yet, so it does not start (Q527).
 
 **Status (P2-04, P2-29).** The interfaces, the budget, the kit and the job runner are built and tested. One connector of the new interfaces is built: `autodesk-forma` (P2-29, section 8), against synthetic fixtures; it has not run against real Autodesk yet. No job uses the new interfaces yet: the jobs are P2-14 (daily facts), P2-18 (camera list) and P2-28 (model source), the connectors P2-17, P2-19, P2-20 and P2-29. Until a real connector runs, a module has no tab (ADR 0020 decision 15).
 
