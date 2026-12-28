@@ -2029,7 +2029,7 @@ WHERE a.retired_at IS NULL
 -- Rows are retired, never deleted.
 -- status: syncing -> ready | failed | retired;  failed -> syncing | retired;  ready -> superseded | retired;
 -- superseded -> ready | retired. 'ready' is the current version of its model (at most one).
--- delivery: 'aps_viewable' only, the Autodesk viewer (ADR 0025; migration 0031_bim_delivery). The kinds of 0029 are
+-- delivery: 'aps_viewable' only, the Autodesk viewer (ADR 0025; migration 0032_bim_delivery). The kinds of 0029 are
 -- gone: 'blob_glb' and 'none' by ADR 0026, 'arcgis_scene_layer' until route A1 is built (P2-21).
 -- provider_ref is required: where Autodesk keeps the viewable, exactly {"urn", "region"} (apsProviderRefSchema of
 -- @nexus/shared). Never a token or a secret: no other key is accepted.
@@ -2082,18 +2082,18 @@ CREATE TABLE bim.model_version (
   CONSTRAINT model_version_id_project_key UNIQUE (id, project_id),   -- target of core.building.shape_source_version_id
   CONSTRAINT model_version_model_project_fk FOREIGN KEY (model_id, project_id) REFERENCES bim.model (id, project_id),
   -- Where Autodesk keeps the viewable: exactly "urn" and "region" (apsProviderRefSchema of @nexus/shared). Required.
-  -- coalesce: a missing key gives NULL, which a CHECK would let through.
+  -- urn: unpadded base64url, 1 to 2,000 characters. region: 1 to 20 characters of the same ASCII set.
+  -- CASE: each step is reached only when the ones before it hold, and the ELSE is never NULL.
   CONSTRAINT model_version_provider_ref_chk CHECK (
-    coalesce(
-      jsonb_typeof(provider_ref) = 'object'
-      AND provider_ref - ARRAY['urn', 'region'] = '{}'::jsonb
-      AND jsonb_typeof(provider_ref -> 'urn') = 'string'
-      AND jsonb_typeof(provider_ref -> 'region') = 'string'
-      AND char_length(provider_ref ->> 'urn') BETWEEN 1 AND 2000
-      AND (provider_ref ->> 'urn') ~ '^[A-Za-z0-9_-]+$'
-      AND char_length(provider_ref ->> 'region') BETWEEN 1 AND 20,
-      false
-    )
+    CASE
+      WHEN provider_ref IS NULL OR jsonb_typeof(provider_ref) <> 'object' THEN false
+      WHEN provider_ref - ARRAY['urn', 'region'] <> '{}'::jsonb THEN false
+      WHEN jsonb_typeof(provider_ref -> 'urn') IS DISTINCT FROM 'string' THEN false
+      WHEN jsonb_typeof(provider_ref -> 'region') IS DISTINCT FROM 'string' THEN false
+      ELSE char_length(provider_ref ->> 'urn') BETWEEN 1 AND 2000
+           AND (provider_ref ->> 'urn') ~ '^[A-Za-z0-9_-]+$'
+           AND (provider_ref ->> 'region') ~ '^[A-Za-z0-9_-]{1,20}$'
+    END
   ),
   CONSTRAINT model_version_ready_chk CHECK (status NOT IN ('ready', 'superseded') OR ready_at IS NOT NULL),
   CONSTRAINT model_version_retired_chk CHECK ((status = 'retired') = (retired_at IS NOT NULL)),
@@ -2265,7 +2265,7 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('data_issue.max_per_user_per_day',  '30', 'The most data issue reports one user may send in a rolling 24 hours (429 above). 1 to 1,000, and at least data_issue.max_per_user_per_hour. Deploy-only (ADR 0016).'),
   ('data_issue.unread_window_days',    '30', 'Unread data issue counts include only open reports this recent (days). 1 to 365. Read by the API. Deploy-only (ADR 0016).'),
   ('bim.delivery_allowed', '["aps_viewable"]', 'The delivery kinds the model sync may make. Only aps_viewable (the Autodesk viewer, ADR 0025 and ADR 0026). Deploy-only.'),
-  ('bim.autodesk_token_timeout_ms', '5000', 'How long the API waits for a viewer token from Autodesk before it answers 503 model_host_unavailable (milliseconds). Deploy-only (ADR 0025).');
+  ('bim.autodesk_token_timeout_ms', '5000', 'How long the API waits for a viewer token from Autodesk before it answers 503 model_host_unavailable (milliseconds, 1000 to 10000; a value outside that range is ignored and 5000 is used). Deploy-only (ADR 0025).');
 
 -- The documented DATOMS status labels (21 Oct 2026 reference) and their colour bucket (migration 0014, Q78 (a)).
 -- The label is stored and shown exactly as reported; this only picks the colour. Never a label list in code.

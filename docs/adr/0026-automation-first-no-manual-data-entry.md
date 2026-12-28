@@ -105,7 +105,7 @@ Phase 1 is not changed by this ADR. It has three places where a person enters da
 | `integration.link_todo` (0028) | The new entity types `camera`, `material_status` and `bim_source_project` are not added. |
 | `bim.floor_plan`, the catalogue (0030, P2-28) | The worker writes the plan link. The API reads. |
 | `materials` (0029, P2-10, when it is built) | The connector (worker) writes `material_package`. The API has SELECT only: the import grants go. `package_history` and `status_label` are not created. `import` is not created: the connector logs to `integration.sync_run`. |
-| Settings | None new in the database. The distance limit of the shape check is worker configuration (`SPATIAL_MAX_SHAPE_DISTANCE_M`, default 5000). |
+| Settings | None new in the database. The distance limit of the shape check is worker configuration (`SPATIAL_MAX_SHAPE_DISTANCE_M`, default 5000). **Amended (orchestrator, 2026-12-28): two settings are seeded after all,** by the P2-37 migration `0032_bim_delivery`, both deploy-only: `bim.delivery_allowed` = `["aps_viewable"]` and `bim.autodesk_token_timeout_ms` = 5000 (1,000 to 10,000). No admin can change either, so the rule of this ADR holds: nobody chooses a delivery kind. |
 
 If P2-05 has merged by the time this is read, the same list is one follow-up migration (P2-52 in `docs/sprints/P2.md`), with the next free number.
 

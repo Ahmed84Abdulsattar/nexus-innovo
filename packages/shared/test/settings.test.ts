@@ -3,11 +3,15 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   ADMIN_EDITABLE_SETTINGS,
+  AUTODESK_TOKEN_TIMEOUT_MS_FALLBACK,
+  AUTODESK_TOKEN_TIMEOUT_MS_MAX,
+  AUTODESK_TOKEN_TIMEOUT_MS_MIN,
   classifySettingKey,
   DEPLOY_ONLY_NOT_YET_SEEDED,
   DEPLOY_ONLY_SETTING_KEYS,
   isAdminEditableSettingKey,
   parseAdminSettingValue,
+  parseAutodeskTokenTimeoutMs,
 } from '../src/settings.js';
 
 /** Every key INSERTed into core.setting by db/schema.sql (the final state of all migrations). */
@@ -121,5 +125,35 @@ describe('settings allowlist (Q53)', () => {
       const r = parseAdminSettingValue('budget.max_share', 1);
       expect(r).toMatchObject({ ok: false, reason: 'not_editable' });
     });
+  });
+});
+
+describe('bim.autodesk_token_timeout_ms (P2-37 part 2)', () => {
+  it('takes a whole number inside the bounds, and falls back to 5,000 for anything else', () => {
+    expect([
+      AUTODESK_TOKEN_TIMEOUT_MS_MIN,
+      AUTODESK_TOKEN_TIMEOUT_MS_MAX,
+      AUTODESK_TOKEN_TIMEOUT_MS_FALLBACK,
+    ]).toEqual([1_000, 10_000, 5_000]);
+    expect(parseAutodeskTokenTimeoutMs(undefined)).toEqual({ timeoutMs: 5_000, invalid: false });
+    for (const good of [1_000, 5_000, 8_000, 10_000]) {
+      expect(parseAutodeskTokenTimeoutMs(good)).toEqual({ timeoutMs: good, invalid: false });
+    }
+    for (const bad of [999, 10_001, 0, -1, 2_500.5, '5000', null, true, [5_000], {}, Number.NaN]) {
+      expect(parseAutodeskTokenTimeoutMs(bad)).toEqual({ timeoutMs: 5_000, invalid: true });
+    }
+  });
+
+  it('the seeded value and its description name the same bounds', () => {
+    const schema = readFileSync(
+      fileURLToPath(new URL('../../../db/schema.sql', import.meta.url)),
+      'utf8',
+    );
+    const row = /\('bim\.autodesk_token_timeout_ms', '(\d+)', '([^']*)'\)/.exec(schema);
+    expect(Number(row?.[1])).toBe(AUTODESK_TOKEN_TIMEOUT_MS_FALLBACK);
+    expect(row?.[2]).toContain(
+      `${String(AUTODESK_TOKEN_TIMEOUT_MS_MIN)} to ${String(AUTODESK_TOKEN_TIMEOUT_MS_MAX)}`,
+    );
+    expect(row?.[2]).toContain(`${String(AUTODESK_TOKEN_TIMEOUT_MS_FALLBACK)} is used`);
   });
 });

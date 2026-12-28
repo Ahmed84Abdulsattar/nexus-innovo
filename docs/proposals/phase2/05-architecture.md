@@ -615,7 +615,7 @@ There is **no conversion by Nexus**. Model Derivative gives no glTF, so the work
 - A version records its `delivery`: `aps_viewable` (ADR 0025: the URN and the region are in `provider_ref`; `sourceVersionId` is required), or `arcgis_scene_layer` (not built, route A1: the host, item, service address and credential reference are in `provider_ref`). The kinds `blob_glb` and `none` are gone (ADR 0026, P2-01d): nobody uploads a GLB, and a version becomes current only when its viewable is ready.
 - An `aps_viewable` version and a scene layer version have no files. A GLB version has its GLB files (a shell and, if wanted, one per level).
 - An optional `sourceVersionId` says which Forma version it shows.
-- The setting `bim.delivery_allowed` lists what admins may use.
+- The setting `bim.delivery_allowed` lists the delivery kinds the model sync may make: `["aps_viewable"]` (deploy-only, migration `0032_bim_delivery`). No admin chooses a kind (ADR 0026).
 - **Models are of two kinds:** `building` and `site`.
 - **Publishing fills the spatial tables.** One transaction upserts `core.building` and `core.level` by `external_id` (`source_system = 'bim'`), retires what is gone, points the model at the new version and writes the audit row.
 - **Nexus only checks.** The worker checks a GLB's size, type and hash with a bounded parse. For a scene layer it checks that the item exists, is a building scene layer, is not shared publicly, and is owned by the project's credential. For an `aps_viewable` version it reads only the catalogue: the source version has a finished viewable, and its levels are known.
@@ -980,7 +980,7 @@ erDiagram
 | `0029_bim` | Schema `bim` with `model`, `model_version`, `file`, `element_link`. Settings `bim.*`. | Model registry |
 | `0029_materials` (not built; it takes the next free number when it is, by the rule below) | Schema `materials` and its four tables. Source system `materials_sheet`. Settings `materials.*`. | Materials upload |
 | `0030_bim_source` | Source system `autodesk_forma` ("Autodesk Forma"), not enabled. Tables `bim.source_project`, `bim.source_item`, `bim.source_version` (with `derivative_state`), `bim.source_view`, `bim.source_level`, and `bim.floor_plan` as a link (ADR 0025). `bim.model_version` gains `source_version_id`. Settings `bim.source_*`. | The bim connector, floor plans |
-| The P2-37 migration (ADR 0025), written as `0031_bim_delivery`: it takes the next free number when it merges. It needs only `0029_bim`. | `bim.model_version.delivery` accepts `aps_viewable` only, and `provider_ref` is exactly `{ urn, region }` (`docs/06` §3 item 23). Settings `bim.delivery_allowed` = `["aps_viewable"]` and `bim.autodesk_token_timeout_ms`. | The Autodesk viewer |
+| The P2-37 migration (ADR 0025), written as `0032_bim_delivery`: it takes the next free number when it merges. It needs only `0029_bim`. | `bim.model_version.delivery` accepts `aps_viewable` only, and `provider_ref` is exactly `{ urn, region }` (`docs/06` §3 item 23). Settings `bim.delivery_allowed` = `["aps_viewable"]` and `bim.autodesk_token_timeout_ms`. | The Autodesk viewer |
 | `0031_daily_facts` | Schemas `trips` and `manpower`, each with `daily_count` (plain tables). `integration.daily_fact_day`. Settings `trips.*` and `manpower.*`. No source system row: each vendor's row comes with its connector. | Trips, manpower |
 | `0032_media` | Schema `media` with `camera` and `stream_session` (monthly partitions). Settings `cctv.*` and `retention.stream_session_days`. **Grants `cctv.view` to `leadership`, `project_manager`, `site_user` and `viewer`** (Ahmed, 2026-12-22; ADR 0022). | CCTV |
 
@@ -1176,7 +1176,7 @@ The columns are added by migration `0028_spatial_phase2` (P2-05, with the change
 - **Indexes:** (`asset_id`) `WHERE asset_id IS NOT NULL`. (`zone_id`) `WHERE zone_id IS NOT NULL`.
 - The table and its read endpoint are built with the registry. The admin screen that makes links waits for test T4 of `02` (are element ids stable between publishes).
 
-**Settings added by ADR 0025 (the P2-37 migration):** `bim.delivery_allowed` becomes `["aps_viewable"]` (ADR 0026: `blob_glb` is gone; `arcgis_scene_layer` is added back when P2-21 is built for a project), and `bim.autodesk_token_timeout_ms` = 5000. The rule "never hand out a token with less than 15 minutes left" is fixed in code, not a setting.
+**Settings added by ADR 0025 (the P2-37 migration):** `bim.delivery_allowed` becomes `["aps_viewable"]` (ADR 0026: `blob_glb` is gone; `arcgis_scene_layer` is added back when P2-21 is built for a project), and `bim.autodesk_token_timeout_ms` = 5000 (1,000 to 10,000 ms; a value outside is ignored and 5,000 is used). The rule "never hand out a token with less than 15 minutes left" is fixed in code, not a setting.
 
 **Settings (deploy-only):** `bim.delivery_allowed` = `["arcgis_scene_layer","blob_glb"]` (**superseded: it is `["aps_viewable"]`**, ADR 0026 and the P2-37 migration), `bim.max_file_bytes` = 524288000, `bim.max_version_bytes` = 2147483648, `bim.max_files_per_version` = 200, `bim.upload_block_bytes` = 8388608, `bim.model_ticket_seconds` = 600, `bim.arcgis_host` = `"online"`, `bim.arcgis_token_timeout_ms` = 5000, `bim.draft_expiry_days` = 7, `bim.max_plan_bytes` = 52428800.
 
@@ -2252,7 +2252,7 @@ flowchart TD
 | `project.trips` | feature flag | off | Trips |
 | `project.manpower` | feature flag | off | Manpower |
 | `project.cctv` | feature flag | off | CCTV. Turned on when a private network path from a site recorder to the gateway exists. |
-| `bim.delivery_allowed` | setting | both delivery kinds | Remove a kind to stop new versions of it |
+| `bim.delivery_allowed` | setting (deploy-only) | `["aps_viewable"]` | The delivery kinds the model sync may make. The database accepts only `aps_viewable` (migration `0032_bim_delivery`). |
 | `cctv.playback_enabled` | setting | false | Recorded playback |
 | `<SOURCE>_LIVE` | env | false | Real calls by a connector. With it off, the connector does not run and its module has no tab. For the new connectors there is no fixture mode outside tests. |
 | `media.camera.enabled` | per row | false | One camera |
