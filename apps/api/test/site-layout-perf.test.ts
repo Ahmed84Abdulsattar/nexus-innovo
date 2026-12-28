@@ -1,5 +1,5 @@
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
-import { buildingListSchema, modelListSchema } from '@nexus/shared';
+import { buildingListSchema, modelListSchema, type Building } from '@nexus/shared';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
@@ -22,14 +22,30 @@ import {
  * (`EXPLAIN (ANALYZE, BUFFERS)` of the captured text and values), which does not: the levels are reached through
  * an index and never by a scan of the whole table, nothing is scanned once per building, and the pages read stay
  * few, so the cost follows the size of the project and not the size of the table.
+ *
+ * P2-48a: every building also has its shape, as the worker's shape job will store it: an outline, a height, the
+ * version and the time. The whole file runs with outlines of 50 points (an ordinary building), and the buildings
+ * read is then measured again with 500 points, the most the contract lets an outline have (the worst case: 20
+ * buildings give 10,000 points in one answer). The same limit holds for both.
  */
 const P95_LIMIT_MS = 200;
 const RUNS = 100;
 const BUILDINGS = 20;
 const LEVELS = 40;
 const OTHER_PROJECTS = 250;
+/** Points of an outline, the closing point included. 500 is the contract's limit (FOOTPRINT_RING_MAX_POINTS). */
+const OUTLINE_POINTS = 50;
+const WORST_OUTLINE_POINTS = 500;
 /** 8 kB pages one statement may touch. The 800 levels of one project fill about 16; a table scan reads over 3,000. */
 const MAX_BUFFERS = 300;
+
+/** The points of a building's outline, the closing one included. 0 when it has none. */
+function outlinePoints(building: Building): number {
+  const footprint = building.shape.footprint;
+  if (footprint === null) return 0;
+  const polygons = footprint.type === 'Polygon' ? [footprint.coordinates] : footprint.coordinates;
+  return polygons.reduce((sum, rings) => sum + rings.reduce((n, ring) => n + ring.length, 0), 0);
+}
 
 function p95(samples: number[]): number {
   const sorted = [...samples].sort((a, b) => a - b);
@@ -41,6 +57,30 @@ function repeatedSeqScans(plan: readonly string[]): string[] {
   return plan
     .filter((line) => /Seq Scan on /.test(line) && Number(/loops=(\d+)/.exec(line)?.[1] ?? 0) > 1)
     .map((line) => line.trim());
+}
+
+/**
+ * Gives every building of the performance projects a shape, in one statement, as the shape job does: an outline of
+ * `points` points (a closed ring around the building's own centre, counter-clockwise, 7 decimals), its kind and
+ * source, the height of its 40 levels, the current version and the time.
+ */
+async function setOutlines(admin: pg.Client, points: number): Promise<void> {
+  await admin.query(
+    `UPDATE core.building b
+        SET footprint = jsonb_build_object('type', 'Polygon', 'coordinates', jsonb_build_array((
+              SELECT jsonb_agg(jsonb_build_array(
+                       round((55.2 + substring(b.name FROM '[0-9]+$')::int * 0.001 + 0.0002 * cos(2 * pi() * (i % ($1::int - 1)) / ($1::int - 1)))::numeric, 7),
+                       round((25.0 + 0.0002 * sin(2 * pi() * (i % ($1::int - 1)) / ($1::int - 1)))::numeric, 7))
+                     ORDER BY i)
+                FROM generate_series(0, $1::int - 1) i))),
+            footprint_source = 'model', footprint_kind = 'outline', footprint_missing_reason = NULL,
+            height_m = $2, shape_updated_at = now(), shape_source_version_id = v.id
+       FROM bim.model m
+       JOIN bim.model_version v ON v.model_id = m.id AND v.status = 'ready'
+      WHERE m.building_id = b.id AND b.external_id LIKE 'perf-building-%'`,
+    [points, LEVELS * 3.6],
+  );
+  await admin.query('ANALYZE');
 }
 
 describe.skipIf(testDatabaseAdminUrl === undefined)(
@@ -94,7 +134,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
            FROM bim.model m CROSS JOIN generate_series(1, 3) v
           WHERE m.external_id LIKE 'perf-model-%'`,
       );
-      await admin.query('ANALYZE');
+      await setOutlines(admin, OUTLINE_POINTS);
       target = (
         await admin.query<{ id: string }>(
           `SELECT id FROM core.project WHERE name = 'P2-09 perf project 025'`,
@@ -122,6 +162,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       ).items;
       expect(buildings).toHaveLength(BUILDINGS);
       expect(buildings.every((b) => b.levels.length === LEVELS && b.modelId !== null)).toBe(true);
+      // Each with its shape: the outline, drawn as slices, one slice a level.
+      expect(buildings.map(outlinePoints)).toEqual(Array(BUILDINGS).fill(OUTLINE_POINTS));
+      expect(buildings.every((b) => b.shape.display === 'slices' && b.shape.heightM === 144)).toBe(
+        true,
+      );
+      expect(buildings.every((b) => b.levels.every((l) => l.slice !== null))).toBe(true);
       const models = modelListSchema.parse(
         (await t.get(`/v1/projects/${target}/models`)).json(),
       ).items;
@@ -131,8 +177,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       );
     });
 
-    it.each(['buildings', 'models'])(`%s: p95 under ${P95_LIMIT_MS} ms`, async (route) => {
+    /** Times one route `RUNS` times, writes the line of the report and gives the 95th percentile. */
+    const measure = async (route: string, label: string): Promise<number> => {
       const url = `/v1/projects/${target}/${route}`;
+      let bytes = 0;
       for (let i = 0; i < 5; i++) await t.get(url); // warm up
       const samples: number[] = [];
       for (let i = 0; i < RUNS; i++) {
@@ -140,12 +188,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         const res = await t.get(url);
         samples.push(performance.now() - start);
         expect(res.statusCode).toBe(200);
+        bytes = Buffer.byteLength(res.body);
       }
       const sorted = [...samples].sort((a, b) => a - b);
       report.push(
-        `  ${route.padEnd(12)} p50 ${sorted[RUNS / 2]?.toFixed(1)}  p95 ${p95(samples).toFixed(1)}  max ${sorted[RUNS - 1]?.toFixed(1)}`,
+        `  ${label.padEnd(28)} p50 ${sorted[RUNS / 2]?.toFixed(1)}  p95 ${p95(samples).toFixed(1)}  max ${sorted[RUNS - 1]?.toFixed(1)}  answer ${bytes} bytes`,
       );
-      expect(p95(samples)).toBeLessThan(P95_LIMIT_MS);
+      return p95(samples);
+    };
+
+    it.each(['buildings', 'models'])(`%s: p95 under ${P95_LIMIT_MS} ms`, async (route) => {
+      const label = route === 'buildings' ? `buildings, ${OUTLINE_POINTS} points` : route;
+      expect(await measure(route, label)).toBeLessThan(P95_LIMIT_MS);
     });
 
     it.each([
@@ -186,5 +240,26 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         }
       },
     );
+
+    // Declared last, so it runs last: it rewrites the outlines of every building.
+    describe(`the worst case: outlines of ${WORST_OUTLINE_POINTS} points`, () => {
+      beforeAll(async () => {
+        await setOutlines(admin, WORST_OUTLINE_POINTS);
+      }, 180_000);
+
+      it('every building of the project has an outline of that size, still drawn as slices', async () => {
+        const buildings = buildingListSchema.parse(
+          (await t.get(`/v1/projects/${target}/buildings`)).json(),
+        ).items;
+        expect(buildings.map(outlinePoints)).toEqual(Array(BUILDINGS).fill(WORST_OUTLINE_POINTS));
+        expect(buildings.every((b) => b.shape.display === 'slices')).toBe(true);
+      });
+
+      it(`buildings: p95 under ${P95_LIMIT_MS} ms`, async () => {
+        expect(
+          await measure('buildings', `buildings, ${WORST_OUTLINE_POINTS} points`),
+        ).toBeLessThan(P95_LIMIT_MS);
+      });
+    });
   },
 );
