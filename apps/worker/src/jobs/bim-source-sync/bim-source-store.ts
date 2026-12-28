@@ -75,6 +75,8 @@ export interface DueSourceProject {
   region: string | null;
   /** The start of a walk an earlier run could not finish; null when this run starts a new walk. */
   walk_started_at: Date | null;
+  /** Runs in a row in which this walk failed on a passing fault. */
+  walk_failed_runs: number;
 }
 
 /** A live, tracked file of a live project, with what the connector needs to ask for its versions. */
@@ -311,8 +313,9 @@ export class BimSourceStore {
 
   /**
    * The live projects whose folder walk is due: one was asked for (`walk_requested_at`), none ran to its end yet,
-   * one is in progress (an earlier run was cut), the last one started before the current daily slot, or, for a
-   * project that feeds a Nexus project, before `linkedBefore` (Q524).
+   * one is in progress (an earlier run was cut), the last one FINISHED before the current daily slot, or, for a
+   * project that feeds a Nexus project, before `linkedBefore` (Q524). The rhythm counts from the finish
+   * (`last_walk_at`), so a walk that took several runs is not due again the moment it ends.
    *
    * ORDER (fairness, H1): the project a run worked on longest ago comes first, one never worked on before all.
    * A walk that was cut has just been worked on, so it goes behind every other project that is due: one large
@@ -322,7 +325,14 @@ export class BimSourceStore {
     return this.tx((trx) =>
       trx
         .selectFrom('bim.source_project')
-        .select(['id', 'external_id', 'hub_external_id', 'region', 'walk_started_at'])
+        .select([
+          'id',
+          'external_id',
+          'hub_external_id',
+          'region',
+          'walk_started_at',
+          'walk_failed_runs',
+        ])
         .where('source_system', '=', this.sourceSystem)
         .where('retired_at', 'is', null)
         .where((eb) =>
@@ -342,8 +352,9 @@ export class BimSourceStore {
   }
 
   /**
-   * A walk ran to its end (complete or not): no walk is in progress any more. A request made before the walk
-   * started is answered by it; one made while it ran stays, so the next run walks again.
+   * A walk ran to its end (complete or not), or was given up: no walk is in progress any more. `last_walk_at` is
+   * the FINISH (`at`). A request made before the walk started is answered by it; one made while it ran stays, so
+   * the next run walks again.
    */
   async finishWalk(
     projectId: string,
@@ -354,9 +365,10 @@ export class BimSourceStore {
     await this.tx((trx) =>
       sql`
         UPDATE bim.source_project
-           SET last_walk_at = ${walkStartedAt}::timestamptz,
+           SET last_walk_at = ${at}::timestamptz,
                last_walk_complete = ${complete},
                walk_started_at = NULL,
+               walk_failed_runs = 0,
                last_walk_attempt_at = ${at}::timestamptz,
                walk_requested_at = CASE WHEN walk_requested_at <= ${walkStartedAt}::timestamptz THEN NULL
                                         ELSE walk_requested_at END
@@ -365,7 +377,8 @@ export class BimSourceStore {
   }
 
   /**
-   * A walk was CUT (the budget or the run's time): what this run did is kept for the next one, in one transaction.
+   * A walk was CUT (the budget or the run's time), or FAILED on a passing fault (`failed`): what this run did is
+   * kept for the next one, in one transaction. A cut sets the count of failed runs back to 0; a failure adds one.
    * The items it listed and the folders it read to the end get the walk's start as their mark, and the project
    * says a walk is in progress and when it was last worked on. Rows that already carry the mark are not written.
    */
@@ -375,6 +388,7 @@ export class BimSourceStore {
     seenIds: readonly string[],
     listedIds: readonly string[],
     at: Date,
+    failed = false,
   ): Promise<void> {
     await this.tx(async (trx) => {
       if (seenIds.length > 0) {
@@ -390,7 +404,8 @@ export class BimSourceStore {
         );
       }
       await sql`UPDATE bim.source_project
-                    SET walk_started_at = ${walkStartedAt}::timestamptz, last_walk_attempt_at = ${at}::timestamptz
+                    SET walk_started_at = ${walkStartedAt}::timestamptz, last_walk_attempt_at = ${at}::timestamptz,
+                        walk_failed_runs = CASE WHEN ${failed} THEN walk_failed_runs + 1 ELSE 0 END
                   WHERE id = ${projectId}`.execute(trx);
     });
   }

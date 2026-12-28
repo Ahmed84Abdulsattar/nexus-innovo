@@ -17,6 +17,7 @@ import type {
   BimSourceSyncSteps,
 } from '../src/jobs/bim-source-sync/bim-source-steps.js';
 import {
+  isTransientSourceError,
   runBimSourceSync,
   type BimSourceSyncMemory,
   type BimSourceSyncOutcome,
@@ -926,6 +927,197 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
     const resumed = await run();
     expect(resumed.status).toBe('ok');
     expect(resumed.details.walks).toMatchObject({ due: 1, done: 1, complete: 1, inserted: 1 });
+  });
+
+  it('N1: a folder that was listed and then moved below a finished folder keeps the walk from completing; nothing below it gets a miss', async () => {
+    await setting('catalogue.retire_after_misses', 1);
+    // Two rows a page, so the folder P is read in two requests and a cut can fall between them.
+    tree = new AutodeskShapedTree({ pageSize: 2 });
+    connector = new SyntheticModelSourceConnector({ fixture: tree.fixture, sourceSystem: SOURCE });
+    const { projectId, topFolderId } = tree.addProject('Moved folder');
+    const v = tree.addFolder(topFolderId, 'V');
+    tree.addFile(v, 'V.pdf');
+    const p = tree.addFolder(topFolderId, 'P');
+    const t = tree.addFolder(p, 'T');
+    tree.addFile(p, 'P1.pdf');
+    tree.addFile(p, 'P2.pdf');
+    tree.addFile(p, 'P3.pdf');
+    const sub = tree.addFolder(t, 'S');
+    const deep = tree.addFile(sub, 'Deep.pdf');
+    await run();
+    expect(await counts()).toMatchObject({ items: 10, retired: 0, missed: 0 });
+
+    // The next day the walk is cut after the first page of P: V is finished, P is open, and T was listed in P.
+    nextDay();
+    connector = tightBudget(8);
+    memory = { budgetRestored: false };
+    const first = await run();
+    expect(first.details.warnings).toContainEqual({ code: 'budget', part: 'walks' });
+    expect(connector.calls.filter((c) => c.endpointClass === 'folders').map((c) => c.id)).toEqual([
+      projectId,
+      topFolderId,
+      v,
+      p,
+    ]);
+    expect(await walkState(projectId)).toEqual([{ in_progress: true, complete: true }]);
+
+    // Between the runs T moves below V, the folder the walk has already finished. P no longer lists T, and V is
+    // not read again: no read of this walk finds T, so S and Deep.pdf are never listed by it.
+    tree.move(t, v);
+    nextTick();
+    const second = await run();
+    // The walk ran to its end and is NOT complete: nothing gets a miss, and no walk is in progress.
+    expect(second.details.walks).toMatchObject({
+      due: 1,
+      done: 1,
+      complete: 0,
+      retired: 0,
+      left: 0,
+    });
+    expect(await walkState(projectId)).toEqual([{ in_progress: false, complete: false }]);
+    for (const id of [t, sub, deep])
+      expect(await item(id)).toMatchObject({ missed_reads: 0, retired: false });
+    expect(await counts()).toMatchObject({ retired: 0, missed: 0 });
+
+    // The next walk starts from the top, finds T below V and is complete. Still nothing is retired.
+    nextDay();
+    connector = new SyntheticModelSourceConnector({ fixture: tree.fixture, sourceSystem: SOURCE });
+    memory = { budgetRestored: false };
+    const third = await run();
+    expect(third.details.walks).toMatchObject({ due: 1, done: 1, complete: 1, retired: 0 });
+    expect(await counts()).toMatchObject({ items: 10, retired: 0, missed: 0 });
+    expect(
+      await rows(
+        `SELECT parent.external_id AS parent FROM bim.source_item i JOIN bim.source_item parent ON parent.id = i.parent_id
+          WHERE i.external_id = $1`,
+        [t],
+      ),
+    ).toEqual([{ parent: v }]);
+  });
+
+  it('N3: the walk rhythm counts from the finish, so a walk over several runs is not due again when it ends', async () => {
+    // 22:50 UTC is ten minutes before the daily slot (03:00 in Dubai). The walk starts now and is cut.
+    clock = Date.parse('2026-12-10T22:50:00Z');
+    const wide = wideProject('Slow project', 12);
+    connector = tightBudget(20);
+    const first = await run();
+    expect(first.details.walks).toMatchObject({ due: 1, done: 0, left: 1 });
+    // 23:05: the slot has passed. The walk goes on and finishes.
+    nextTick();
+    const second = await run();
+    expect(second.details.walks).toMatchObject({ due: 1, done: 1, complete: 1, left: 0 });
+    expect(
+      await rows(`SELECT last_walk_at FROM bim.source_project WHERE external_id = $1`, [
+        wide.projectId,
+      ]),
+    ).toEqual([{ last_walk_at: new Date(clock) }]);
+    // 23:20: it started before the slot and finished after it. It is not due again.
+    nextTick();
+    expect((await run()).details.walks.due).toBe(0);
+    // The same for the rhythm of a linked project: two hours from the finish, not from the start.
+    const nexusProject = (
+      await rows<{ id: string }>(
+        `INSERT INTO core.project (name) VALUES ('N3 project') RETURNING id`,
+      )
+    )[0]!.id;
+    await admin.query(`UPDATE bim.source_project SET project_id = $1`, [nexusProject]);
+    clock += 100 * MINUTE;
+    expect((await run()).details.walks.due).toBe(0);
+    clock += 21 * MINUTE;
+    expect((await run()).details.walks.due).toBe(1);
+  });
+
+  it('N4: a walk that fails on a passing fault keeps its progress, for at most three failed runs in a row; a permanent error gives it up', async () => {
+    const wide = wideProject('Flaky project', 6);
+    const failedRuns = async () =>
+      (
+        await rows<{ n: number }>(
+          `SELECT walk_failed_runs AS n FROM bim.source_project WHERE external_id = $1`,
+          [wide.projectId],
+        )
+      )[0]!.n;
+    const folderCalls = (from: number): string[] =>
+      connector.calls.slice(from).flatMap((c) => (c.endpointClass === 'folders' ? [c.id] : []));
+    const timeout = Object.assign(new Error('synthetic: no answer in time'), { code: 'timeout' });
+    const fourth = wide.made[3]!.folder;
+
+    // Run 1: the fourth folder does not answer in time. The three before it are kept.
+    connector.failOn(fourth, timeout);
+    const first = await run();
+    expect(first.details.walks).toMatchObject({ due: 1, done: 0, complete: 0 });
+    expect(await walkState(wide.projectId)).toEqual([{ in_progress: true, complete: null }]);
+    expect(await failedRuns()).toBe(1);
+
+    // Run 2: it answers again. The walk goes on: the top folders, then only the folders that were left.
+    connector.failOn(fourth, undefined);
+    nextTick();
+    let from = connector.calls.length;
+    const second = await run();
+    expect(second.details.walks).toMatchObject({ due: 1, done: 1, complete: 1 });
+    expect(folderCalls(from)).toEqual([wide.projectId, ...wide.made.slice(3).map((m) => m.folder)]);
+    expect(await walkState(wide.projectId)).toEqual([{ in_progress: false, complete: true }]);
+    expect(await failedRuns()).toBe(0);
+
+    // A fault that does not pass: two failed runs keep the progress, the third gives the walk up.
+    connector.failOn(fourth, Object.assign(new Error('synthetic: HTTP 503'), { status: 503 }));
+    nextDay();
+    await run();
+    expect(await failedRuns()).toBe(1);
+    nextTick();
+    from = connector.calls.length;
+    await run();
+    // Still the same walk: the folders before the fourth are not asked for again.
+    expect(folderCalls(from)).toEqual([wide.projectId, fourth]);
+    expect(await failedRuns()).toBe(2);
+    expect(await walkState(wide.projectId)).toEqual([{ in_progress: true, complete: true }]);
+    nextTick();
+    const third = await run();
+    expect(third.details.walks).toMatchObject({ due: 1, done: 0, complete: 0 });
+    expect(await walkState(wide.projectId)).toEqual([{ in_progress: false, complete: false }]);
+    expect(await failedRuns()).toBe(0);
+    expect(await counts()).toMatchObject({ retired: 0, missed: 0 });
+
+    // A permanent error (the folder may not be read) gives the walk up at once, and the next walk starts from the top.
+    connector.failOn(fourth, Object.assign(new Error('synthetic: HTTP 403'), { status: 403 }));
+    nextDay();
+    await run();
+    expect(await walkState(wide.projectId)).toEqual([{ in_progress: false, complete: false }]);
+    expect(await failedRuns()).toBe(0);
+    connector.failOn(fourth, undefined);
+    nextDay();
+    from = connector.calls.length;
+    const last = await run();
+    expect(last.details.walks).toMatchObject({ due: 1, done: 1, complete: 1 });
+    expect(folderCalls(from)).toHaveLength(8);
+  });
+
+  it('N4: which errors are passing faults', () => {
+    const withProps = (props: Record<string, unknown>) => Object.assign(new Error('x'), props);
+    for (const error of [
+      withProps({ code: 'timeout' }),
+      withProps({ code: 'unreachable' }),
+      withProps({ code: 'server', status: 502 }),
+      withProps({ status: 500 }),
+      withProps({ status: 429 }),
+      withProps({ code: 'ECONNRESET' }),
+      withProps({ code: 'UND_ERR_SOCKET' }),
+      Object.assign(new Error('x'), { name: 'JobCallTimeoutError' }),
+    ]) {
+      expect(isTransientSourceError(error), JSON.stringify({ ...error, name: error.name })).toBe(
+        true,
+      );
+    }
+    for (const error of [
+      new Error('x'),
+      withProps({ code: 'forbidden', status: 403 }),
+      withProps({ code: 'not_found', status: 404 }),
+      withProps({ code: 'invalid_answer' }),
+      withProps({ code: 'auth', status: 401 }),
+      'timeout',
+      undefined,
+    ]) {
+      expect(isTransientSourceError(error)).toBe(false);
+    }
   });
 
   it('M2: a retired file takes its versions, views, levels and floor plan with it; a retired project takes everything; listed again, the walk revives', async () => {

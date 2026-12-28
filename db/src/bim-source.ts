@@ -42,6 +42,7 @@ export type BimSourceProjectWorkerUpdate = Pick<
   | 'last_walk_complete'
   | 'walk_started_at'
   | 'last_walk_attempt_at'
+  | 'walk_failed_runs'
   | 'missed_reads'
   | 'retired_at'
 >;

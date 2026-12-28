@@ -311,7 +311,8 @@ GRANT UPDATE (status, failure_reason, ready_at, retired_at) ON bim.model_version
 -- grant: each table is named. Nobody has DELETE or TRUNCATE (rows are retired, never deleted). The REVOKE also removes
 -- any older, wider grant before the narrow ones are given back.
 -- API: SELECT on what a level's plan is read from: the link, its view, the versions, and the file through the view
--- bim.api_source_item. Nothing on bim.source_item, bim.source_project and bim.source_level.
+-- bim.api_source_item, and its sheets and views through bim.api_source_view. Nothing on bim.source_item,
+-- bim.source_view, bim.source_project and bim.source_level.
 -- Worker: it inserts what the source lists and updates what the source can change, the miss count and retired_at. It
 -- never changes the key of a row (source system, external id, the project or file a row belongs to, the kind of an
 -- item) and never chooses first_seen_at, created_at or updated_at. A floor plan link is inserted and retired, never
@@ -323,15 +324,15 @@ GRANT UPDATE (status, failure_reason, ready_at, retired_at) ON bim.model_version
 -- project and its view is a 2D view of a file that feeds that project; a folder is never below itself
 -- (source_item_cycle_guard).
 REVOKE ALL ON bim.source_project, bim.source_item, bim.source_version, bim.source_view, bim.source_level, bim.floor_plan,
-  bim.api_source_item
+  bim.api_source_item, bim.api_source_view
   FROM nexus_api, nexus_worker;
-GRANT SELECT ON bim.api_source_item, bim.source_version, bim.source_view, bim.floor_plan TO nexus_api;
+GRANT SELECT ON bim.api_source_item, bim.api_source_view, bim.source_version, bim.floor_plan TO nexus_api;
 GRANT SELECT ON bim.source_project, bim.source_item, bim.source_version, bim.source_view, bim.source_level,
   bim.floor_plan TO nexus_worker;
 GRANT INSERT (id, source_system, external_id, hub_external_id, hub_name, name, region)
   ON bim.source_project TO nexus_worker;
 GRANT UPDATE (hub_external_id, hub_name, name, region, project_id, walk_requested_at, last_walk_at,
-              last_walk_complete, walk_started_at, last_walk_attempt_at, missed_reads, retired_at)
+              last_walk_complete, walk_started_at, last_walk_attempt_at, walk_failed_runs, missed_reads, retired_at)
   ON bim.source_project TO nexus_worker;
 GRANT INSERT (id, source_project_id, external_id, parent_id, kind, name, path, file_type, latest_version_no)
   ON bim.source_item TO nexus_worker;

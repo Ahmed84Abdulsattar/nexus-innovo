@@ -71,8 +71,10 @@ import {
  *     PART stops (the walks, or the version lists). The other parts still run, and the part goes on at the next run.
  *   - A WALK THAT IS CUT GOES ON, it does not start again (H1). The run keeps which items the walk listed and
  *     which folders it read to the end (`saveWalkProgress`); the next run reads only the folders that are left. The
- *     walk is complete when every folder was read over all its runs, and only then are misses counted. A cut
- *     project goes behind the other due projects, so one large project never keeps the others from being walked.
+ *     walk is complete when every folder it listed was read over all its runs, and only then are misses counted. A
+ *     cut project goes behind the other due projects, so one large project never keeps the others from being
+ *     walked. A walk that FAILS on a passing fault (`isTransientSourceError`) keeps its progress too, for up to
+ *     `WALK_MAX_FAILED_RUNS` failed runs in a row; a permanent error gives it up.
  *   - The maximum run time was reached: every part stops, the run is recorded as `partial`.
  *   - The leader lock was lost or the worker shuts down: the run stops at once and writes nothing more.
  *   - One project's walk or one file's version list failed: it is counted, and the run goes on with the next one.
@@ -132,6 +134,27 @@ const versionNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_INT4;
 
 /** Why a run must stop what it is doing, or undefined for an error it can go on from. */
+/** A walk that failed on a passing fault keeps its progress for this many runs in a row; the next one gives it up. */
+export const WALK_MAX_FAILED_RUNS = 3;
+
+/**
+ * Whether a failed read is a PASSING fault: a call that did not answer in time, a 5xx, a rate limit, or the network.
+ * Read from what a connector's fixed errors carry (a `code`, an HTTP `status`), the runner's call timeout and
+ * Node's network codes; the job knows no vendor. Anything else (a 403, a 404, an answer that cannot be read, a bug)
+ * is permanent: trying the same read again would fail the same way.
+ */
+export function isTransientSourceError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === 'JobCallTimeoutError' || error.name === 'TimeoutError') return true;
+  const { code, status } = error as { code?: unknown; status?: unknown };
+  if (typeof status === 'number') return status >= 500 || status === 429 || status === 408;
+  if (typeof code !== 'string') return false;
+  return (
+    ['timeout', 'unreachable', 'server', 'rate_limited'].includes(code) ||
+    /^(ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|EHOSTUNREACH|ENETUNREACH|UND_ERR_)/.test(code)
+  );
+}
+
 function stopOf(error: unknown, ctx: JobRunContext): Stop | undefined {
   if (ctx.signal.aborted) return ctx.timedOut ? 'time_limit' : 'cancelled';
   if (error instanceof Error && error.name === 'RequestBudgetExceededError') return 'budget';
@@ -568,10 +591,31 @@ export async function runBimSourceSync(
         throw error;
       }
       deps.onError?.('walk', error);
-      await store.finishWalk(project.id, walkStartedAt, false, now());
+      // A passing fault (a timeout, a 5xx, the network): the progress is kept and the walk goes on at the next run,
+      // up to WALK_MAX_FAILED_RUNS failed runs in a row. A permanent error, or the last of those runs, gives the
+      // walk up: it is recorded as not complete and the next walk starts from the top.
+      if (isTransientSourceError(error) && project.walk_failed_runs + 1 < WALK_MAX_FAILED_RUNS) {
+        await store.saveWalkProgress(
+          project.id,
+          walkStartedAt,
+          [...seen],
+          [...listed],
+          now(),
+          true,
+        );
+      } else {
+        await store.finishWalk(project.id, walkStartedAt, false, now());
+      }
       return 'failed';
     }
     counts.invalidRows += invalid;
+    // Every folder this walk listed, in this run or an earlier one, must have been read to its end. A folder that
+    // was listed and then moved below a folder the walk had already finished is found by no later read: without
+    // this check its contents would count as "not listed" and get a miss (N1). Such a walk is not complete; it
+    // retires nothing, and the next walk starts from the top.
+    const folderOpen = (id: string): boolean =>
+      byId.get(id)?.kind === 'folder' && !listed.has(id) && !listedBefore.has(id);
+    if ([...seen].some(folderOpen) || [...seenBefore].some(folderOpen)) incomplete = true;
     const complete = !incomplete && invalid === 0;
     if (complete) {
       if (seen.size + seenBefore.size === 0) {
