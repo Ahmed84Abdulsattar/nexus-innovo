@@ -206,6 +206,8 @@ interface Seen {
   painted: boolean;
   /** Whether the viewer area differs from the frame before. */
   changed: boolean;
+  /** The share of the viewer area that differs from the frame before. */
+  change: number;
 }
 
 /**
@@ -223,6 +225,9 @@ export class PixelWatch {
   frames = 0;
   /** Frames that could not be read. More than a few means the numbers of this run are not to be used. */
   unreadable = 0;
+  /** For a check that failed: keep every frame as it came, so a person can look at them. Off in a measurement. */
+  keepFrames = false;
+  readonly kept: { at: number; png: Uint8Array }[] = [];
 
   constructor(rules: PixelRules = DEFAULT_RULES) {
     this.#rules = rules;
@@ -260,11 +265,12 @@ export class PixelWatch {
       height: area.height * frame.height - 4,
     };
     const { notBackground, white } = coverage(frame, rect, this.#rules);
-    const changed =
-      this.#previous === null ||
-      changedFraction(this.#previous, frame, rect, this.#rules) > this.#rules.changeFraction;
+    const change =
+      this.#previous === null ? 1 : changedFraction(this.#previous, frame, rect, this.#rules);
+    const changed = change > this.#rules.changeFraction;
     this.#previous = frame;
-    this.#seen.push({ at, notBackground, painted: white < 0.99, changed });
+    this.#seen.push({ at, notBackground, painted: white < 0.99, changed, change });
+    if (this.keepFrames) this.kept.push({ at, png });
     if (changed) this.lastChangeArrived = Date.now();
   }
 
@@ -290,6 +296,30 @@ export class PixelWatch {
       if (frame.changed && frame.painted) return frame.at;
     }
     return null;
+  }
+
+  /**
+   * What was seen after `since`, in words: for the result of a run whose numbers look wrong. Times are
+   * milliseconds after `since`.
+   */
+  describe(since: number): string {
+    const after = this.#seen.filter((frame) => frame.at > since);
+    const last = this.#seen[this.#seen.length - 1];
+    const changed = after.filter((frame) => frame.changed);
+    const largest = after.reduce((most, frame) => Math.max(most, frame.change), 0);
+    return (
+      `${this.#seen.length} frames read, ${after.length} after, ${changed.length} of them changed ` +
+      `(largest change ${(largest * 100).toFixed(3)} % of the area)` +
+      (last
+        ? `; newest frame at ${Math.round(last.at - since)} ms, ${(last.notBackground * 100).toFixed(1)} % covered`
+        : '') +
+      (after.length > 0
+        ? `; after: ${after
+            .slice(0, 12)
+            .map((frame) => `${Math.round(frame.at - since)}ms/${(frame.change * 100).toFixed(2)}%`)
+            .join(' ')}`
+        : '')
+    );
   }
 
   /** The share of the viewer area that is not background in the newest frame. `null` before any frame. */

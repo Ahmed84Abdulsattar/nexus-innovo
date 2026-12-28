@@ -67,6 +67,14 @@ jobs:
         run: pnpm --filter @nexus/model-bench models:fetch duplex-a
       - name: Convert, open, check the marks (route B)
         run: pnpm --filter @nexus/model-bench smoke duplex-a
+      # Only when the check failed: the frames the browser showed, of the public sample.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: model-bench-smoke-frames
+          path: tools/model-bench/out/results/smoke-frames/
+          if-no-files-found: ignore
+          retention-days: 7
 
   measure:
     if: >-

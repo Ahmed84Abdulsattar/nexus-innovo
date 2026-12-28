@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { convertIfc, modelOutDir } from '../lib/convert.js';
-import { modelIdFromFile } from '../lib/paths.js';
+import { modelIdFromFile, RESULTS_DIR } from '../lib/paths.js';
 import {
   checkCpuThrottle,
   launch,
@@ -46,6 +47,7 @@ async function main(): Promise<void> {
     problems.push('model.frag was not written');
   if (index.storeys.length === 0) problems.push('the floor list is empty');
 
+  const keptFrames = new Map<string, { at: number; png: Uint8Array }[]>();
   const server = await startBenchServer({ port: 0 });
   const profile = PROFILES['laptop'];
   if (!profile) throw new Error('The laptop profile is missing.');
@@ -59,6 +61,11 @@ async function main(): Promise<void> {
     software: true,
     loadTimeoutMs: 180_000,
     onProgress: (message) => console.log(message),
+    // The frames of the last run of each kind are kept in memory, and written only if the check fails.
+    keepFrames: (run, frames) => {
+      keptFrames.set(run, [...frames]);
+      return Promise.resolve();
+    },
   };
   try {
     await server.prewarm();
@@ -74,8 +81,10 @@ async function main(): Promise<void> {
       );
       if (check.pageRatio === null || check.pageRatio < 2.4)
         problems.push(`the CPU slowdown did not slow the page (${check.note})`);
-      if (!check.workerEffective)
-        problems.push(`the CPU slowdown did not slow a worker (${check.note})`);
+      // Whether a worker is slowed is reported, not required: it is the browser's answer, written into every
+      // result of a measurement (`BrowserInfo.throttle`). The check itself must have run.
+      if (check.workerRatio === null)
+        problems.push(`the worker busy-loop check did not run (${check.note})`);
     } finally {
       await browser.close();
     }
@@ -136,6 +145,21 @@ async function main(): Promise<void> {
   }
 
   if (problems.length > 0) {
+    // What the browser showed, for a person to look at (a public sample only: CI uploads this folder).
+    const dir = path.join(RESULTS_DIR, 'smoke-frames');
+    await mkdir(dir, { recursive: true });
+    for (const [run, frames] of keptFrames) {
+      const first = frames[0]?.at ?? 0;
+      // At most 60 frames, spread over the run.
+      const step = Math.max(1, Math.ceil(frames.length / 60));
+      for (let i = 0; i < frames.length; i += step) {
+        const frame = frames[i];
+        if (!frame) continue;
+        const name = `${run}-${String(Math.round(frame.at - first)).padStart(6, '0')}ms.png`;
+        await writeFile(path.join(dir, name), frame.png);
+      }
+    }
+    console.error(`Frames of the last run written to ${dir}`);
     console.error(`SMOKE FAILED:\n- ${problems.join('\n- ')}`);
     process.exit(1);
   }

@@ -147,6 +147,11 @@ export interface RunnerOptions {
   loadTimeoutMs: number;
   /** The storey to cut, by its name or its number in the floor list (0 is the lowest). The same on both routes. */
   floor?: string;
+  /**
+   * For the smoke check only: called at the end of a run with every frame the browser showed, so a failed
+   * check can keep them for a person to look at. A measurement run does not set it.
+   */
+  keepFrames?: (run: string, frames: readonly { at: number; png: Uint8Array }[]) => Promise<void>;
   onProgress?: (message: string) => void;
 }
 
@@ -317,6 +322,7 @@ async function measureOne(
   }
 
   const pixels = new PixelWatch();
+  pixels.keepFrames = options.keepFrames !== undefined;
   session.on('Page.screencastFrame', (event) => {
     session.send('Page.screencastFrameAck', { sessionId: event.sessionId }).catch(() => undefined);
     const shownAt = event.metadata.timestamp;
@@ -452,8 +458,14 @@ async function measureOne(
       if (recording) {
         const last = pixels.lastChange(cut.startEpochMs);
         metrics.floorCutMs = last === null ? null : last - cut.startEpochMs;
-        if (last === null) metrics.detail['cut-pixels'] = 'nothing changed on screen after the cut';
-        else if (!cutSettled) metrics.detail['cut-pixels'] = 'the picture did not settle in 30 s';
+        if (last === null) {
+          metrics.detail['cut-pixels'] =
+            `nothing changed on screen after the cut (${pixels.describe(cut.startEpochMs)})`;
+        } else if (!cutSettled) metrics.detail['cut-pixels'] = 'the picture did not settle in 30 s';
+        if (options.keepFrames) {
+          metrics.detail['pixels-load'] = pixels.describe(place.origin);
+          metrics.detail['pixels-cut'] = pixels.describe(cut.startEpochMs);
+        }
       }
       const cutMark = await page.evaluate(() => window.__bench.marks['floor-cut-done']);
       if (!cutMark) throw new Error('The floor cut finished without its mark.');
@@ -488,6 +500,9 @@ async function measureOne(
     await stopRecording();
     await page.close().catch(() => undefined);
   }
+  await options
+    .keepFrames?.(`${benchCase.modelId}-${benchCase.route}-${profile.id}`, pixels.kept)
+    .catch(() => undefined);
   return { metrics, engine, error };
 }
 
@@ -508,6 +523,8 @@ class PageWorkers {
   #nextId = 1;
   seen = 0;
   throttleFailures = 0;
+  /** What the browser answered when a worker refused the slowdown. */
+  refusal = '';
 
   private constructor(
     readonly session: CDPSession,
@@ -561,7 +578,11 @@ class PageWorkers {
 
   async #throttle(sessionId: string, rate: number): Promise<boolean> {
     const answer = await this.#call(sessionId, 'Emulation.setCPUThrottlingRate', { rate });
-    return answer !== null && answer.error === undefined;
+    if (answer !== null && answer.error === undefined) return true;
+    const message = (answer?.error as { message?: unknown } | undefined)?.message;
+    this.refusal =
+      answer === null ? 'no answer' : typeof message === 'string' ? message : 'an error';
+    return false;
   }
 
   /** Sets the slowdown on every worker that is running now, and on those that start later. */
@@ -793,7 +814,7 @@ export async function checkCpuThrottle(
         workers.seen === 0
           ? 'the worker could not be reached through DevTools'
           : !accepted
-            ? 'the worker refused the slowdown command'
+            ? `the browser refused to slow the worker: "${workers.refusal}"`
             : workerEffective
               ? 'the worker is slowed as asked'
               : 'the worker accepted the command but did not run slower',
