@@ -71,8 +71,7 @@ jobs:
       # Vite and the API (run from source) import the built workspace packages (shared, db, connectors).
       - name: Build the workspace packages the web app and the API import
         run: pnpm turbo run build "--filter=@nexus/web^..." "--filter=@nexus/api^..."
-      # The browser download is cached by the Playwright version; its system libraries are not, so they are
-      # installed on every run (`install-deps`, about 20 s).
+      # The browser download is cached by the Playwright version.
       - name: Playwright version
         id: playwright
         run: echo "version=$(pnpm --filter @nexus/web exec playwright --version | tr -dc '0-9.')" >> "$GITHUB_OUTPUT"
@@ -81,12 +80,21 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
-      - name: Install Chromium with its system libraries
+      - name: Install Chromium
         if: steps.browsers.outputs.cache-hit != 'true'
-        run: pnpm --filter @nexus/web exec playwright install --with-deps chromium
-      - name: Install the system libraries of Chromium
-        if: steps.browsers.outputs.cache-hit == 'true'
-        run: pnpm --filter @nexus/web exec playwright install-deps chromium
+        run: pnpm --filter @nexus/web exec playwright install chromium
+      # The runner image already has the libraries Chromium needs. `playwright install-deps` would only add 22 MB
+      # of fonts for other scripts, and that apt download took 6 and 9 minutes in two of four runs (a slow
+      # mirror). So Chromium is started once, and the system libraries are installed only if it does not start.
+      - name: Chromium starts (its system libraries are installed only if it does not)
+        run: |
+          start='import("@playwright/test").then(async ({ chromium }) => (await chromium.launch()).close())'
+          if pnpm --filter @nexus/web exec node -e "$start"; then
+            echo "Chromium starts with the libraries of the runner image."
+          else
+            pnpm --filter @nexus/web exec playwright install-deps chromium
+            pnpm --filter @nexus/web exec node -e "$start"
+          fi
       # Without PostgreSQL the api suite skips every spec and would pass with nothing checked
       # (playwright.api.config.ts: "the real-API specs skip"). That is right on a laptop and wrong here.
       - name: PostgreSQL answers as nexus
