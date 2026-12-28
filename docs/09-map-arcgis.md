@@ -112,6 +112,7 @@ export interface MapViewProps {
 
 ## 6. Future (do not build now)
 - **BIM:** in the same `SceneView`, add a `BuildingSceneLayer` (I3S from Revit/IFC, published to ArcGIS) or an `IntegratedMeshLayer` from drone surveys. Assets link to model elements through `core.zone.bim_ref` and `bim.element_link`. The alternative is an Autodesk APS viewer route; decide by ADR in phase 3.
+- **Phase 2, the project's own buildings (P2-09, P2-48):** the maps read `GET /v1/projects/{projectId}/buildings` (docs/10 "Endpoints (phase 2, built)"), which carries an `ETag` and `Cache-Control: private, no-cache`, so the browser asks before every use and mostly gets a 304. The map draws only what `shape.display` says and opens no model for it. **Today every building answers `shape.display: none`** with `footprintMissingReason: not_read_yet`: the route is built (P2-09), the shape and the floor slices are worked out by P2-48a and filled by the worker in P2-48b. The drawing rules are in `docs/11-frontend-guide.md`, "Building shapes on the maps".
 - **Site plans:** a 2D georeferenced image overlay (`MediaLayer`) from Blob.
 - **Moving assets:** a playback timeline from `telemetry.asset_location_history`.
 - **Zones / geofences:** drawn from `core.zone.boundary`, but only as the source defines them.

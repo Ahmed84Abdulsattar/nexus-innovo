@@ -5,6 +5,7 @@ import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fa
 import type { AppConfig } from '../../config/env.js';
 import { IpRateLimiter, sanitizeClientIp } from '../rate-limit/rate-limit.js';
 import { DOCS_PATH } from '../../openapi/setup.js';
+import { applyConditionalGet } from './conditional-get.js';
 
 /**
  * The Fastify instance options that cannot be changed after creation: the request body limit
@@ -90,6 +91,10 @@ export async function applySecurity(app: NestFastifyApplication, config: AppConf
     strictTransportSecurity: { maxAge: 31_536_000, includeSubDomains: true },
     referrerPolicy: { policy: 'no-referrer' },
   });
+
+  // The ETag and the 304 of the reads marked @ConditionalGet (conditional-get.ts). Here, so that main.ts and every
+  // test app get it with the same call.
+  applyConditionalGet(app);
 
   // Per-address flood guard, before routing, body parsing and any guard, so it also covers unknown
   // paths, oversized bodies and bad tokens. The thrown 429 goes through ProblemJsonFilter.

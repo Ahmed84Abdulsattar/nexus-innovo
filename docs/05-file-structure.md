@@ -153,9 +153,11 @@ nexus/
 │   │   │   │   ├── auth/             # entra-jwt.guard.ts, access-context.service.ts (AccessContext + cache),
 │   │   │   │   │                     # decorators.ts (@RequirePermission, @AnySignedIn, @Public), project-scope.guard.ts,
 │   │   │   │   │                     # project-scope.ts (withProjectScope for Kysely queries)
-│   │   │   │   ├── db/               # Nest DatabaseModule (DB token: the Kysely provider). The table types are generated into db/src/types.ts (@nexus/db), not here
+│   │   │   │   ├── db/               # Nest DatabaseModule (DB token: the Kysely provider). The table types are generated into db/src/types.ts (@nexus/db), not here.
+│   │   │   │   │                     # project-gate.ts: the first read of a phase 2 module route (project in scope and feature flag on, else 404)
 │   │   │   │   ├── http/             # problem+json filter (problem-json.filter.ts), field-error.ts (a 422 that names its field, Q114), ProblemDetails DTO,
-│   │   │   │   │                     # configure-app.ts (the /v1 prefix, shared by main, generator and tests)
+│   │   │   │   │                     # configure-app.ts (the /v1 prefix, shared by main, generator and tests),
+│   │   │   │   │                     # conditional-get.ts (@ConditionalGet: ETag, 304, private no-cache; P2-09)
 │   │   │   │   ├── audit/            # AuditWriter (the one writer of audit.log, used by auth and modules), typed events, secret redaction; the read endpoint is modules/audit/
 │   │   │   │   ├── paging/           # cursor paging helpers
 │   │   │   │   ├── text/             # clip-text.ts (P2-03): cut stored text to an answer's bound, never half a surrogate pair
@@ -172,8 +174,9 @@ nexus/
 │   │   │       ├── equipment/        # equipment table of a project (S6-01)
 │   │   │       ├── device-card/      # GET /v1/assets/{id}: device card with values, position and observed status timeline (S6-02)
 │   │   │       ├── portfolio/        # projects, districts, summary tiles
-│   │   │       ├── spatial/          # buildings, levels, zones
-│   │   │       ├── bim/              # phase 2: model registry, publish, viewer access (P2-07, P2-09)
+│   │   │       ├── spatial/          # buildings, levels, zones: the read side of the site layout (P2-09: GET /v1/projects/{id}/buildings).
+│   │   │       │                     #   level-plan.ts is the seam for the 2D plan links (P2-28, P2-50), building-shape.ts the one for shapes and slices (P2-48a)
+│   │   │       ├── bim/              # phase 2: the model registry, read only (P2-09: GET /v1/projects/{id}/models; current-version.ts says which version is current)
 │   │   │       │   └── autodesk/     # ADR 0025 (planned, P2-38): the viewer token cache, the timeout and the 503 only.
 │   │   │       │                     #   The second bounded outbound call of the API. Sign-in code is imported from
 │   │   │       │                     #   packages/connectors/autodesk-forma, never written here
