@@ -36,6 +36,12 @@ const OTHER_PROJECTS = 250;
 /** Points of an outline, the closing point included. 500 is the contract's limit (FOOTPRINT_RING_MAX_POINTS). */
 const OUTLINE_POINTS = 50;
 const WORST_OUTLINE_POINTS = 500;
+/**
+ * The most bytes the buildings answer may have, before compression. Measured on 2026-12-28: 253 kB with outlines of
+ * 50 points and 467 kB with 500. An answer that grows past these is a change somebody must have meant.
+ */
+const MAX_ANSWER_BYTES = 300_000;
+const MAX_WORST_ANSWER_BYTES = 600_000;
 /** 8 kB pages one statement may touch. The 800 levels of one project fill about 16; a table scan reads over 3,000. */
 const MAX_BUFFERS = 300;
 
@@ -178,7 +184,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     });
 
     /** Times one route `RUNS` times, writes the line of the report and gives the 95th percentile. */
-    const measure = async (route: string, label: string): Promise<number> => {
+    const measure = async (
+      route: string,
+      label: string,
+    ): Promise<{ p95Ms: number; bytes: number }> => {
       const url = `/v1/projects/${target}/${route}`;
       let bytes = 0;
       for (let i = 0; i < 5; i++) await t.get(url); // warm up
@@ -194,12 +203,51 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       report.push(
         `  ${label.padEnd(28)} p50 ${sorted[RUNS / 2]?.toFixed(1)}  p95 ${p95(samples).toFixed(1)}  max ${sorted[RUNS - 1]?.toFixed(1)}  answer ${bytes} bytes`,
       );
-      return p95(samples);
+      return { p95Ms: p95(samples), bytes };
+    };
+
+    /**
+     * The statements the API sends for one request of a route: their number, and the plan of each (the pages read,
+     * no scan once per row, the levels by index). `label` names the case in the report.
+     */
+    const checkPlans = async (route: string, statements: number, label: string): Promise<void> => {
+      // The statements the API sends for one request, as its pool sends them: the text and the values.
+      const query = vi.spyOn(pg.Client.prototype, 'query');
+      let sent: SentStatement[] = [];
+      try {
+        expect((await t.get(`/v1/projects/${target}/${route}`)).statusCode).toBe(200);
+        sent = siteLayoutStatements(query.mock.calls);
+      } finally {
+        query.mockRestore();
+      }
+      expect(sent).toHaveLength(statements);
+
+      for (const [i, statement] of sent.entries()) {
+        const plan = (
+          await admin.query<{ 'QUERY PLAN': string }>(
+            `EXPLAIN (ANALYZE, BUFFERS) ${statement.text}`,
+            statement.values,
+          )
+        ).rows.map((r) => r['QUERY PLAN']);
+        const name = `${label}, statement ${i + 1}`;
+        report.push(`EXPLAIN, ${name}:\n  ${plan.join('\n  ')}`);
+        const buffers = sharedBuffers(plan);
+        expect(buffers, `${name}: the plan has a Buffers line`).not.toBeNull();
+        expect(buffers, `${name}: pages read`).toBeLessThan(MAX_BUFFERS);
+        expect(repeatedSeqScans(plan), `${name}: no table is scanned once per row`).toEqual([]);
+        // The levels of one project are 0.4% of the table: they are reached by level_live_building_idx.
+        expect(
+          plan.filter((line) => /Seq Scan on level\b/.test(line)),
+          `${name}: the levels are not read by a scan of the whole table`,
+        ).toEqual([]);
+      }
     };
 
     it.each(['buildings', 'models'])(`%s: p95 under ${P95_LIMIT_MS} ms`, async (route) => {
       const label = route === 'buildings' ? `buildings, ${OUTLINE_POINTS} points` : route;
-      expect(await measure(route, label)).toBeLessThan(P95_LIMIT_MS);
+      const { p95Ms, bytes } = await measure(route, label);
+      expect(p95Ms).toBeLessThan(P95_LIMIT_MS);
+      expect(bytes, `${label}: the size of the answer`).toBeLessThan(MAX_ANSWER_BYTES);
     });
 
     it.each([
@@ -207,38 +255,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       ['models', 1],
     ] as const)(
       '%s: %i statement(s) on the site layout tables, each by index and within the page budget',
-      async (route, statements) => {
-        // The statements the API sends for one request, as its pool sends them: the text and the values.
-        const query = vi.spyOn(pg.Client.prototype, 'query');
-        let sent: SentStatement[] = [];
-        try {
-          expect((await t.get(`/v1/projects/${target}/${route}`)).statusCode).toBe(200);
-          sent = siteLayoutStatements(query.mock.calls);
-        } finally {
-          query.mockRestore();
-        }
-        expect(sent).toHaveLength(statements);
-
-        for (const [i, statement] of sent.entries()) {
-          const plan = (
-            await admin.query<{ 'QUERY PLAN': string }>(
-              `EXPLAIN (ANALYZE, BUFFERS) ${statement.text}`,
-              statement.values,
-            )
-          ).rows.map((r) => r['QUERY PLAN']);
-          const name = `${route}, statement ${i + 1}`;
-          report.push(`EXPLAIN, ${name}:\n  ${plan.join('\n  ')}`);
-          const buffers = sharedBuffers(plan);
-          expect(buffers, `${name}: the plan has a Buffers line`).not.toBeNull();
-          expect(buffers, `${name}: pages read`).toBeLessThan(MAX_BUFFERS);
-          expect(repeatedSeqScans(plan), `${name}: no table is scanned once per row`).toEqual([]);
-          // The levels of one project are 0.4% of the table: they are reached by level_live_building_idx.
-          expect(
-            plan.filter((line) => /Seq Scan on level\b/.test(line)),
-            `${name}: the levels are not read by a scan of the whole table`,
-          ).toEqual([]);
-        }
-      },
+      (route, statements) => checkPlans(route, statements, route),
     );
 
     // Declared last, so it runs last: it rewrites the outlines of every building.
@@ -256,10 +273,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       });
 
       it(`buildings: p95 under ${P95_LIMIT_MS} ms`, async () => {
-        expect(
-          await measure('buildings', `buildings, ${WORST_OUTLINE_POINTS} points`),
-        ).toBeLessThan(P95_LIMIT_MS);
+        const label = `buildings, ${WORST_OUTLINE_POINTS} points`;
+        const { p95Ms, bytes } = await measure('buildings', label);
+        expect(p95Ms).toBeLessThan(P95_LIMIT_MS);
+        expect(bytes, `${label}: the size of the answer`).toBeLessThan(MAX_WORST_ANSWER_BYTES);
       });
+
+      it('buildings: still 2 statements, each by index and within the page budget', () =>
+        checkPlans('buildings', 2, `buildings, ${WORST_OUTLINE_POINTS} points`));
     });
   },
 );
