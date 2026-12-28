@@ -5,6 +5,7 @@ import type {
   ListModelProjectsOptions,
   ListVersionsOptions,
   ModelSourceConnector,
+  ModelVersionDetailReader,
   SourceModelFolderRef,
   SourceModelItem,
   SourceModelItemPage,
@@ -12,6 +13,7 @@ import type {
   SourceModelProjectPage,
   SourceModelProjectRef,
   SourceModelVersion,
+  SourceModelVersionDetail,
   SourceModelVersionList,
   WalkFoldersOptions,
 } from '../src/model-source-connector.js';
@@ -29,10 +31,18 @@ import type {
  */
 
 /** Which call the synthetic source was asked, for request budget and "how many calls" tests. */
-export type SyntheticModelCallClass = 'projects' | 'folders' | 'versions' | 'download';
+export type SyntheticModelCallClass =
+  | 'projects'
+  | 'folders'
+  | 'versions'
+  | 'download'
+  /** `readVersionDetail`: the state of the source's conversion and its views. */
+  | 'manifest'
+  /** `readVersionDetail`: the level data file of a converted model. */
+  | 'derivative';
 
 /**
- * The public side of a `RequestBudget` with the four call classes. A structural type, so a budget made from the
+ * The public side of a `RequestBudget` with the call classes. A structural type, so a budget made from the
  * built package and one made from the source are both accepted.
  */
 export type SyntheticRequestBudget = Pick<
@@ -81,7 +91,9 @@ function versionNoOf(versionId: string | undefined): number | undefined {
   return match?.[1] !== undefined ? Number(match[1]) : undefined;
 }
 
-export class SyntheticModelSourceConnector implements ModelSourceConnector {
+export class SyntheticModelSourceConnector
+  implements ModelSourceConnector, ModelVersionDetailReader
+{
   readonly sourceSystem: string;
   /** Every call the synthetic source answered, in order. */
   readonly calls: { endpointClass: SyntheticModelCallClass; id: string }[] = [];
@@ -350,6 +362,37 @@ export class SyntheticModelSourceConnector implements ModelSourceConnector {
       ...(fileType !== undefined ? { fileType } : {}),
       ...(latest !== undefined ? { latestVersionNo: latest } : {}),
     };
+  }
+
+  /**
+   * What is inside a version, from `fixture.detailByVersion`. One `manifest` request, and one `derivative` request
+   * more when the version is converted and carries level data, as the real connector reads them. A version with no
+   * entry is not converted: the answer says so and lists nothing.
+   */
+  async readVersionDetail(
+    version: { externalId: string; project: SourceModelProjectRef },
+    options: ConnectorCallOptions = {},
+  ): Promise<SourceModelVersionDetail> {
+    await this.request('manifest', version.externalId, options.signal);
+    const detail = this.fixture.detailByVersion?.[version.externalId];
+    if (!detail) {
+      return {
+        converted: false,
+        views: [],
+        hasLevelData: false,
+        levels: [],
+        planTies: [],
+        invalidRows: 0,
+        complete: false,
+        attempts: 1,
+      };
+    }
+    let attempts = 1;
+    if (detail.converted && detail.hasLevelData) {
+      await this.request('derivative', version.externalId, options.signal);
+      attempts += 1;
+    }
+    return structuredClone({ ...detail, attempts });
   }
 
   /** How long a request may wait for room in the budget from now on (0: never). Needs the `sleep` option. */
