@@ -23,6 +23,8 @@ import {
 } from './modules.repository.js';
 
 /** The bound of a source system code in an answer (`projectModuleSchema.sourceSystem`). */
+// The cut is for display only, so one over-long stored code cannot fail an answer. A filter (`?sourceSystem=`)
+// always compares the code as stored, never the cut text.
 const MAX_SOURCE_CODE = 100;
 /** What an error's name may look like to be logged (the same rule as the worker's freshness step). */
 const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9_]{0,47}$/;
