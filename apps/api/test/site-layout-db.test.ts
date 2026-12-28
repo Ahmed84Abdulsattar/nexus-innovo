@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
 import { buildingListSchema, modelListSchema, type Building, type Model } from '@nexus/shared';
 import pg from 'pg';
@@ -250,6 +251,40 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect(charlie.levels).toHaveLength(1);
           expect(charlie.levels[0]).toMatchObject({ elevationM: null, elevationSource: null });
         } finally {
+          await admin.query(`UPDATE core.level SET retired_at = now() WHERE id = $1`, [level]);
+        }
+      });
+
+      it('answers a stored NaN elevation as not known, and logs the building with no value (P2-48a)', async () => {
+        // PostgreSQL's numeric takes NaN, and the column has no CHECK that refuses it.
+        const level = await addLevel(admin, id['charlie'], {
+          name: 'Not a number',
+          sortOrder: 1,
+          elevationM: Number.NaN,
+        });
+        const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+        try {
+          const stored = await admin.query<{ nan: boolean }>(
+            `SELECT elevation_m = 'NaN'::numeric AS nan FROM core.level WHERE id = $1`,
+            [level],
+          );
+          expect(stored.rows[0]?.nan).toBe(true);
+          const charlie = await buildingNamed('Charlie');
+          expect(charlie.levels).toHaveLength(1);
+          expect(charlie.levels[0]).toMatchObject({
+            elevationM: null,
+            elevationSource: null,
+            slice: null,
+            sliceMissing: 'elevation',
+          });
+          const lines = warn.mock.calls
+            .map(([message]) => String(message))
+            .filter((message) => message.includes(id['charlie']!));
+          expect(lines).toHaveLength(1);
+          expect(lines[0]).toContain('level.elevation_m');
+          expect(lines[0]).not.toMatch(/NaN/);
+        } finally {
+          warn.mockRestore();
           await admin.query(`UPDATE core.level SET retired_at = now() WHERE id = $1`, [level]);
         }
       });

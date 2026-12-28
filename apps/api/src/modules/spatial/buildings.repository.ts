@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Database } from '@nexus/db';
 import {
   ELEVATION_M_MAX,
@@ -36,8 +36,12 @@ export interface BuildingsRepository {
 /** The bounds of a PostgreSQL `int`, which the contract gives `arcgisLevelValue` (`format: int32`). */
 const INT4_MAX = 2_147_483_647;
 
-/** A stored numeric as a number, or null. */
-const num = (value: string | null): number | null => (value === null ? null : Number(value));
+/** A stored numeric as a number, or null. PostgreSQL's numeric can hold NaN: that is "not known", so null. */
+function num(value: string | null): number | null {
+  if (value === null) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
 
 const isElevationSource = (value: string | null): value is ElevationSource =>
   (ELEVATION_SOURCES as readonly (string | null)[]).includes(value);
@@ -45,14 +49,19 @@ const isElevationSource = (value: string | null): value is ElevationSource =>
 /**
  * `elevationM` and `elevationSource` of a level, null together. The column has no bound of its own, so an elevation
  * outside the contract's range (100 km above or below zero) is answered as "not known": one bad row must not fail
- * the whole list, and such a value is never a real floor.
+ * the whole list, and such a value is never a real floor. The same for a stored NaN, which the column also takes.
  */
 function elevationOf(
   stored: string | null,
   source: string | null,
 ): Pick<Level, 'elevationM' | 'elevationSource'> {
   const elevationM = num(stored);
-  if (elevationM === null || Math.abs(elevationM) > ELEVATION_M_MAX || !isElevationSource(source)) {
+  if (
+    elevationM === null ||
+    !Number.isFinite(elevationM) ||
+    Math.abs(elevationM) > ELEVATION_M_MAX ||
+    !isElevationSource(source)
+  ) {
     return { elevationM: null, elevationSource: null };
   }
   return { elevationM, elevationSource: source };
@@ -67,6 +76,8 @@ function arcgisLevelValueOf(stored: string | null): number | null {
 
 @Injectable()
 export class PostgresBuildingsRepository implements BuildingsRepository {
+  private readonly logger = new Logger(PostgresBuildingsRepository.name);
+
   constructor(
     @Inject(DB) private readonly db: Database,
     @Inject(PLAN_LINK_READER) private readonly planLinks: PlanLinkReader,
@@ -107,7 +118,21 @@ export class PostgresBuildingsRepository implements BuildingsRepository {
         heightM: num(l.height_m),
       }));
       // The shape columns as stored, and the slices worked out from the stored levels (P2-48a).
-      const { shape, slices } = buildingShapeOf(b, stored);
+      const { shape, slices, refused } = buildingShapeOf(b, stored);
+      // The safety nets (P2-48a review, N3): a stored value that the answer could not give as stored. One line
+      // per building, with the names of the columns and never a value.
+      const notAsStored: string[] = [...refused];
+      if (rows.some((l, i) => l.elevation_m !== null && stored[i]!.elevationM === null)) {
+        notAsStored.push('level.elevation_m');
+      }
+      if (rows.some((l, i) => l.height_m !== null && stored[i]!.heightM === null)) {
+        notAsStored.push('level.height_m');
+      }
+      if (notAsStored.length > 0) {
+        this.logger.warn(
+          `Building ${b.id}: stored values not answered as stored (${notAsStored.join(', ')})`,
+        );
+      }
       const levels = rows.map((l, index): Level => {
         const known = stored[index]!;
         const slice = slices[index]!;

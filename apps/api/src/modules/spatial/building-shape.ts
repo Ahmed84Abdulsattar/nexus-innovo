@@ -46,13 +46,33 @@ export interface StoredBuildingShape {
   shape_source_version_id: string | null;
 }
 
+/**
+ * A stored value that the answer does not give as stored, because the contract has no place for it. These are
+ * safety nets: the worker and the database normally never let such a value in. The caller logs them, by name only.
+ * - `footprint_form`: a stored outline that fails the shared form check.
+ * - `footprint_source_or_kind`: a stored outline whose source or kind the contract does not know.
+ * - `footprint_missing_reason`: a stored reason the contract does not know.
+ * - `base_elevation_m`, `height_m`: a stored number that is not a number or is outside the contract's bounds.
+ */
+export type ShapeRefusal =
+  | 'footprint_form'
+  | 'footprint_source_or_kind'
+  | 'footprint_missing_reason'
+  | 'base_elevation_m'
+  | 'height_m';
+
 export interface BuildingShapeAnswer {
   shape: BuildingShape;
   /** One per level, in the order the levels were given. */
   slices: LevelSliceAnswer[];
+  /** What was stored and not answered as stored. Empty for every row the worker wrote as it should. */
+  refused: ShapeRefusal[];
 }
 
-/** A stored numeric inside its contract bounds, or null: a value outside them is answered as "not known". */
+/**
+ * A stored numeric inside its contract bounds, or null: a value outside them, and one that is not a number
+ * (PostgreSQL's numeric can hold NaN), is answered as "not known".
+ */
 function bounded(stored: string | null, min: number, max: number): number | null {
   if (stored === null) return null;
   const value = Number(stored);
@@ -77,29 +97,35 @@ interface Outline {
   footprintSource: FootprintSource | null;
   footprintKind: FootprintKind | null;
   footprintMissingReason: FootprintMissingReason | null;
+  refused: ShapeRefusal | null;
 }
 
 /**
  * The outline of the answer, from the stored columns.
  * - A stored outline that has the contract's form, with its source and its kind: given as stored.
- * - A stored outline that does NOT have the contract's form (the database checks only its type and its size), or
- *   one whose source or kind the contract does not know: it cannot be drawn, so it is answered as no outline with `geometry_invalid`, the
- *   contract's reason for an outline that failed a geometry check. One bad row must not fail the whole list.
- * - No stored outline: the stored reason, or `not_read_yet` when none is stored.
+ * - A stored outline that does NOT have the contract's form (the database checks only its type and its size): it
+ *   cannot be drawn, so it is answered as no outline with `geometry_invalid`, the contract's reason for an outline
+ *   that failed a geometry check. One bad row must not fail the whole list.
+ * - A stored outline whose source or kind the contract does not know: also no outline, also `geometry_invalid`.
+ *   That is a choice (P2-48a review, N2). The outline itself may be sound, but the answer cannot carry it: the
+ *   contract ties an outline to a known source and kind, and it has no reason that says "unknown source or kind".
+ *   `geometry_invalid` is the nearest one ("this outline cannot be used"), and adding a reason for a case the
+ *   database's CHECKs already refuse would change the contract for nothing. The two cases are told apart in the
+ *   log, by `refused`.
+ * - No stored outline: the stored reason, or `not_read_yet` when none is stored or the stored one is not known.
  */
 function outlineOf(stored: StoredBuildingShape): Outline {
   if (stored.footprint !== null && stored.footprint !== undefined) {
     const parsed = buildingFootprintSchema.safeParse(stored.footprint);
-    if (
-      parsed.success &&
-      isFootprintSource(stored.footprint_source) &&
-      isFootprintKind(stored.footprint_kind)
-    ) {
+    const known =
+      isFootprintSource(stored.footprint_source) && isFootprintKind(stored.footprint_kind);
+    if (parsed.success && known) {
       return {
         footprint: parsed.data,
-        footprintSource: stored.footprint_source,
-        footprintKind: stored.footprint_kind,
+        footprintSource: stored.footprint_source as FootprintSource,
+        footprintKind: stored.footprint_kind as FootprintKind,
         footprintMissingReason: null,
+        refused: null,
       };
     }
     return {
@@ -107,15 +133,16 @@ function outlineOf(stored: StoredBuildingShape): Outline {
       footprintSource: null,
       footprintKind: null,
       footprintMissingReason: 'geometry_invalid',
+      refused: parsed.success ? 'footprint_source_or_kind' : 'footprint_form',
     };
   }
+  const reason = stored.footprint_missing_reason;
   return {
     footprint: null,
     footprintSource: null,
     footprintKind: null,
-    footprintMissingReason: isStoredReason(stored.footprint_missing_reason)
-      ? stored.footprint_missing_reason
-      : 'not_read_yet',
+    footprintMissingReason: isStoredReason(reason) ? reason : 'not_read_yet',
+    refused: reason === null || isStoredReason(reason) ? null : 'footprint_missing_reason',
   };
 }
 
@@ -146,7 +173,12 @@ export function buildingShapeOf(
   // The contract: the version and the time are null exactly when the reason is `not_read_yet`, which means that
   // the worker has written no result for this building. Otherwise they are given as stored.
   const written = outline.footprintMissingReason !== 'not_read_yet';
+  const refused: ShapeRefusal[] = [];
+  if (outline.refused !== null) refused.push(outline.refused);
+  if (stored.base_elevation_m !== null && baseElevationM === null) refused.push('base_elevation_m');
+  if (stored.height_m !== null && heightM === null) refused.push('height_m');
   return {
+    refused,
     shape: {
       footprint: outline.footprint,
       footprintSource: outline.footprintSource,

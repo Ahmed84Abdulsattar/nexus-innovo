@@ -276,17 +276,43 @@ describe('buildingShapeOf: the stored shape of a building, and its slices (P2-48
         display: 'none',
       });
     }
-    // The same for an outline whose source or kind the contract does not know.
+  });
+
+  it('names what it refused, for the log: the form of an outline apart from its source or kind', () => {
+    expect(buildingShapeOf(OUTLINE, THREE).refused).toEqual([]);
+    expect(buildingShapeOf(NOTHING, THREE).refused).toEqual([]);
+    expect(buildingShapeOf({ ...OUTLINE, footprint: 7 }, []).refused).toEqual(['footprint_form']);
+    expect(
+      buildingShapeOf({ ...NOTHING, footprint_missing_reason: 'made_up' }, []).refused,
+    ).toEqual(['footprint_missing_reason']);
+    expect(
+      buildingShapeOf(
+        { ...OUTLINE, footprint_kind: 'sketch', height_m: 'NaN', base_elevation_m: '10000.01' },
+        [],
+      ).refused,
+    ).toEqual(['footprint_source_or_kind', 'base_elevation_m', 'height_m']);
+  });
+
+  // P2-48a review, N2. The contract has no reason for "a sound outline of an unknown source or kind", and the
+  // database's CHECKs refuse such a row. If one is ever stored it is answered like an outline that cannot be
+  // used, `geometry_invalid`, and named apart in `refused`.
+  it('a sound outline whose source or kind the contract does not know is geometry_invalid too', () => {
     for (const odd of [
       { footprint_kind: 'sketch' },
       { footprint_kind: null },
       { footprint_source: 'drawn' },
+      { footprint_source: null },
     ]) {
-      expect(buildingShapeOf({ ...OUTLINE, ...odd }, []).shape).toMatchObject({
+      const { shape, refused } = buildingShapeOf({ ...OUTLINE, ...odd }, []);
+      expect(buildingShapeSchema.parse(shape)).toEqual(shape);
+      expect(shape, JSON.stringify(odd)).toMatchObject({
         footprint: null,
+        footprintSource: null,
+        footprintKind: null,
         footprintMissingReason: 'geometry_invalid',
         display: 'none',
       });
+      expect(refused).toEqual(['footprint_source_or_kind']);
     }
   });
 
@@ -298,6 +324,10 @@ describe('buildingShapeOf: the stored shape of a building, and its slices (P2-48
     expect(shape).toMatchObject({ heightM: null, baseElevationM: null, display: 'outline' });
     expect(buildingShapeOf({ ...OUTLINE, height_m: '0.00' }, []).shape.heightM).toBeNull();
     expect(buildingShapeOf({ ...OUTLINE, height_m: 'x' }, []).shape.heightM).toBeNull();
+    // PostgreSQL's numeric can hold NaN: not known, never a number in the answer.
+    expect(
+      buildingShapeOf({ ...OUTLINE, height_m: 'NaN', base_elevation_m: 'NaN' }, []).shape,
+    ).toMatchObject({ heightM: null, baseElevationM: null, display: 'outline' });
     // Inside the bounds: as stored.
     expect(
       buildingShapeOf({ ...OUTLINE, height_m: '1000.00', base_elevation_m: '-1000.00' }, []).shape,
