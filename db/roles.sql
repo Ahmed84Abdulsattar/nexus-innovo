@@ -32,10 +32,12 @@ ALTER DEFAULT PRIVILEGES FOR ROLE nexus_migrator REVOKE EXECUTE ON FUNCTIONS FRO
 -- Functions: explicit grants. PUBLIC loses EXECUTE on every function in the Nexus schemas first.
 -- Trigger functions (core.touch_updated_at, access.notify_access_change, events.guard_event_worker_update,
 -- core.project_field_owner, core.project_source_worker_insert, events.data_issue_resolution_guard,
--- access.admin_wide_role_guard, core.api_site_retire_guard, core.project_module_api_guard) need no grant. access.admin_wide_permission_keys and access.assert_admin_wide_roles
+-- access.admin_wide_role_guard, core.api_site_retire_guard, core.project_module_api_guard, bim.model_version_guard,
+-- bim.model_guard, core.spatial_source_guard) need no grant. access.admin_wide_permission_keys and access.assert_admin_wide_roles
 -- (migration 0022, Q115) are for migrations and the guard only: no service role gets EXECUTE.
 -- ---------------------------------------------------------------------
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry, events FROM PUBLIC, nexus_api, nexus_worker;
+REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA bim FROM PUBLIC, nexus_api, nexus_worker;       -- migration 0029: trigger functions only
 -- API: who has which roles and projects (docs/06 section 5).
 GRANT EXECUTE ON FUNCTION access.user_roles(uuid, uuid[]), access.user_project_ids(uuid, uuid[]) TO nexus_api;
 -- Exact-name key (ADR 0012): the admin API checks duplicate names, the worker's linking step matches sites.
@@ -87,7 +89,11 @@ GRANT INSERT (user_id, action, target_type, target_id, details, ip, user_agent, 
 -- a project is the admin's retire / restore (S3-09; never a delete, CLAUDE.md rule 8). The field owners
 -- location_origin and type_origin (migration 0020) are not granted: the trigger project_field_owner sets them to
 -- 'admin' on every API insert and whenever the API changes the position or the type.
-GRANT INSERT ON core.project, core.district, core.building, core.level, core.zone TO nexus_api;
+GRANT INSERT ON core.project, core.district TO nexus_api;
+-- Spatial rows (migration 0028, ADR 0026): the worker fills buildings, levels and zones from the model, and nobody
+-- enters project data, so the API only reads them. The REVOKE takes back the phase 1 grants (INSERT, and UPDATE of the
+-- admin-held columns) on a database that has them; no route used them.
+REVOKE INSERT, UPDATE ON core.building, core.level, core.zone FROM nexus_api;
 GRANT UPDATE (name, code, state, state_origin, project_type, district_id, address, latitude, longitude,
               boundary, timezone, client_name, consultant_name, manager_name, retired_at) ON core.project TO nexus_api;
 -- Source links (ADR 0012 section 1): the API inserts links (an admin links or registers a source id) and may
@@ -103,9 +109,23 @@ GRANT INSERT (project_id, source_system, external_id, feeds_fields, linked_by, f
   ON core.project_source TO nexus_api;
 GRANT UPDATE (feeds_fields, unlinked_at, unlinked_by, unlink_reason, retired_at) ON core.project_source TO nexus_api;
 GRANT UPDATE (name, emirate) ON core.district TO nexus_api;
-GRANT UPDATE (name, code, bim_ref, retired_at) ON core.building TO nexus_api;
-GRANT UPDATE (name, elevation_m, sort_order, bim_ref, retired_at) ON core.level TO nexus_api;
-GRANT UPDATE (level_id, name, kind, boundary, bim_ref, retired_at) ON core.zone TO nexus_api;
+-- The worker's writes to the spatial tables (migrations 0028 and 0029, ADR 0026). The shape of a building (the light
+-- 3D blocks on the map), a level's elevation, its source and its height, and the zones: all read from the model. The
+-- API has none of these. The worker also upserts and retires the buildings and levels of a model (Q459). It never
+-- chooses created_at or updated_at, and never changes the identity or the source key of a row. Nobody has DELETE.
+-- The trigger function core.spatial_source_guard (on the three tables; SQLSTATE 42501) keeps the rows apart: a worker
+-- session writes only rows whose source_system is 'bim' and places them only in a building of the model, and an API
+-- session never writes one (defence in depth: the API has no grant). For every session, a zone on a level is in the
+-- project of that level's building (SQLSTATE 23514).
+GRANT INSERT (id, project_id, name, code, bim_ref, source_system, external_id) ON core.building TO nexus_worker;
+GRANT UPDATE (name, bim_ref, retired_at, footprint, footprint_source, footprint_kind, footprint_missing_reason,
+              base_elevation_m, height_m, shape_updated_at, shape_source_version_id) ON core.building TO nexus_worker;
+GRANT INSERT (id, building_id, name, elevation_m, sort_order, bim_ref, source_system, external_id, height_m, elevation_source)
+  ON core.level TO nexus_worker;
+GRANT UPDATE (name, elevation_m, sort_order, bim_ref, retired_at, height_m, elevation_source) ON core.level TO nexus_worker;
+GRANT INSERT (id, project_id, level_id, name, kind, boundary, bim_ref, source_system, external_id)
+  ON core.zone TO nexus_worker;
+GRANT UPDATE (level_id, name, kind, boundary, bim_ref, retired_at) ON core.zone TO nexus_worker;
 GRANT UPDATE (project_id, asset_type_id, building_id, level_id, zone_id) ON core.asset TO nexus_api;    -- assign/link assets (not `kind`: set by the connector, ADR 0009)
 GRANT INSERT, UPDATE ON core.asset_type, core.feature_flag TO nexus_api;                            -- incl. asset_type.poll_interval_seconds (ADR 0006)
 -- core.setting: INSERT, and UPDATE of the edited columns only. The sensitive keys (budget.*, poll.*, retention.*,
@@ -261,3 +281,26 @@ GRANT INSERT (user_id, data_issue_id) ON events.data_issue_read TO nexus_api;
 -- The worker has NO privilege on either table, not even SELECT (the schema-wide events grant above would give it
 -- one): it never reads or writes user text. db/test/data-issues.test.ts checks 42501 for every statement.
 REVOKE ALL ON events.data_issue, events.data_issue_read FROM nexus_worker;
+
+-- ---------------------------------------------------------------------
+-- Model registry (schema bim, migration 0029; docs/proposals/phase2/05-architecture.md sections 8.6 and 8.11).
+-- ---------------------------------------------------------------------
+-- No schema-wide grant: each table is named. Both roles read the two tables. Nobody has DELETE or TRUNCATE (rows are
+-- retired, never deleted). The REVOKE also removes any older, wider grant before the narrow ones are given back.
+-- ADR 0026: the registry is a read copy that the worker fills from Autodesk.
+-- API: SELECT only.
+-- Worker: it makes models and versions (always 'syncing': no INSERT of status) and moves a version through the sync
+-- life cycle. It never chooses created_at or updated_at and never changes the identity of a row.
+-- Two triggers (SQLSTATE 42501 for a service session): model_guard lets only the worker write a model, and for every
+-- session a model's building is a building of the model (source system bim; SQLSTATE 23514). A grant cannot name
+-- steps, so model_version_guard does: only the worker writes a
+-- version, a new one is 'syncing', and the steps are syncing -> ready | failed | retired, failed -> syncing | retired,
+-- ready -> superseded | retired, superseded -> ready | retired.
+GRANT USAGE ON SCHEMA bim TO nexus_api, nexus_worker;
+REVOKE ALL ON bim.model, bim.model_version FROM nexus_api, nexus_worker;
+GRANT SELECT ON bim.model, bim.model_version TO nexus_api, nexus_worker;
+GRANT INSERT (id, project_id, building_id, kind, name, source_system, external_id) ON bim.model TO nexus_worker;
+GRANT UPDATE (building_id, name, retired_at) ON bim.model TO nexus_worker;
+GRANT INSERT (id, model_id, project_id, version_no, source_version_id, delivery, provider_ref)
+  ON bim.model_version TO nexus_worker;
+GRANT UPDATE (status, failure_reason, ready_at, retired_at) ON bim.model_version TO nexus_worker;

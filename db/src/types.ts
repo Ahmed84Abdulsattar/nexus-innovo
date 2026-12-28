@@ -96,6 +96,34 @@ export interface AuditLog {
   user_id: string | null;
 }
 
+export interface BimModel {
+  building_id: string | null;
+  created_at: Generated<Timestamp>;
+  external_id: string;
+  id: Generated<string>;
+  kind: string;
+  name: string;
+  project_id: string;
+  retired_at: Timestamp | null;
+  source_system: string;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface BimModelVersion {
+  created_at: Generated<Timestamp>;
+  delivery: string;
+  failure_reason: string | null;
+  id: Generated<string>;
+  model_id: string;
+  project_id: string;
+  provider_ref: Json | null;
+  ready_at: Timestamp | null;
+  retired_at: Timestamp | null;
+  source_version_id: string;
+  status: Generated<string>;
+  version_no: number;
+}
+
 export interface CoreAsset {
   asset_info: Generated<Json>;
   asset_type_id: string | null;
@@ -150,14 +178,22 @@ export interface CoreAssetType {
 }
 
 export interface CoreBuilding {
+  base_elevation_m: Numeric | null;
   bim_ref: Json | null;
   code: string | null;
   created_at: Generated<Timestamp>;
   external_id: string | null;
+  footprint: Json | null;
+  footprint_kind: string | null;
+  footprint_missing_reason: string | null;
+  footprint_source: string | null;
+  height_m: Numeric | null;
   id: Generated<string>;
   name: string;
   project_id: string;
   retired_at: Timestamp | null;
+  shape_source_version_id: string | null;
+  shape_updated_at: Timestamp | null;
   source_system: string | null;
 }
 
@@ -178,7 +214,9 @@ export interface CoreLevel {
   bim_ref: Json | null;
   building_id: string;
   elevation_m: Numeric | null;
+  elevation_source: string | null;
   external_id: string | null;
+  height_m: Numeric | null;
   id: Generated<string>;
   name: string;
   retired_at: Timestamp | null;
@@ -335,6 +373,7 @@ export interface CoreZone {
   project_id: string;
   retired_at: Timestamp | null;
   source_system: string | null;
+  updated_at: Generated<Timestamp>;
 }
 
 export interface EventsDataIssue {
@@ -551,6 +590,8 @@ export interface DB {
   "access.role_permission": AccessRolePermission;
   "access.user_role": AccessUserRole;
   "audit.log": AuditLog;
+  "bim.model": BimModel;
+  "bim.model_version": BimModelVersion;
   "core.asset": CoreAsset;
   "core.asset_project_period": CoreAssetProjectPeriod;
   "core.asset_type": CoreAssetType;

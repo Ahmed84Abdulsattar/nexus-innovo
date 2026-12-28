@@ -589,8 +589,8 @@ describe('spatial: buildings, levels and zones', () => {
     // Metres have 2 decimals and stay inside the limits of the YAML.
     refuses(shared.buildingShapeSchema, { ...shape, heightM: 10.805 });
     refuses(shared.buildingShapeSchema, { ...shape, heightM: 0 });
-    refuses(shared.buildingShapeSchema, { ...shape, heightM: 2000.01 });
-    accepts(shared.buildingShapeSchema, { ...shape, heightM: 2000 });
+    refuses(shared.buildingShapeSchema, { ...shape, heightM: 1000.01 });
+    accepts(shared.buildingShapeSchema, { ...shape, heightM: 1000 });
     refuses(shared.buildingShapeSchema, { ...shape, groundLevelElevationM: -0.01 });
     refuses(shared.buildingShapeSchema, { ...shape, drawOffsetM: null });
     refuses(shared.buildingShapeSchema, { ...shape, drawOffsetM: 10_000.01 });
@@ -603,8 +603,8 @@ describe('spatial: buildings, levels and zones', () => {
     refuses(shared.levelSliceSchema, { bottomM: 0, topM: 3.605 });
     // The last floor can close at the ground level plus the building's height.
     expect(shared.SLICE_TOP_M_MAX).toBe(shared.ELEVATION_M_MAX + shared.BUILDING_HEIGHT_M_MAX);
-    refuses(shared.levelSliceSchema, { bottomM: 0, topM: 102_000.01 });
-    accepts(shared.levelSliceSchema, { bottomM: -100_000, topM: 102_000 });
+    refuses(shared.levelSliceSchema, { bottomM: 0, topM: 101_000.01 });
+    accepts(shared.levelSliceSchema, { bottomM: -100_000, topM: 101_000 });
     // 2 decimals, checked in a decimal-safe way: these are valid and are not whole multiples in binary.
     for (const value of [4.35, 0.07, 1.15, 104.5, 111.7, 8.2, 0.3]) {
       accepts(shared.levelSliceSchema, { bottomM: 0, topM: value });
