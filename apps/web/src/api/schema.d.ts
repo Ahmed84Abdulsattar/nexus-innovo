@@ -2557,6 +2557,7 @@ export interface components {
                     elevationSource: ("model" | "legacy") | null;
                     heightM: number | null;
                     sortOrder: number;
+                    modelLevelGuid: string | null;
                     plan: {
                         /** Format: uuid */
                         modelId: string;
