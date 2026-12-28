@@ -1055,6 +1055,44 @@ describe('bim: models and their delivery to the viewer', () => {
       refuses(shared.apsProviderRefSchema, { ...providerRef, urn });
       refuses(shared.modelAccessApsSchema, { ...aps, urn });
     }
+    // The provider_ref values of the database test (db/test/bim.test.ts, migration 0031_bim_delivery): one file,
+    // read by both, so the CHECK model_version_provider_ref_chk and this schema take and refuse the same values.
+    const cases = JSON.parse(
+      readFileSync(
+        new URL('../../../db/test/fixtures/provider-ref-cases.json', import.meta.url),
+        'utf8',
+      ),
+    ) as { accepted: unknown[]; refused: unknown[] };
+    const expandCase = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(expandCase);
+      if (value === null || typeof value !== 'object') return value;
+      const repeat = (value as { $repeat?: unknown }).$repeat;
+      if (Array.isArray(repeat) && Object.keys(value).length === 1) {
+        return String(repeat[0]).repeat(Number(repeat[1]));
+      }
+      return Object.fromEntries(
+        Object.entries(value).map(([key, below]) => [key, expandCase(below)]),
+      );
+    };
+    expect(cases.accepted.length).toBeGreaterThan(3);
+    expect(cases.refused.length).toBeGreaterThan(20);
+    for (const [wanted, values] of [
+      [true, cases.accepted],
+      [false, cases.refused],
+    ] as const) {
+      values.map(expandCase).forEach((ref, index) => {
+        expect(
+          shared.apsProviderRefSchema.safeParse(ref).success,
+          `${wanted ? 'accepted' : 'refused'} ${String(index)}`,
+        ).toBe(wanted);
+      });
+    }
+    // The region is a short ASCII code, here, in the YAML and in the database CHECK.
+    expect(component('ModelAccessAps', 'properties', 'region', 'pattern')).toBe(
+      shared.MODEL_REGION_PATTERN.source,
+    );
+    refuses(shared.modelAccessApsSchema, { ...aps, region: 'ÉMEA' });
+    refuses(shared.modelAccessApsSchema, { ...aps, region: 'EU West' });
     // The access answer is exactly: the kind, the version, the provider_ref, a token and its expiry.
     expect(Object.keys(shared.modelAccessApsSchema.shape)).toEqual([
       'delivery',
