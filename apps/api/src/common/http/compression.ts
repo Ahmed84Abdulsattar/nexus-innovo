@@ -9,9 +9,10 @@ export const COMPRESSION_THRESHOLD_BYTES = 1024;
 
 /**
  * Brotli quality for answers made per request. 11 (the zlib default) is for files compressed once; it costs
- * far more time than it saves bytes here. Measured on the site layout answer: `site-layout-perf.test.ts`.
+ * far more time than it saves bytes here, and 5 and 6 take about twice the time of 4 for under 2% fewer bytes.
+ * Measured on the site layout answer: `site-layout-perf.test.ts`, docs/14 "Response compression".
  */
-export const BROTLI_QUALITY = 5;
+export const BROTLI_QUALITY = 4;
 
 /** The gzip level (the zlib default), for a client that does not take Brotli. */
 export const GZIP_LEVEL = 6;
