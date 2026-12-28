@@ -100,6 +100,7 @@ describe('error details do not leak', () => {
       const reply = {
         status: () => reply,
         header: () => reply,
+        hasHeader: () => false,
         send: (b: unknown) => (sent.push(b), reply),
       };
       const host = {
@@ -126,6 +127,7 @@ describe('error details do not leak', () => {
     const reply = {
       status: () => reply,
       header: () => reply,
+      hasHeader: () => false,
       send: (b: Record<string, unknown>) => (sent.push(b), reply),
     };
     const host = {

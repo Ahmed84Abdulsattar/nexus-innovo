@@ -205,6 +205,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
     await usePerProjectAccess(testDb.adminUrl);
     admin = new pg.Client({ connectionString: testDb.adminUrl });
     await admin.connect();
+    // The site layout routes (P2-09) answer 404 while their feature flag is off, which is the seed's value.
+    await q(`UPDATE core.feature_flag SET enabled = true WHERE key = 'project.bim'`);
     await q(`SELECT core.create_range_partitions('events.event', 'month', current_date - 40, 4)`);
     await q(
       `SELECT core.create_range_partitions('events.event_read', 'month', current_date - 40, 4)`,
@@ -705,6 +707,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       'GET /projects/:projectId/energy/summary',
       'GET /projects/:projectId/energy/assets',
       'GET /projects/:projectId/assets',
+      'GET /projects/:projectId/buildings',
+      'GET /projects/:projectId/models',
+      'GET /projects/:projectId/zones',
     ])('%s of a retired project is 404 for every role, even one granted it', async (key) => {
       const url = `/v1${key.slice(4).replace(':projectId', R)}`;
       const wrong: string[] = [];

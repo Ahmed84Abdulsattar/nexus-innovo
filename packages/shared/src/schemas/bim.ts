@@ -88,10 +88,20 @@ export type ModelList = z.infer<typeof modelListSchema>;
 
 // ---- POST /v1/projects/{projectId}/models/{modelId}/access ----
 
+/**
+ * How many times one user may call model access in a minute, over all models (P2-38). A fixed number, not a setting:
+ * a panel needs one call when it opens and one near each token's end. Past it: 429 `model_access_rate_limited` with
+ * `Retry-After`, and nothing is asked of Autodesk.
+ */
+export const MODEL_ACCESS_MAX_PER_USER_PER_MINUTE = 30;
+
 export const MODEL_URN_MAX = 2000;
+export const MODEL_ACCESS_EXPIRES_IN_SECONDS_MAX = 86_400;
 /** A URN is base64url with no padding (as the Autodesk viewer takes it): no `=`, `+`, `/`, `:` or space. */
 export const MODEL_URN_PATTERN = /^[A-Za-z0-9_-]+$/;
 export const MODEL_REGION_MAX = 20;
+/** A region is a short ASCII code (`US`, `EMEA`): letters, digits, `_` and `-`. The database CHECK has the same. */
+export const MODEL_REGION_PATTERN = /^[A-Za-z0-9_-]{1,20}$/;
 
 /**
  * `bim.model_version.provider_ref` of an `aps_viewable` version (ADR 0025): where Autodesk keeps the viewable. The
@@ -102,7 +112,7 @@ export const apsProviderRefSchema = z.strictObject({
   /** The viewable of the file version, as Autodesk names it. */
   urn: z.string().min(1).max(MODEL_URN_MAX).regex(MODEL_URN_PATTERN),
   /** The Autodesk region of the hub, as the hub gives it. */
-  region: z.string().min(1).max(MODEL_REGION_MAX),
+  region: z.string().min(1).max(MODEL_REGION_MAX).regex(MODEL_REGION_PATTERN),
 });
 export type ApsProviderRef = z.infer<typeof apsProviderRefSchema>;
 
@@ -117,6 +127,11 @@ export const modelAccessApsSchema = z.object({
   ...apsProviderRefSchema.shape,
   token: z.string().min(1),
   expiresAt: z.iso.datetime(),
+  /**
+   * The seconds the token still lives, counted by the server when it answered. The browser gives it to the viewer's
+   * token callback as it is, so the browser's clock plays no part.
+   */
+  expiresInSeconds: z.number().int().min(1).max(MODEL_ACCESS_EXPIRES_IN_SECONDS_MAX),
 });
 export type ModelAccessAps = z.infer<typeof modelAccessApsSchema>;
 

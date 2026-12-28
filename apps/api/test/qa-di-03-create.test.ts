@@ -951,7 +951,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: POST /v1/data-iss
       const res = await post({ projectId: P(2) }, 'leadership');
       expect(res.statusCode).toBe(429);
       expect(res.headers['content-type']).toContain('application/problem+json');
-      expect(res.headers['cache-control']).toBeUndefined();
+      // Every problem answer is no-store (P2-09 review M1); before that an error carried no Cache-Control.
+      expect(res.headers['cache-control']).toBe('no-store');
       const retry = Number(res.headers['retry-after']);
       expect(Number.isInteger(retry)).toBe(true);
       expect(retry).toBeGreaterThan(3500);
