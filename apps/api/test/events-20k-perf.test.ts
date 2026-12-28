@@ -268,72 +268,11 @@ describe.skipIf(!enabled)(
       );
     }
 
-    // EXPERIMENT M1 (P1-PERF-20K review, removed before the end): the live project ids as a bound uuid[] read by a
-    // statement before, against today's hashed SubPlan. Same rows? Which is faster, in every situation?
-    async function experiment(when: string): Promise<void> {
-      const live = (
-        await admin.query<{ id: string }>(`SELECT id FROM core.project WHERE retired_at IS NULL`)
-      ).rows.map((r) => r.id);
-      const today = (column: string) =>
-        `("${column}"."project_id" IN (SELECT lp.id FROM core.project lp WHERE lp.retired_at IS NULL)) IS TRUE`;
-      await admin.query('SET max_parallel_workers_per_gather = 0');
-      try {
-        for (const user of USERS) {
-          for (const [what, statement] of [
-            ['count', await countStatement(user)],
-            ['list', await listStatement(user)],
-          ] as const) {
-            const n = statement.parameters.length + 1;
-            expect(statement.sql.split(today('pp')).length, 'branch a').toBe(2);
-            expect(statement.sql.split(today('e')).length, 'branch b').toBe(2);
-            const bound: CompiledQuery = {
-              ...statement,
-              sql: statement.sql
-                .replace(today('pp'), `"pp"."project_id" = any($${String(n)}::uuid[])`)
-                .replace(today('e'), `"e"."project_id" = any($${String(n)}::uuid[])`),
-              parameters: [...statement.parameters, live],
-            };
-            const run = async (q: CompiledQuery) => {
-              const start = performance.now();
-              const { rows } = await admin.query(q.sql, q.parameters as unknown[]);
-              return { ms: performance.now() - start, rows: JSON.stringify(rows) };
-            };
-            const times: Record<'today' | 'bound', number[]> = { today: [], bound: [] };
-            let same = true;
-            for (let i = 0; i < 17; i++) {
-              const a = await run(statement);
-              const b = await run(bound);
-              if (a.rows !== b.rows) same = false;
-              if (i >= 2) {
-                times.today.push(a.ms);
-                times.bound.push(b.ms);
-              }
-            }
-            const median = (v: number[]) =>
-              ([...v].sort((x, y) => x - y)[v.length >> 1] as number).toFixed(1);
-            const planToday = await explain(
-              `EXPERIMENT ${when}, ${what}, ${user}, today`,
-              statement,
-            );
-            const planBound = await explain(`EXPERIMENT ${when}, ${what}, ${user}, bound`, bound);
-            const shape = (plan: string[]) =>
-              `buffers ${String(sharedBuffers(plan))}, project scans ${String(repeatedProjectScans(plan).length)}, period scans ${String(repeatedPeriodScans(plan).length)}`;
-            report.push(
-              `EXPERIMENT SUMMARY ${when} | ${what} | ${user} | same rows ${String(same)} | median of 15: today ${median(times.today)} ms, bound ${median(times.bound)} ms | today: ${shape(planToday)} | bound: ${shape(planBound)}`,
-            );
-          }
-        }
-      } finally {
-        await admin.query('RESET max_parallel_workers_per_gather');
-      }
-    }
-
     it('nothing read: both stop early', async () => {
       await bell('nothing read', {
         leadership: { count: 100, capped: true, list: 50 },
         project_manager: { count: 100, capped: true, list: 50 },
       });
-      await experiment('nothing read');
     }, 600_000);
 
     it('every bell event of the window read one by one, no marker', async () => {
@@ -364,7 +303,6 @@ describe.skipIf(!enabled)(
         leadership: { count: 0, capped: false, list: 0 },
         project_manager: { count: 0, capped: false, list: 0 },
       });
-      await experiment('all read one by one');
     }, 600_000);
 
     it('then 2,000 bell events of a retired project (not visible), no ANALYZE', async () => {
@@ -388,7 +326,6 @@ describe.skipIf(!enabled)(
         leadership: { count: 0, capped: false, list: 0 },
         project_manager: { count: 0, capped: false, list: 0 },
       });
-      await experiment('all read + 2,000 events of a retired project');
     }, 600_000);
 
     it('then 60 late events in the 20 projects, no ANALYZE', async () => {
@@ -397,7 +334,6 @@ describe.skipIf(!enabled)(
         leadership: { count: 60, capped: false, list: 50 },
         project_manager: { count: 60, capped: false, list: 50 },
       });
-      await experiment('all read + retired + 60 late events');
     }, 600_000);
 
     /**
