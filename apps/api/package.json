@@ -21,6 +21,7 @@
     "@nestjs/core": "catalog:",
     "@nestjs/platform-fastify": "catalog:",
     "@nestjs/swagger": "catalog:",
+    "@nexus/connectors-autodesk-forma": "workspace:*",
     "@nexus/db": "workspace:*",
     "@nexus/shared": "workspace:*",
     "jose": "catalog:",
