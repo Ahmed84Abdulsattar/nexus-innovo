@@ -349,7 +349,9 @@ nexus/
         │                             # (route B) and measures both the same way. Port 8790. models/ and out/ are git-ignored
         ├── src/lib/                  # samples.ts (public samples and their licences), ifc-index.ts (the floor list), convert.ts (IFC to
         │                             # Fragments), aps.ts (route A's one-time step: THE ONLY CODE WITH AN AUTODESK WRITE SCOPE, ADR 0025
-        │                             # decision 2), server.ts, proxy.ts (the slow network of the "mid phone" profile), runner.ts, stats.ts, report.ts
+        │                             # decision 2, and the RVT to IFC spike), cert.ts (the HTTPS certificate, made at start, never written),
+        │                             # server.ts, proxy.ts (the link of every run, and its byte count per host), pixels.ts (the times read
+        │                             # from the screen), runner.ts, stats.ts, report.ts
         ├── src/cli/                  # models:fetch, convert, aps:prepare, serve, bench, smoke (one file each)
         ├── web/                      # the bench page: main.ts (shared controls), cut.ts (the floor cut rule of both routes),
         │                             # route-a.ts (Autodesk viewer 7, the only file that uses Autodesk.*), route-b.ts (That Open Components)
