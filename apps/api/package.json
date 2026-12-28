@@ -10,7 +10,8 @@
     "openapi:generate": "node dist/openapi/generate.js",
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:perf": "vitest run --config vitest.perf.config.ts"
   },
   "dependencies": {
     "@fastify/cors": "catalog:",
