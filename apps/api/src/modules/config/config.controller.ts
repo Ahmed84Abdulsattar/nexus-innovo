@@ -28,7 +28,8 @@ export class ClientConfigController {
   /**
    * docs/10. Carries the referrer-restricted ArcGIS key, the only credential allowed in a response,
    * so it is never cached. Every other field is built here from an explicit list: no env value is
-   * passed through.
+   * passed through, except the two building shape numbers (P2-48a), which are checked whole numbers
+   * inside the contract's bounds and no secrets.
    */
   @AnySignedIn()
   @Get()
@@ -45,6 +46,7 @@ export class ClientConfigController {
         basemaps: ARCGIS_BASEMAPS,
         extent: UAE_EXTENT,
         initialView: INITIAL_VIEW,
+        buildingShapes: this.config.arcgis.buildingShapes,
       },
       enums: {
         projectStates: toEnumEntries(PROJECT_STATE_KEYS),

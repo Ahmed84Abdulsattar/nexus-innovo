@@ -286,8 +286,10 @@ paths:
         The phase 1 answer gains `arcgis.buildingShapes`. The web app reads the scale from here and never
         hard-codes it. The two numbers come from the API's environment (`MAP_BUILDING_SHAPES_MIN_SCALE`,
         `MAP_BUILDING_SHAPES_MAX_PROJECTS`) with the defaults of the example. `Cache-Control: no-store`, as in
-        phase 1. The schema and the example describe the whole answer, as phase 1 gives it
-        (`configResponseSchema` in `packages/shared`); only `buildingShapes` is new.
+        phase 1. The schema and the example describe the whole answer (`configResponseSchema` in
+        `packages/shared`, the one schema of this answer); only `buildingShapes` is new, and no phase 1 field
+        is changed, renamed or removed. A number outside the bounds below stops the API at start; it is never
+        clipped.
       responses:
         '200':
           description: The phase 1 fields, plus the addition.
@@ -2212,8 +2214,8 @@ components:
     ClientConfig:
       type: object
       description: |
-        The whole answer of `GET /v1/config`. Everything but `arcgis.buildingShapes` is the phase 1 shape
-        (`configResponseSchema` in `packages/shared`), written out here so that the example can be checked.
+        The whole answer of `GET /v1/config` (`configResponseSchema` in `packages/shared`). Everything but
+        `arcgis.buildingShapes` is the phase 1 shape, written out here so that the example can be checked.
       required: [arcgis, enums, featureFlags]
       properties:
         arcgis:

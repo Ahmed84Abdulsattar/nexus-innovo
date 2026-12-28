@@ -496,14 +496,13 @@ describe('modules: the live fields, the modules list and the overview', () => {
 
   it('client configuration: the phase 1 answer plus the building shape settings (P2-48)', () => {
     const body = example('GET /v1/config 200');
-    answerCase(shared.clientConfigSchema, body);
-    // The phase 1 schema reads the same answer and drops the addition.
-    accepts(shared.configResponseSchema, body);
-    expect(shared.configResponseSchema.parse(body).arcgis).not.toHaveProperty('buildingShapes');
+    // One schema of the answer (P2-48a): the phase 1 fields and the addition.
+    answerCase(shared.configResponseSchema, body);
+    expect(shared).not.toHaveProperty('clientConfigSchema');
     const arcgis = body['arcgis'] as Json;
     const shapes = arcgis['buildingShapes'] as Json;
     answerCase(shared.buildingShapesConfigSchema, shapes);
-    refuses(shared.clientConfigSchema, { ...body, arcgis: without(arcgis, 'buildingShapes') });
+    refuses(shared.configResponseSchema, { ...body, arcgis: without(arcgis, 'buildingShapes') });
     refuses(shared.buildingShapesConfigSchema, without(shapes, 'portfolioMinScale'));
     refuses(shared.buildingShapesConfigSchema, { ...shapes, portfolioMinScale: 499 });
     refuses(shared.buildingShapesConfigSchema, { ...shapes, portfolioMinScale: 1_000_001 });
@@ -518,10 +517,10 @@ describe('modules: the live fields, the modules list and the overview', () => {
     expect(yaml('portfolioMaxProjects', 'maximum')).toBe(shared.BUILDING_SHAPES_MAX_PROJECTS_MAX);
     // Every required key of the YAML is a required key here, at each depth.
     expect(component('ClientConfig', 'required')).toEqual(
-      Object.keys(shared.clientConfigSchema.shape),
+      Object.keys(shared.configResponseSchema.shape),
     );
     expect(component('ClientConfig', 'properties', 'arcgis', 'required')).toEqual(
-      Object.keys(shared.clientConfigSchema.shape.arcgis.shape),
+      Object.keys(shared.configResponseSchema.shape.arcgis.shape),
     );
   });
 });
@@ -1506,7 +1505,7 @@ describe('coverage of the YAML', () => {
 
   /** The schema of every example of the YAML, by its id. `request` ids are strict; the others are answers. */
   const EXAMPLE_SCHEMAS: Record<string, z.ZodType> = {
-    'GET /v1/config 200': shared.clientConfigSchema,
+    'GET /v1/config 200': shared.configResponseSchema,
     'GET /v1/admin/integrations/health 200': shared.integrationHealthNotShownSchema,
     'GET /v1/projects 200': shared.projectLivePageSchema,
     'GET /v1/projects/{projectId} 200': shared.projectLiveDetailSchema,
