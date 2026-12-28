@@ -436,42 +436,72 @@ test('L5: the DATOMS token rules find a written token and leave the code alone',
   const deploy = read('.github/workflows/deploy-dev.yml');
   const step = /- name: Scan for secrets\n([^]*?)\n {6}- /.exec(deploy)[1];
   assert.ok(step.includes('--secret-config /trivy-secret.yaml') && !step.includes('--severity'));
-  // gitleaks, three calls, each with file, line and rule in the log and never the value (--verbose --redact):
-  //  - ci.yml: the whole history of the commit under test (full-history, HEAD), and the files of its tree;
-  //  - weekly-scan.yml: every branch and tag (full-history, --all).
-  // Nothing narrows them (no --since, no range), and each job fetches the whole history itself.
-  const job = (file, name) => {
-    const text = read(file);
-    const from = text.indexOf(`\n  ${name}:\n`);
-    assert.ok(from >= 0, `${file}: no job ${name}`);
-    const next = /\n {2}[\w-]+:\n|\n {2}#/.exec(text.slice(from + 1));
-    return text.slice(from, next ? from + 1 + next.index : undefined);
-  };
-  const scan = 'git --config /repo/.gitleaks.toml --verbose --redact --no-banner --exit-code 1';
-  const ci = job('.github/workflows/ci.yml', 'secrets');
-  assert.ok(ci.includes(`${scan}\n          --log-opts "--full-history HEAD" /repo\n`));
-  assert.ok(ci.includes('dir --config /repo/.gitleaks.toml --verbose --redact --no-banner --exit-code 1 .\n'));
-  const all = job('.github/workflows/weekly-scan.yml', 'secrets');
-  assert.ok(all.includes(`${scan}\n          --log-opts "--full-history --all" /repo\n`));
-  for (const [file, text, calls] of [
-    ['.github/workflows/ci.yml', ci, 2],
-    ['.github/workflows/weekly-scan.yml', all, 1],
+  checkSecretScans(read('.github/workflows/ci.yml'), read('.github/workflows/weekly-scan.yml'));
+  checkDailyGate(read('.github/workflows/weekly-scan.yml'));
+  checkValueAllowLists(read('.gitleaks.toml'));
+});
+
+/** The text of one job of a workflow: from its name to the next job, or to the comment above the next job. */
+function jobOf(text, name, file) {
+  const from = text.indexOf(`\n  ${name}:\n`);
+  assert.ok(from >= 0, `${file}: no job ${name}`);
+  const next = /\n {2}[\w-]+:\n|\n {2}#/.exec(text.slice(from + 1));
+  return text.slice(from, next ? from + 1 + next.index : undefined);
+}
+
+/**
+ * gitleaks, three calls, each with file, line and rule in the log and never the value (--verbose --redact), and
+ * each deaf to a `gitleaks:allow` comment in a file (--ignore-gitleaks-allow): only .gitleaks.toml allows a value.
+ *  - ci.yml: the whole history of the commit under test (full-history, HEAD), and the files of its tree;
+ *  - weekly-scan.yml: every branch and tag (full-history, --all).
+ * Nothing narrows them (no --since, no range), and each job fetches the whole history itself.
+ */
+function checkSecretScans(ciText, weeklyText) {
+  const flags = '--config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1';
+  const ci = jobOf(ciText, 'secrets', 'ci.yml');
+  assert.ok(ci.includes(`git ${flags}\n          --log-opts "--full-history HEAD" /repo\n`), 'ci.yml: the history scan');
+  assert.ok(ci.includes(`dir ${flags} .\n`), 'ci.yml: the scan of the files');
+  const all = jobOf(weeklyText, 'secrets', 'weekly-scan.yml');
+  assert.ok(all.includes(`git ${flags}\n          --log-opts "--full-history --all" /repo\n`), 'weekly-scan.yml');
+  for (const [file, text, whole, calls] of [
+    ['ci.yml', ci, ciText, 2],
+    ['weekly-scan.yml', all, weeklyText, 1],
   ]) {
     assert.match(text, /^ {10}fetch-depth: 0$/m, `${file}: the secrets job does not fetch the whole history`);
     assert.equal(text.split('gitleaks:v').length - 1, calls, `${file}: gitleaks calls in the secrets job`);
-    assert.equal(text.split('--verbose --redact').length - 1, calls, file);
+    assert.equal(text.split(flags).length - 1, calls, `${file}: a gitleaks call without the pinned flags`);
     // Outside its secrets job the file runs no gitleaks and sets no log options.
-    const whole = read(file);
     assert.equal(whole.split('gitleaks:v').length - 1, calls, `${file}: gitleaks outside the secrets job`);
     assert.equal(whole.split('--log-opts').length - 1, 1, `${file}: --log-opts`);
-    assert.doesNotMatch(text, /--since|--max-count|--no-git|--baseline|--ignore-gitleaks-allow|continue-on-error|\|\| true/, file);
+    assert.doesNotMatch(text, /--since|--max-count|--no-git|--baseline|--enable-rule|continue-on-error|\|\| true/, file);
   }
-  // The scan of every branch runs every day while the repository is public, and on the weekly schedule too.
-  const weeklyScan = read('.github/workflows/weekly-scan.yml');
-  assert.match(weeklyScan, /^ {4}- cron: '47 2 \* \* \*'$/m);
+  // The scan of every branch runs on every trigger of the file.
   assert.doesNotMatch(all, /^ {4}if:/m, 'the job secrets of weekly-scan.yml runs on every trigger');
-  assert.match(read('.gitleaks.toml'), /\[extend\]\nuseDefault = true/);
-});
+}
+
+/**
+ * weekly-scan.yml has two schedules. The daily one is for the job `secrets` alone: `audit` and `records` say so
+ * themselves, and `images` runs only after `records`. Without these lines the audit and the image scan would
+ * run every day, and after the first release the image job would sign in to Azure every day.
+ */
+function checkDailyGate(weeklyText) {
+  const daily = '47 2 * * *';
+  const crons = [...weeklyText.matchAll(/^ {4}- cron: '(.+)'$/gm)].map((m) => m[1]);
+  assert.deepEqual(crons, ['17 3 * * 1', daily]);
+  const gate = (name) => /^ {4}if: (.*)$/m.exec(jobOf(weeklyText, name, 'weekly-scan.yml'))?.[1];
+  assert.equal(gate('audit'), `\${{ github.event.schedule != '${daily}' }}`);
+  assert.equal(gate('records'), `\${{ github.ref == 'refs/heads/main' && github.event.schedule != '${daily}' }}`);
+  const images = jobOf(weeklyText, 'images', 'weekly-scan.yml');
+  assert.match(images, /^ {4}needs: records$/m);
+  assert.equal(gate('images'), "${{ needs.records.outputs.found == 'true' }}");
+  // No job besides these four, so none runs daily without a line here.
+  assert.deepEqual([...weeklyText.slice(weeklyText.indexOf('\njobs:\n')).matchAll(/^ {2}([\w-]+):$/gm)].map((m) => m[1]), [
+    'secrets',
+    'audit',
+    'records',
+    'images',
+  ]);
+}
 
 test('L11: the weekly scan reads the released digests, always from the registry of dev', () => {
   const name = (registry, app, digit) =>
@@ -594,6 +624,8 @@ function valueAllowLists(toml) {
  */
 const JWT = ['^eyJhbGciOiJSUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', '(?:c2lnbmF0dXJl)+$'].join(String.raw`\.`);
 const exact = (path) => `^${path.replaceAll('.', String.raw`\.`)}$`;
+/** The allow-lists of the four Nexus rules (`[[rules.allowlists]]`): their number. Their files are checked above. */
+const RULE_ALLOW_LISTS = 5;
 const VALUE_ALLOW_LISTS = [
   {
     rule: 'jwt',
@@ -644,12 +676,34 @@ const VALUE_ALLOW_LISTS = [
   settings: ['condition', 'description', 'paths', 'regexes', 'targetRules'],
 }));
 
-/** Fails unless the allow-lists by value of this text are exactly the copy above, and there is no older form. */
+/**
+ * Fails unless the allow-lists by value of this text are exactly the copy above, the word `allowlist` stands only in
+ * the headers that were read, and the rules of gitleaks itself are all on.
+ */
 function checkValueAllowLists(toml) {
   assert.deepEqual(valueAllowLists(toml), VALUE_ALLOW_LISTS);
-  assert.equal(toml.split('allowlists]]').length - 1 - (toml.split('[[rules.allowlists]]').length - 1), VALUE_ALLOW_LISTS.length);
-  // The old single table `[allowlist]` applies to every rule: not used.
-  assert.doesNotMatch(toml, /^[ \t]*\[[ \t]*allowlist[ \t]*\]/m);
+  // Every use of the word, in any case and any form: a header of a list by value, or of a list of a Nexus rule
+  // (read by nexusSecretRules). So an inline `allowlists = [...]`, a quoted `[["allowlists"]]`, the old table
+  // `[allowlist]` (for every rule) or a dotted key is one use too many, or a line that is not a header.
+  const uses = toml.split('\n').filter((line) => /allowlist/i.test(line));
+  assert.deepEqual(
+    uses.filter((line) => line !== '[[allowlists]]' && line !== '  [[rules.allowlists]]'),
+    [],
+    'the word allowlist outside a header',
+  );
+  assert.equal(toml.split(/allowlist/i).length - 1, uses.length, 'the word allowlist twice in a line');
+  assert.equal(uses.filter((line) => line === '[[allowlists]]').length, VALUE_ALLOW_LISTS.length);
+  assert.equal(uses.filter((line) => line === '  [[rules.allowlists]]').length, RULE_ALLOW_LISTS);
+  // [extend]: the rules of gitleaks itself, all of them (no disabledRules, no other file to extend).
+  const settings = toml.split('\n').filter((line) => !/^\s*#/.test(line));
+  const at = settings.indexOf('[extend]');
+  assert.ok(at >= 0, 'no [extend] table');
+  assert.deepEqual(settings.slice(at, at + 3), ['[extend]', 'useDefault = true', '']);
+  assert.deepEqual(
+    settings.filter((line, index) => index !== at && index !== at + 1 && /extend|useDefault|disabledRules/i.test(line)),
+    [],
+    'a second setting of [extend]',
+  );
 }
 
 test('review M1: a new, wider or longer allow-list by value fails until the copy in this file says the same', () => {
@@ -687,6 +741,76 @@ test('review M1: a new, wider or longer allow-list by value fails until the copy
     assert.notEqual(text, toml, name);
     assert.throws(() => checkValueAllowLists(text), assert.AssertionError, name);
   }
+});
+
+test('P1-GITLEAKS-PIN: the word allowlist, the [extend] table, the flags of the scans and the daily gate are pinned', () => {
+  const read = (file) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+  const [toml, ci, weekly] = ['.gitleaks.toml', '.github/workflows/ci.yml', '.github/workflows/weekly-scan.yml'].map(read);
+  checkValueAllowLists(toml);
+  checkSecretScans(ci, weekly);
+  checkDailyGate(weekly);
+  /** One change of a text: `from` must be there `times` times, and every one becomes `to`. */
+  const change = (text, from, to, times = 1) => {
+    assert.equal(text.split(from).length - 1, times, from);
+    return text.replaceAll(from, () => to);
+  };
+  const refuses = (check, cases) => {
+    for (const [name, run] of Object.entries(cases)) assert.throws(() => check(run()), assert.AssertionError, name);
+  };
+
+  // The word allowlist: every form that the reader of the headers would not see.
+  refuses(checkValueAllowLists, {
+    'an inline list for every rule': () => change(toml, '[extend]\n', "allowlists = [{ regexes = ['''.'''] }]\n\n[extend]\n"),
+    'a quoted header': () => `${toml}\n[["allowlists"]]\nregexes = ['''.''']\n`,
+    'the old table': () => `${toml}\n[allowlist]\npaths = ['''.*''']\n`,
+    'the old table, quoted and in capitals': () => `${toml}\n["Allowlist"]\npaths = ['''.*''']\n`,
+    'a dotted key': () => `${toml}\nallowlist.paths = ['''.*''']\n`,
+    'an inline list in a rule': () =>
+      change(toml, 'id = "nexus-bearer-token"\n', "id = \"nexus-bearer-token\"\nallowlists = [{ regexes = ['''.'''] }]\n"),
+    'one more list of a Nexus rule': () => `${toml}\n  [[rules.allowlists]]\n  regexes = ['''.''']\n`,
+    'a header with a comment behind it': () => `${toml}\n[[allowlists]] # all\nregexes = ['''.''']\n`,
+  });
+  // [extend]: a rule of gitleaks switched off, all of them switched off, or another base.
+  refuses(checkValueAllowLists, {
+    'a rule switched off': () => change(toml, 'useDefault = true\n', 'useDefault = true\ndisabledRules = ["jwt"]\n'),
+    'a rule switched off, as a dotted key': () => `${toml}\nextend.disabledRules = ["generic-api-key"]\n`,
+    'the rules of gitleaks off': () => change(toml, 'useDefault = true\n', 'useDefault = false\n'),
+    'no [extend]': () => change(toml, '[extend]\nuseDefault = true\n', ''),
+    'another file as the base': () => change(toml, 'useDefault = true\n', 'useDefault = true\npath = "other.toml"\n'),
+    'a second table': () => `${toml}\n[extend]\ndisabledRules = ["jwt"]\n`,
+  });
+
+  // The three calls: each one without the flag, and each one narrowed.
+  const flag = ' --ignore-gitleaks-allow';
+  const history = 'git --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow';
+  const files = 'dir --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow';
+  refuses(([a, b]) => checkSecretScans(a, b), {
+    'ci.yml, the history, hears gitleaks:allow': () => [change(ci, history, history.replace(flag, '')), weekly],
+    'ci.yml, the files, hear gitleaks:allow': () => [change(ci, files, files.replace(flag, '')), weekly],
+    'weekly-scan.yml hears gitleaks:allow': () => [ci, change(weekly, history, history.replace(flag, ''))],
+    'the flag only in a comment': () => [change(ci, files, `${files.replace(flag, '')} # --ignore-gitleaks-allow`), weekly],
+    'the value in the log': () => [change(ci, '--verbose --redact', '--verbose', 2), weekly],
+    'every branch becomes one': () => [ci, change(weekly, '--full-history --all', '--full-history HEAD')],
+    'a finding that does not fail': () => [change(ci, ' --exit-code 1 .\n', ' --exit-code 0 .\n'), weekly],
+    'a third call outside the job': () => [ci, `${weekly}\n  other:\n    steps:\n      - run: docker run x/gitleaks:v8 git --log-opts HEAD\n`],
+    'the scan of every branch on one schedule only': () => [
+      ci,
+      change(weekly, '  secrets:\n    runs-on: ubuntu-latest\n', "  secrets:\n    if: ${{ github.event.schedule == '47 2 * * *' }}\n    runs-on: ubuntu-latest\n"),
+    ],
+  });
+
+  // The daily schedule starts the job secrets and nothing else.
+  const daily = " github.event.schedule != '47 2 * * *'";
+  refuses(checkDailyGate, {
+    'audit every day': () => change(weekly, `    if: \${{${daily} }}\n`, ''),
+    'records every day': () => change(weekly, ` &&${daily} }}`, ' }}'),
+    'audit gated on another schedule': () => change(weekly, `    if: \${{${daily} }}`, "    if: ${{ github.event.schedule != '47 3 * * *' }}"),
+    'images without records': () => change(weekly, '    needs: records\n', ''),
+    'images whatever records found': () => change(weekly, "    if: ${{ needs.records.outputs.found == 'true' }}\n", ''),
+    'the daily schedule at another time': () => change(weekly, "    - cron: '47 2 * * *'", "    - cron: '47 4 * * *'"),
+    'a third schedule': () => change(weekly, "    - cron: '47 2 * * *'\n", "    - cron: '47 2 * * *'\n    - cron: '5 5 * * *'\n"),
+    'a fifth job': () => `${weekly}\n  extra:\n    runs-on: ubuntu-latest\n`,
+  });
 });
 
 test('review L2: every checkout of every workflow leaves no credential behind', () => {

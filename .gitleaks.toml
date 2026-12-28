@@ -3,7 +3,8 @@
 #     its tree;
 #   - the job `secrets` of .github/workflows/weekly-scan.yml reads every branch and tag of the repository.
 # Every finding fails the job: there is no severity filter. A finding prints the file, the line and the rule,
-# never the value (--verbose --redact).
+# never the value (--verbose --redact). A `gitleaks:allow` comment in a file allows nothing
+# (--ignore-gitleaks-allow): a value is allowed in this file only, where a reviewer sees it.
 #
 # The rules of gitleaks itself stay on. The four rules below are Nexus's own.
 # A real secret that was committed is NOT repaired by an entry here: the secret must be replaced at its
