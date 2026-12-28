@@ -15,3 +15,7 @@ docs
 
 # Local sign-in code must never be in an image (Q50, docs/12 section 6)
 apps/api/src/dev
+
+# Developer tools are never in an image (P2-60). tools/model-bench holds the only code of the repository that
+# may ask Autodesk for a write scope; tools/model-bench/test/dev-only.test.ts checks this line is here.
+tools

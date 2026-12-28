@@ -1,14 +1,30 @@
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import * as FRAGS from '@thatopen/fragments';
-import { readModelIndex, webIfcWasmDir, type ModelIndex } from './ifc-index.js';
+import {
+  readModelIndex,
+  storeyHeightMismatches,
+  webIfcWasmDir,
+  type ModelIndex,
+  type StoreyHeightMismatch,
+} from './ifc-index.js';
 import { MODELS_OUT_DIR } from './paths.js';
 
 /**
  * ROUTE B, THE ONE-TIME STEP: an IFC file becomes a Fragments file with That Open's `IfcImporter`.
  *
- * It runs in Node (the importer supports it: web-ifc's Node build reads the file), not in a browser. In the
- * product this would be a worker job that runs once for each model version.
+ * It runs in Node (the importer supports it: web-ifc's Node build reads the file), not in a browser.
+ *
+ * IN THE PRODUCT THIS IS A JOB PROCESS OF ITS OWN, started once for each model version, and NEVER code inside
+ * the poll worker: a conversion holds the whole file and several times its size in memory for seconds to
+ * minutes (the peak is in `convert.json`), and the worker's 60 second DATOMS poll and its leader lock must not
+ * wait for that or die with it. The bench does the same: one `convert` command, one process, one file.
+ *
+ * THE SAME FILE GIVES THE SAME BYTES. The importer would give every conversion a random model id; here the id
+ * is made from the SHA-256 of the IFC file, so converting a file twice gives two identical Fragments files
+ * (a test checks it). The SHA-256 of the result is the model's version: the address of the file in the browser
+ * carries it, so a cached copy can be kept for good and is never an older conversion.
  *
  * What is written for a model id, under `out/models/<id>/`:
  * - `model.frag`: the Fragments file the browser loads (compressed by the importer);
@@ -20,7 +36,13 @@ export interface ConvertRecord {
   modelId: string;
   sourceFile: string;
   sourceBytes: number;
+  /** SHA-256 of the IFC file. */
+  sourceSha256: string;
   fragBytes: number;
+  /** SHA-256 of `model.frag`: the same for every conversion of the same file with the same versions. */
+  fragSha256: string;
+  /** Storeys whose `Elevation` and placement disagree (see `storeyHeightMismatches`). Empty in a sound file. */
+  storeyHeightMismatches: StoreyHeightMismatch[];
   storeysBytes: number;
   /** The IfcImporter call alone: IFC bytes in, Fragments bytes out. */
   convertMs: number;
@@ -48,15 +70,19 @@ export async function convertIfc(
   ifcPath: string,
   modelId: string,
   onProgress?: (fraction: number) => void,
+  outRoot: string = MODELS_OUT_DIR,
 ): Promise<ConvertResult> {
   const sourceBytes = (await stat(ifcPath)).size;
   const bytes = new Uint8Array(await readFile(ifcPath));
+
+  const sourceSha256 = createHash('sha256').update(bytes).digest('hex');
 
   const importer = new FRAGS.IfcImporter();
   importer.wasm = { path: webIfcWasmDir(), absolute: true };
 
   const convertStart = performance.now();
   const frag = await importer.process({
+    id: modelGuid(sourceSha256),
     bytes,
     progressCallback: (fraction) => onProgress?.(fraction),
   });
@@ -66,7 +92,7 @@ export async function convertIfc(
   const index = await readModelIndex(bytes);
   const indexMs = Math.round(performance.now() - indexStart);
 
-  const outDir = modelOutDir(modelId);
+  const outDir = path.join(outRoot, modelId);
   await mkdir(outDir, { recursive: true });
   const storeysJson = JSON.stringify({ modelId, ...index });
   await writeFile(path.join(outDir, 'model.frag'), frag);
@@ -76,7 +102,10 @@ export async function convertIfc(
     modelId,
     sourceFile: path.basename(ifcPath),
     sourceBytes,
+    sourceSha256,
     fragBytes: frag.byteLength,
+    fragSha256: createHash('sha256').update(frag).digest('hex'),
+    storeyHeightMismatches: storeyHeightMismatches(index),
     storeysBytes: Buffer.byteLength(storeysJson),
     convertMs,
     indexMs,
@@ -92,6 +121,18 @@ export async function convertIfc(
   };
   await writeFile(path.join(outDir, 'convert.json'), JSON.stringify(record, null, 2));
   return { record, index, outDir };
+}
+
+/** A model id in the shape of a UUID, made from the file's hash: the same file, the same id. */
+export function modelGuid(sourceSha256: string): string {
+  const hex = sourceSha256.slice(0, 32);
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20, 32),
+  ].join('-');
 }
 
 async function installedVersion(packageName: string): Promise<string> {

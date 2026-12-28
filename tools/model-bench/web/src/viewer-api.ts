@@ -55,7 +55,10 @@ export interface ViewerHost {
    * for a moment that was only recognised later (a model is "loaded" once nothing has changed for some frames).
    */
   mark(name: BenchMark, detail?: string, at?: number): void;
-  /** How long the lift takes. Zero skips the animation. */
+  /**
+   * How long the lift takes. Zero skips the animation: the storeys above are hidden at once (clip and hide).
+   * The page sets it before each cut.
+   */
   animationMs: number;
   log(message: string): void;
 }
@@ -64,6 +67,12 @@ export interface BenchViewer {
   readonly route: RouteId;
   /** The viewer library and its version, for the results. */
   readonly engine: string;
+  /**
+   * The settings that decide how much the viewer draws per frame (antialiasing, pixel ratio, shadows,
+   * progressive drawing), as they are after `load()`. Both viewers are set as alike as they allow, and what is
+   * left differs is written here, into every result.
+   */
+  settings(): Record<string, string>;
   /** Resolves when the whole model is loaded and drawn. Marks the first two moments on the way. */
   load(): Promise<void>;
   storeys(): readonly BenchStorey[];
@@ -76,10 +85,34 @@ export interface BenchViewer {
   orbit(ms: number): Promise<OrbitStats>;
 }
 
-export async function fetchJson<T>(url: string): Promise<T> {
-  const response = await fetch(url);
+/** The background of the viewer area in both viewers and on the page (Innovo slate). The pixel check knows it. */
+export const VIEWER_BACKGROUND = { r: 0x12, g: 0x20, b: 0x23, hex: 0x122023 } as const;
+
+/** A request of the page never waits for ever: after `timeoutMs` it fails. */
+export async function fetchJson<T>(url: string, timeoutMs = 30_000): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  } catch {
+    throw new Error(`${url} gave no answer`);
+  }
   if (!response.ok) throw new Error(`${url} answered ${response.status}`);
   return (await response.json()) as T;
+}
+
+/** The size and the centre of a box, in any three.js: the Autodesk viewer's own copy is too old for `getSize`. */
+export function boxSize<V>(box: unknown, target: V): V {
+  const any = box as { getSize?: (v: V) => V; size?: (v: V) => V };
+  if (typeof any.getSize === 'function') return any.getSize(target);
+  if (typeof any.size === 'function') return any.size(target);
+  throw new Error('This three.js has no way to read the size of a box.');
+}
+
+export function boxCenter<V>(box: unknown, target: V): V {
+  const any = box as { getCenter?: (v: V) => V; center?: (v: V) => V };
+  if (typeof any.getCenter === 'function') return any.getCenter(target);
+  if (typeof any.center === 'function') return any.center(target);
+  throw new Error('This three.js has no way to read the centre of a box.');
 }
 
 /** Waits for `count` animation frames: after two, what was drawn before the call is on screen. */

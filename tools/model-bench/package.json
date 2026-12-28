@@ -11,6 +11,7 @@
     "models:fetch": "tsc -p tsconfig.build.json && node .cli-build/src/cli/fetch-models.js",
     "convert": "tsc -p tsconfig.build.json && node .cli-build/src/cli/convert.js",
     "aps:prepare": "tsc -p tsconfig.build.json && node .cli-build/src/cli/aps-prepare.js",
+    "aps:ifc-export": "tsc -p tsconfig.build.json && node .cli-build/src/cli/aps-ifc-export.js",
     "serve": "pnpm run build && node .cli-build/src/cli/serve.js",
     "bench": "pnpm run build && node .cli-build/src/cli/bench.js",
     "smoke": "pnpm run build && node .cli-build/src/cli/smoke.js"

@@ -16,7 +16,7 @@ import {
  * for an element's properties.
  *
  * The address chooses what is shown: `?model=<id>&route=a|b`, and optionally `&anim=<ms>` (how long the lift
- * takes; 0 turns it off) and `&urn=<urn>` (route A on a URN that is not in the bench's own list, such as a real
+ * takes when a person clicks a floor; 0 turns it off) and `&urn=<urn>` (route A on a URN that is not in the bench's own list, such as a real
  * Forma model). Changing the model or the route loads the page again, so every load starts from nothing.
  *
  * `window.__bench` is what the measurement runner drives. It does only what a person can do with the controls.
@@ -35,7 +35,16 @@ interface BenchApi {
   floors: number;
   /** The floor a measurement run cuts (the lowest with elements and a storey above). -1 when there is none. */
   benchFloor: number;
-  cutFloor(index: number): Promise<number>;
+  /** The viewer's quality settings, for the results. */
+  settings: Record<string, string>;
+  /** The number of the storey with this name (case ignored), or of this number in the list. -1: no such storey. */
+  findFloor(wanted: string): number;
+  floorName(index: number): string | null;
+  /**
+   * Cuts a floor with a lift animation of `animationMs` (0: clip and hide at once). Answers when the click
+   * happened, on the clock of the browser's frames, and how long the viewer says the cut took.
+   */
+  cutFloor(index: number, animationMs?: number): Promise<{ startEpochMs: number; ms: number }>;
   showAll(): Promise<void>;
   orbit(ms: number): Promise<OrbitStats>;
   pick(x: number, y: number): Promise<PickedElement | null>;
@@ -61,6 +70,7 @@ const propsEl = $('props');
 const viewEl = $('view');
 
 let viewer: BenchViewer | null = null;
+let host: ViewerHost | null = null;
 let busy = false;
 
 const api: BenchApi = {
@@ -72,10 +82,23 @@ const api: BenchApi = {
   marks: {},
   floors: 0,
   benchFloor: -1,
-  cutFloor: async (index) => {
-    const start = performance.now();
-    await cutFloor(index);
-    return performance.now() - start;
+  settings: {},
+  findFloor: (wanted) => {
+    const storeys = need().storeys();
+    const text = wanted.trim();
+    if (/^\d+$/.test(text)) return Number(text) < storeys.length ? Number(text) : -1;
+    return storeys.findIndex((storey) => storey.name?.toLowerCase() === text.toLowerCase());
+  },
+  floorName: (index) => need().storeys()[index]?.name ?? null,
+  cutFloor: async (index, ms) => {
+    if (host && ms !== undefined) host.animationMs = ms;
+    try {
+      const start = performance.now();
+      await cutFloor(index);
+      return { startEpochMs: performance.timeOrigin + start, ms: performance.now() - start };
+    } finally {
+      if (host) host.animationMs = animationMs;
+    }
   },
   showAll: () => showAll(),
   orbit: (ms) => need().orbit(ms),
@@ -261,7 +284,7 @@ async function start(): Promise<void> {
     throw new Error(`There is no model "${modelId}". Run "convert" for it first.`);
   }
 
-  const host: ViewerHost = {
+  host = {
     container: viewEl,
     modelId,
     version: current?.version ?? '',
@@ -276,6 +299,7 @@ async function start(): Promise<void> {
       : await (await import('./route-b')).createRouteB(host);
   api.engine = viewer.engine;
   await viewer.load();
+  api.settings = viewer.settings();
   api.ready = true;
   api.floors = viewer.storeys().length;
   api.benchFloor = benchFloorIndex(viewer.storeys());

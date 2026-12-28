@@ -210,3 +210,48 @@ function siScale(unit: Line): number | null {
   if (prefix === null) return 1;
   return typeof prefix === 'string' ? (SI_PREFIX[prefix] ?? null) : null;
 }
+
+/** One storey whose two heights in the file do not agree. */
+export interface StoreyHeightMismatch {
+  expressId: number;
+  name: string | null;
+  elevationM: number;
+  placementZM: number;
+  /** `placementZM − elevationM`, in metres. */
+  differenceM: number;
+}
+
+/** Heights that differ by less than this are the same height (rounding in the file). */
+export const STOREY_HEIGHT_TOLERANCE_M = 0.01;
+
+/**
+ * THE PLACEMENT AGAINST THE ELEVATION. A storey says where it is twice: in its `Elevation` attribute and in its
+ * own placement. Both are turned into metres with the file's length unit, so in a sound file they agree. They
+ * differ when a file was written with one of them in another unit (millimetres in one, metres in the other), or
+ * when the authoring tool keeps `Elevation` relative to a datum of its own.
+ *
+ * The floor cut uses the placement, because that is where the geometry is. This check does not change a number
+ * and does not pick a winner: it lists the storeys that disagree, so a person looks before the cut is trusted.
+ * A storey with only one of the two heights cannot disagree and is not listed.
+ */
+export function storeyHeightMismatches(
+  index: Pick<ModelIndex, 'storeys'>,
+  toleranceM: number = STOREY_HEIGHT_TOLERANCE_M,
+): StoreyHeightMismatch[] {
+  const found: StoreyHeightMismatch[] = [];
+  for (const storey of index.storeys) {
+    const { elevationM, placementZM } = storey;
+    if (elevationM === null || placementZM === null) continue;
+    const differenceM = Math.round((placementZM - elevationM) * 1e6) / 1e6;
+    if (Math.abs(differenceM) > toleranceM) {
+      found.push({
+        expressId: storey.expressId,
+        name: storey.name,
+        elevationM,
+        placementZM,
+        differenceM,
+      });
+    }
+  }
+  return found;
+}

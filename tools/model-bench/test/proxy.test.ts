@@ -52,7 +52,7 @@ function throughProxy(
   });
 }
 
-describe('the slow-network proxy of the "mid phone" profile', () => {
+describe('the proxy every measurement run goes through', () => {
   it('passes a plain request on unchanged, slowed to the download rate and the round-trip time', async () => {
     const answer = await throughProxy(`http://127.0.0.1:${originPort}/models/demo/model.frag?v=1`);
     expect(answer.status).toBe(200);
@@ -61,6 +61,22 @@ describe('the slow-network proxy of the "mid phone" profile', () => {
     // 400 ms of transfer and 100 ms of delay, less the first slice, with room for a busy machine.
     expect(answer.ms).toBeGreaterThan(400);
     expect(answer.ms).toBeLessThan(5000);
+  });
+
+  it('counts the bytes that crossed, by host, and starts again from nothing when asked', async () => {
+    proxy.resetUsage();
+    expect(proxy.usage()).toEqual({});
+    await throughProxy(`http://127.0.0.1:${originPort}/one`);
+    const host = `127.0.0.1:${originPort}`;
+    expect(proxy.usage()).toEqual({ [host]: { down: PAYLOAD.length, up: 0 } });
+    await throughProxy(`http://127.0.0.1:${originPort}/two`);
+    expect(proxy.usage()[host]?.down).toBe(2 * PAYLOAD.length);
+    // What `usage()` gives is a copy: changing it changes nothing.
+    const copy = proxy.usage();
+    (copy[host] as { down: number }).down = 0;
+    expect(proxy.usage()[host]?.down).toBe(2 * PAYLOAD.length);
+    proxy.resetUsage();
+    expect(proxy.usage()).toEqual({});
   });
 
   it('shares one budget between connections: two downloads take about twice as long as one', async () => {
@@ -75,6 +91,7 @@ describe('the slow-network proxy of the "mid phone" profile', () => {
 
   it('tunnels a CONNECT (HTTPS, WebSocket) byte for byte, after one round trip', async () => {
     const { hostname, port } = new URL(proxy.url);
+    proxy.resetUsage();
     const start = performance.now();
     const text = await new Promise<string>((resolve, reject) => {
       const socket = connect(Number(port), hostname, () => {
@@ -102,6 +119,11 @@ describe('the slow-network proxy of the "mid phone" profile', () => {
     });
     expect(text.startsWith('HTTP/1.1 200')).toBe(true);
     expect(text.length).toBeGreaterThan(PAYLOAD.length);
+    // A tunnel is counted in both directions, as the bytes it carried: the request up, the whole answer down.
+    const tunnel = proxy.usage()[`127.0.0.1:${originPort}`];
+    expect(tunnel?.down).toBe(text.length);
+    expect(tunnel?.up).toBeGreaterThan(40);
+    expect(tunnel?.up).toBeLessThan(200);
   });
 
   it('refuses what is not a proxy request', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readModelIndex } from '../src/lib/ifc-index.js';
+import { readModelIndex, storeyHeightMismatches } from '../src/lib/ifc-index.js';
 
 /**
  * A hand-written IFC file with no geometry: a project, its length unit, a building and three storeys.
@@ -88,5 +88,42 @@ describe('the floor list of an IFC file', () => {
     const feet = await readModelIndex(ifc(FEET, THREE_STOREYS));
     expect(feet.lengthUnitM).toBeCloseTo(0.3048);
     expect(feet.storeys.find((s) => s.name === 'L2')?.elevationM).toBeCloseTo(1097.28);
+  });
+});
+
+describe('the placement against the elevation of a storey', () => {
+  it('finds nothing in a sound millimetre file: both heights become the same metres', async () => {
+    const index = await readModelIndex(ifc(MILLIMETRES, THREE_STOREYS));
+    expect(index.storeys.find((s) => s.name === 'L2')).toMatchObject({
+      elevationM: 3.6,
+      placementZM: 3.6,
+    });
+    expect(storeyHeightMismatches(index)).toEqual([]);
+  });
+
+  it('lists a storey of a millimetre file whose Elevation was written in metres', async () => {
+    // L2 is placed at 3600 (mm) but says Elevation 3.6: a file with one of the two in another unit.
+    const mixed = THREE_STOREYS.replace(',.ELEMENT.,3600.);', ',.ELEMENT.,3.6);');
+    expect(mixed).not.toBe(THREE_STOREYS);
+    const index = await readModelIndex(ifc(MILLIMETRES, mixed));
+    const found = storeyHeightMismatches(index);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ name: 'L2', elevationM: 0.004, placementZM: 3.6 });
+    expect(found[0]?.differenceM).toBeCloseTo(3.596);
+    // The check lists; it changes no number and picks no winner.
+    expect(index.storeys.find((s) => s.name === 'L2')?.placementZM).toBe(3.6);
+  });
+
+  it('lists a storey whose Elevation is relative to another datum, and skips one with a single height', async () => {
+    const datum = THREE_STOREYS.replace(',.ELEMENT.,0.);', ',.ELEMENT.,-450.);');
+    const index = await readModelIndex(ifc(MILLIMETRES, datum));
+    expect(storeyHeightMismatches(index).map((s) => [s.name, s.differenceM])).toEqual([
+      ['L1', 0.45],
+    ]);
+    // The storey with no elevation and no placement cannot disagree with itself.
+    expect(storeyHeightMismatches(index).some((s) => s.expressId === 52)).toBe(false);
+    // A difference inside the tolerance (rounding in the file) is the same height.
+    const rounding = THREE_STOREYS.replace(',.ELEMENT.,3600.);', ',.ELEMENT.,3604.);');
+    expect(storeyHeightMismatches(await readModelIndex(ifc(MILLIMETRES, rounding)))).toEqual([]);
   });
 });

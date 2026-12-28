@@ -1,5 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { request } from 'node:http';
+import { createHash, X509Certificate } from 'node:crypto';
+import { connect as connectHttp2 } from 'node:http2';
+import { request } from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { brotliDecompressSync } from 'node:zlib';
@@ -14,7 +16,10 @@ interface Answer {
   body: Buffer;
 }
 
-/** A raw request, so the test controls the Host header and the path exactly as sent. */
+/**
+ * A raw HTTPS request (HTTP/1.1), so the test controls the Host header and the path exactly as sent.
+ * It trusts the server's own certificate and nothing else.
+ */
 function get(
   server: BenchServer,
   rawPath: string,
@@ -26,6 +31,8 @@ function get(
     const req = request(
       {
         host: '127.0.0.1',
+        servername: 'localhost',
+        ca: server.certPem,
         port,
         path: rawPath,
         method,
@@ -163,7 +170,15 @@ describe("the bench's own server", () => {
       id: string;
       hasFragments: boolean;
       hasUrn: boolean;
+      version: string;
     }[];
+    // The version is what the file is (its SHA-256), not when it was written.
+    expect(list[0]?.version).toBe(
+      createHash('sha256')
+        .update(Buffer.from([1, 2, 3, 4]))
+        .digest('hex')
+        .slice(0, 16),
+    );
     expect(list.map((m) => [m.id, m.hasFragments, m.hasUrn])).toEqual([
       ['demo', true, true],
       ['urn-only', false, true],
@@ -172,6 +187,8 @@ describe("the bench's own server", () => {
       urn: 'dXJuOmFiYw',
       region: 'EMEA',
       format: 'svf2',
+      // Not written by `aps:prepare`: how Autodesk converted it is not known, and is not guessed.
+      conversionMethod: null,
     });
     expect((await get(server, '/api/models/urn-only/aps')).status).toBe(404);
     expect((await get(server, '/api/models/..%2F..%2Fx/aps')).status).toBe(404);
@@ -215,6 +232,91 @@ describe("the bench's own server", () => {
       const answer = await get(one, '/api/aps/token');
       expect(answer.status).toBe(502);
       expect(answer.body.toString()).toBe('{"error":"aps_token_failed","status":401}');
+    } finally {
+      await one.close();
+    }
+  });
+
+  it('serves HTTPS with a certificate of its own, made at start and different every time', async () => {
+    expect(server.url).toMatch(/^https:\/\/localhost:\d+$/);
+    const certificate = new X509Certificate(server.certPem);
+    expect(certificate.subject).toBe('CN=localhost');
+    expect(certificate.subjectAltName).toBe('DNS:localhost, IP Address:127.0.0.1');
+    expect(certificate.verify(certificate.publicKey)).toBe(true);
+    expect(new Date(certificate.validTo).getTime() - Date.now()).toBeLessThan(8 * 24 * 3600 * 1000);
+    expect(server.spkiSha256).toBe(
+      createHash('sha256')
+        .update(certificate.publicKey.export({ type: 'spki', format: 'der' }))
+        .digest('base64'),
+    );
+    expect(withAps.certPem).not.toBe(server.certPem);
+    expect(withAps.spkiSha256).not.toBe(server.spkiSha256);
+    // A client that trusts another certificate is refused.
+    await expect(
+      get({ ...server, certPem: withAps.certPem } as BenchServer, '/'),
+    ).rejects.toThrow();
+  });
+
+  it('speaks HTTP/2 to a client that asks for it, with the same rules', async () => {
+    const session = connectHttp2(server.url, { ca: server.certPem });
+    const ask = (headers: Record<string, string>) =>
+      new Promise<{ status: number; encoding: unknown; body: Buffer }>((resolve, reject) => {
+        const stream = session.request(headers);
+        const chunks: Buffer[] = [];
+        let status = 0;
+        let encoding: unknown;
+        stream.on('response', (answer) => {
+          status = Number(answer[':status']);
+          encoding = answer['content-encoding'];
+        });
+        stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+        stream.on('end', () => resolve({ status, encoding, body: Buffer.concat(chunks) }));
+        stream.on('error', reject);
+        stream.end();
+      });
+    try {
+      const asset = await ask({ ':path': '/assets/app-abc123.js', 'accept-encoding': 'br' });
+      expect(asset.status).toBe(200);
+      expect(asset.encoding).toBe('br');
+      expect(brotliDecompressSync(asset.body).toString()).toBe(script);
+      const frag = await ask({ ':path': '/models/demo/model.frag?v=1' });
+      expect([...frag.body]).toEqual([1, 2, 3, 4]);
+      expect((await ask({ ':path': '/', ':method': 'POST' })).status).toBe(405);
+      expect((await ask({ ':path': '/', ':authority': 'evil.example' })).status).toBe(403);
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('compresses every text file before the first request when asked to (prewarm)', async () => {
+    await server.prewarm();
+    const started = performance.now();
+    const asset = await get(server, '/assets/app-abc123.js', { 'accept-encoding': 'br' });
+    expect(asset.headers['content-encoding']).toBe('br');
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it('asks Autodesk for a fresh token when the page says the old one was refused, not more than once in a while', async () => {
+    const counting = fakeAps();
+    const one = await startBenchServer({
+      port: 0,
+      webDir: path.join(root, 'web'),
+      modelsDir: path.join(root, 'models'),
+      aps: new ApsClient(
+        { clientId: 'id', clientSecret: 'secret-value' },
+        { fetch: counting.fetch },
+      ),
+    });
+    try {
+      await get(one, '/api/aps/token');
+      await get(one, '/api/aps/token');
+      expect(counting.requests).toHaveLength(1);
+      expect((await get(one, '/api/aps/token?fresh=1')).status).toBe(200);
+      expect(counting.requests).toHaveLength(2);
+      // A page that keeps asking does not make the bench hammer Autodesk.
+      await get(one, '/api/aps/token?fresh=1');
+      await get(one, '/api/aps/token?fresh=1');
+      expect(counting.requests).toHaveLength(2);
     } finally {
       await one.close();
     }

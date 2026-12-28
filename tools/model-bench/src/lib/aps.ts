@@ -34,7 +34,19 @@ export const VIEWER_SCOPE = 'viewables:read';
 /** What `prepare` needs: make a bucket, write the file into it, start and read the conversion. */
 export const PREPARE_SCOPES = ['bucket:create', 'bucket:read', 'data:read', 'data:write'] as const;
 
+/** What `exportIfc` needs: start one more derivative of a model that exists, and read it. */
+export const EXPORT_SCOPES = ['data:read', 'data:write'] as const;
+
 export type ApsRegion = 'US' | 'EMEA';
+
+/**
+ * Which IFC loader Autodesk uses for an SVF2 conversion (`advanced.conversionMethod` of the job). Autodesk's
+ * default is `legacy` (the Navisworks loader) and it recommends `v4`. The loaders give different trees, names
+ * and geometry, so the bench never leaves it to the default: it sets one and writes it into the result.
+ */
+export const CONVERSION_METHODS = ['legacy', 'modern', 'v3', 'v4'] as const;
+export type ConversionMethod = (typeof CONVERSION_METHODS)[number];
+export const DEFAULT_CONVERSION_METHOD: ConversionMethod = 'v4';
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -79,6 +91,49 @@ export function readApsCredentials(
   return { clientId, clientSecret };
 }
 
+/**
+ * READS THE CREDENTIALS ONCE AND TAKES THEM OUT OF THE ENVIRONMENT. Every `APS_*` variable is deleted from
+ * `env` (the process's own, by default), whether or not the pair was complete. After this call the secret is in
+ * the returned object only: a child process (the browser, a build tool) cannot inherit it, and a dump of the
+ * environment cannot show it. Every command of the bench calls this first and never reads `APS_*` again.
+ */
+export function takeApsCredentials(
+  env: Record<string, string | undefined> = process.env,
+): ApsCredentials {
+  try {
+    return readApsCredentials(env);
+  } finally {
+    for (const name of Object.keys(env)) {
+      if (name.toUpperCase().startsWith('APS_')) delete env[name];
+    }
+  }
+}
+
+/** The same without an error: `null` when the pair is not complete. The variables are deleted either way. */
+export function takeApsClient(
+  env: Record<string, string | undefined> = process.env,
+): ApsClient | null {
+  try {
+    return new ApsClient(takeApsCredentials(env));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * An environment for a child process with no `APS_*` variable in it. The browser of a measurement run is
+ * started with this, so even a caller that forgot `takeApsCredentials` hands it nothing.
+ */
+export function withoutApsVariables(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (value !== undefined && !name.toUpperCase().startsWith('APS_')) clean[name] = value;
+  }
+  return clean;
+}
+
 /** The URN of an object as the Model Derivative service and the viewer want it: base64url, no padding. */
 export function toUrn(objectId: string): string {
   return Buffer.from(objectId, 'utf8').toString('base64url');
@@ -92,26 +147,56 @@ export function benchBucketKey(clientId: string): string {
   return `model-bench-${createHash('sha256').update(clientId).digest('hex').slice(0, 16)}`;
 }
 
+export interface ManifestDerivative {
+  outputType: string;
+  status: string;
+  progress: string;
+  /** The files of this derivative that can be downloaded, by their own URN. */
+  files: { urn: string; role: string; mime: string }[];
+}
+
 export interface ManifestState {
   /** `pending`, `inprogress`, `success`, `failed` or `timeout`, as Autodesk reports it. `missing` for a 404. */
   status: string;
   progress: string;
+  derivatives: ManifestDerivative[];
 }
 
-const PART_BYTES = 20 * 1024 * 1024;
+/** Autodesk gives at most this many signed addresses in one answer. */
+const URLS_PER_REQUEST = 25;
+const DEFAULT_PART_BYTES = 20 * 1024 * 1024;
+
+export interface ApsClientOptions {
+  fetch?: FetchLike;
+  baseUrl?: string;
+  /** Every call to Autodesk's API ends after this long (default one minute). */
+  requestTimeoutMs?: number;
+  /** One part of an upload, or one download, may take this long (default fifteen minutes). */
+  transferTimeoutMs?: number;
+  /** The size of one part of an upload (default 20 MB; at least 5 MB at Autodesk, except the last). */
+  partBytes?: number;
+}
 
 export class ApsClient {
   readonly #clientId: string;
   readonly #clientSecret: string;
   readonly #fetch: FetchLike;
   readonly #baseUrl: string;
+  readonly #requestTimeoutMs: number;
+  readonly #transferTimeoutMs: number;
+  readonly #partBytes: number;
   #viewerToken: { token: ApsToken; expiresAt: number } | null = null;
+  /** Tokens for the API calls of this process, by scope list. Never handed out. */
+  readonly #apiTokens = new Map<string, ApsToken>();
 
-  constructor(credentials: ApsCredentials, options: { fetch?: FetchLike; baseUrl?: string } = {}) {
+  constructor(credentials: ApsCredentials, options: ApsClientOptions = {}) {
     this.#clientId = credentials.clientId;
     this.#clientSecret = credentials.clientSecret;
     this.#fetch = options.fetch ?? ((url, init) => fetch(url, init));
     this.#baseUrl = options.baseUrl ?? APS_BASE_URL;
+    this.#requestTimeoutMs = options.requestTimeoutMs ?? 60_000;
+    this.#transferTimeoutMs = options.transferTimeoutMs ?? 15 * 60_000;
+    this.#partBytes = options.partBytes ?? DEFAULT_PART_BYTES;
   }
 
   /** Nothing of this object is printed by `console.log`, `JSON.stringify` or an inspector. */
@@ -155,33 +240,32 @@ export class ApsClient {
 
   /**
    * The token the bench page gives to the Autodesk viewer: `viewables:read` only. It is reused until five minutes
-   * before it ends, so opening the page many times does not ask Autodesk many times.
+   * before it ends, so opening the page many times does not ask Autodesk many times. `fresh` drops the kept one
+   * first: the page asks for that when Autodesk refused the token it had.
    */
-  async viewerToken(now: () => number = Date.now): Promise<ApsToken> {
-    const cached = this.#viewerToken;
+  async viewerToken(now: () => number = Date.now, fresh = false): Promise<ApsToken> {
+    const cached = fresh ? null : this.#viewerToken;
     if (cached && cached.expiresAt - now() > 5 * 60_000) {
       return {
         access_token: cached.token.access_token,
         expires_in: Math.floor((cached.expiresAt - now()) / 1000),
       };
     }
+    this.#viewerToken = null;
     const token = await this.token([VIEWER_SCOPE]);
     this.#viewerToken = { token, expiresAt: now() + token.expires_in * 1000 };
     return token;
   }
 
   /** Makes the bench's transient bucket (Autodesk deletes its files after 24 hours). An existing one is fine. */
-  async ensureBucket(token: ApsToken, region: ApsRegion): Promise<void> {
-    const response = await this.#send(
+  async ensureBucket(region: ApsRegion): Promise<void> {
+    const response = await this.#api(
+      PREPARE_SCOPES,
       'bucket',
       `${this.#baseUrl}/oss/v2/buckets`,
       {
         method: 'POST',
-        headers: {
-          authorization: `Bearer ${token.access_token}`,
-          'content-type': 'application/json',
-          'x-ads-region': region,
-        },
+        headers: { 'content-type': 'application/json', 'x-ads-region': region },
         body: JSON.stringify({ bucketKey: this.bucketKey, policyKey: 'transient' }),
       },
       [409],
@@ -189,53 +273,73 @@ export class ApsClient {
     await response.arrayBuffer();
   }
 
-  /** Uploads a file in parts through signed addresses. Returns the object's id (`urn:adsk.objects:…`). */
+  /**
+   * Uploads a file in parts through signed addresses. Returns the object's id (`urn:adsk.objects:…`).
+   *
+   * Autodesk signs at most 25 addresses per request, and an address lives one hour at most. So the addresses
+   * are asked for 25 parts at a time, just before those parts are sent (`firstPart`, and the `uploadKey` of
+   * the first answer on every later request). With 20 MB parts that is every 500 MB of the file.
+   */
   async upload(
-    token: ApsToken,
     objectKey: string,
     filePath: string,
     onProgress?: (fraction: number) => void,
   ): Promise<string> {
     const size = (await stat(filePath)).size;
-    const parts = Math.max(1, Math.ceil(size / PART_BYTES));
+    const partBytes = this.#partBytes;
+    const parts = Math.max(1, Math.ceil(size / partBytes));
     const object = `${this.#baseUrl}/oss/v2/buckets/${this.bucketKey}/objects/${encodeURIComponent(objectKey)}/signeds3upload`;
-    const auth = { authorization: `Bearer ${token.access_token}` };
-
-    const signed = (await this.#json(
-      'upload (signed addresses)',
-      await this.#send(
-        'upload (signed addresses)',
-        `${object}?parts=${parts}&firstPart=1&minutesExpiration=60`,
-        { headers: auth },
-      ),
-    )) as { uploadKey?: unknown; urls?: unknown };
-    const urls = Array.isArray(signed.urls) ? signed.urls : [];
-    if (typeof signed.uploadKey !== 'string' || urls.length !== parts) {
-      throw new ApsError(
-        'upload (signed addresses)',
-        null,
-        'Autodesk: the upload answer has an unexpected shape.',
-      );
-    }
+    let uploadKey: string | null = null;
 
     const handle = await open(filePath, 'r');
     try {
-      for (let part = 0; part < parts; part++) {
-        const url: unknown = urls[part];
-        if (typeof url !== 'string' || !url.startsWith('https://')) {
-          throw new ApsError(
-            'upload (part)',
-            null,
-            'Autodesk: a signed address is not an https address.',
-          );
+      for (let first = 0; first < parts; first += URLS_PER_REQUEST) {
+        const count = Math.min(URLS_PER_REQUEST, parts - first);
+        const query = new URLSearchParams({
+          parts: String(count),
+          firstPart: String(first + 1),
+          minutesExpiration: '60',
+        });
+        if (uploadKey !== null) query.set('uploadKey', uploadKey);
+        const step = 'upload (signed addresses)';
+        const signed = (await this.#json(
+          step,
+          await this.#api(PREPARE_SCOPES, step, `${object}?${query.toString()}`, {}),
+        )) as { uploadKey?: unknown; urls?: unknown };
+        const urls = Array.isArray(signed.urls) ? signed.urls : [];
+        if (
+          typeof signed.uploadKey !== 'string' ||
+          urls.length !== count ||
+          (uploadKey !== null && signed.uploadKey !== uploadKey)
+        ) {
+          throw new ApsError(step, null, 'Autodesk: the upload answer has an unexpected shape.');
         }
-        const length = Math.min(PART_BYTES, size - part * PART_BYTES);
-        const chunk = Buffer.alloc(length);
-        await handle.read(chunk, 0, length, part * PART_BYTES);
-        // A signed address carries its own permission: no token goes to the storage host.
-        const response = await this.#send('upload (part)', url, { method: 'PUT', body: chunk });
-        await response.arrayBuffer();
-        onProgress?.((part + 1) / parts);
+        uploadKey = signed.uploadKey;
+
+        for (let i = 0; i < count; i++) {
+          const part = first + i;
+          const url: unknown = urls[i];
+          if (typeof url !== 'string' || !url.startsWith('https://')) {
+            throw new ApsError(
+              'upload (part)',
+              null,
+              'Autodesk: a signed address is not an https address.',
+            );
+          }
+          const length = Math.min(partBytes, size - part * partBytes);
+          const chunk = Buffer.alloc(length);
+          await handle.read(chunk, 0, length, part * partBytes);
+          // A signed address carries its own permission: no token goes to the storage host.
+          const response = await this.#send(
+            'upload (part)',
+            url,
+            { method: 'PUT', body: chunk },
+            [],
+            this.#transferTimeoutMs,
+          );
+          await response.arrayBuffer();
+          onProgress?.((part + 1) / parts);
+        }
       }
     } finally {
       await handle.close();
@@ -243,10 +347,10 @@ export class ApsClient {
 
     const done = (await this.#json(
       'upload (complete)',
-      await this.#send('upload (complete)', object, {
+      await this.#api(PREPARE_SCOPES, 'upload (complete)', object, {
         method: 'POST',
-        headers: { ...auth, 'content-type': 'application/json' },
-        body: JSON.stringify({ uploadKey: signed.uploadKey }),
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ uploadKey }),
       }),
     )) as { objectId?: unknown };
     if (typeof done.objectId !== 'string') {
@@ -259,22 +363,33 @@ export class ApsClient {
     return done.objectId;
   }
 
-  /** Starts ONE conversion to SVF2 with the 3D view. */
-  async startConversion(token: ApsToken, urn: string, region: ApsRegion): Promise<void> {
-    const response = await this.#send(
+  /**
+   * Starts ONE conversion of an uploaded IFC file to SVF2 with the 3D view, with the IFC loader named.
+   * `force` (`x-ads-force: true`) makes Autodesk throw away the manifest it has: needed after a conversion that
+   * failed, which Autodesk would otherwise answer with the old failure. Only ever used on the bench's own files.
+   */
+  async startConversion(
+    urn: string,
+    region: ApsRegion,
+    options: { method: ConversionMethod; force?: boolean },
+  ): Promise<void> {
+    const response = await this.#api(
+      PREPARE_SCOPES,
       'conversion',
       `${this.#derivativeBase(region)}/designdata/job`,
       {
         method: 'POST',
         headers: {
-          authorization: `Bearer ${token.access_token}`,
           'content-type': 'application/json',
+          ...(options.force ? { 'x-ads-force': 'true' } : {}),
         },
         body: JSON.stringify({
           input: { urn },
           output: {
             destination: { region: region === 'EMEA' ? 'emea' : 'us' },
-            formats: [{ type: 'svf2', views: ['3d'] }],
+            formats: [
+              { type: 'svf2', views: ['3d'], advanced: { conversionMethod: options.method } },
+            ],
           },
         }),
       },
@@ -282,29 +397,165 @@ export class ApsClient {
     await response.arrayBuffer();
   }
 
-  async manifest(token: ApsToken, urn: string, region: ApsRegion): Promise<ManifestState> {
-    const response = await this.#send(
+  /**
+   * THE RVT TO IFC SPIKE (Q558): asks Autodesk for ONE more derivative, an IFC file, of a model it already holds
+   * (a Revit file version). It is never forced: forcing would delete the derivatives the model already has,
+   * the SVF2 that Forma made among them. `exportSettingName` is one of the IFC export settings saved in the Revit
+   * file; without it Autodesk uses its default.
+   */
+  async startIfcExport(urn: string, region: ApsRegion, exportSettingName?: string): Promise<void> {
+    const response = await this.#api(
+      EXPORT_SCOPES,
+      'IFC export',
+      `${this.#derivativeBase(region)}/designdata/job`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          input: { urn },
+          output: {
+            destination: { region: region === 'EMEA' ? 'emea' : 'us' },
+            formats: [
+              { type: 'ifc', ...(exportSettingName ? { advanced: { exportSettingName } } : {}) },
+            ],
+          },
+        }),
+      },
+    );
+    await response.arrayBuffer();
+  }
+
+  async manifest(
+    urn: string,
+    region: ApsRegion,
+    scopes: readonly string[] = PREPARE_SCOPES,
+  ): Promise<ManifestState> {
+    const response = await this.#api(
+      scopes,
       'manifest',
       `${this.#derivativeBase(region)}/designdata/${urn}/manifest`,
-      { headers: { authorization: `Bearer ${token.access_token}` } },
+      {},
       [404],
     );
     if (response.status === 404) {
       await response.arrayBuffer();
-      return { status: 'missing', progress: '' };
+      return { status: 'missing', progress: '', derivatives: [] };
     }
     const answer = (await this.#json('manifest', response)) as {
       status?: unknown;
       progress?: unknown;
+      derivatives?: unknown;
     };
+    const text = (value: unknown) => (typeof value === 'string' ? value : '');
+    const derivatives: ManifestDerivative[] = [];
+    for (const one of Array.isArray(answer.derivatives) ? answer.derivatives : []) {
+      const entry = one as Record<string, unknown>;
+      const files: ManifestDerivative['files'] = [];
+      const collect = (children: unknown): void => {
+        for (const child of Array.isArray(children) ? children : []) {
+          const node = child as Record<string, unknown>;
+          if (typeof node['urn'] === 'string') {
+            files.push({ urn: node['urn'], role: text(node['role']), mime: text(node['mime']) });
+          }
+          collect(node['children']);
+        }
+      };
+      collect(entry['children']);
+      derivatives.push({
+        outputType: text(entry['outputType']),
+        status: text(entry['status']) || 'unknown',
+        progress: text(entry['progress']),
+        files,
+      });
+    }
     return {
-      status: typeof answer.status === 'string' ? answer.status : 'unknown',
-      progress: typeof answer.progress === 'string' ? answer.progress : '',
+      status: text(answer.status) || 'unknown',
+      progress: text(answer.progress),
+      derivatives,
     };
+  }
+
+  /**
+   * Downloads one file of a derivative to `destination`. Autodesk answers with an address at its CDN and three
+   * signed cookies; the cookies go to that address and nowhere else, and no token does. Returns the bytes written.
+   */
+  async downloadDerivative(
+    urn: string,
+    derivativeUrn: string,
+    region: ApsRegion,
+    destination: string,
+  ): Promise<number> {
+    const step = 'download (signed cookies)';
+    const response = await this.#api(
+      EXPORT_SCOPES,
+      step,
+      `${this.#derivativeBase(region)}/designdata/${urn}/manifest/${encodeURIComponent(derivativeUrn)}/signedcookies`,
+      {},
+    );
+    const cookies = response.headers
+      .getSetCookie()
+      .map((cookie) => cookie.split(';')[0] ?? '')
+      .filter((pair) => pair.includes('='));
+    const answer = (await this.#json(step, response)) as { url?: unknown };
+    if (typeof answer.url !== 'string' || !answer.url.startsWith('https://')) {
+      throw new ApsError(step, null, 'Autodesk: the download address is not an https address.');
+    }
+    const file = await this.#send(
+      'download',
+      answer.url,
+      { headers: cookies.length > 0 ? { cookie: cookies.join('; ') } : {} },
+      [],
+      this.#transferTimeoutMs,
+    );
+    if (!file.body) throw new ApsError('download', file.status, 'Autodesk: the download is empty.');
+    const handle = await open(destination, 'w');
+    let written = 0;
+    try {
+      for await (const chunk of file.body as unknown as AsyncIterable<Uint8Array>) {
+        await handle.write(chunk);
+        written += chunk.byteLength;
+      }
+    } catch {
+      throw new ApsError('download', null, 'Autodesk: the download broke off or took too long.');
+    } finally {
+      await handle.close();
+    }
+    return written;
   }
 
   #derivativeBase(region: ApsRegion): string {
     return `${this.#baseUrl}/modelderivative/v2${region === 'EMEA' ? '/regions/eu' : ''}`;
+  }
+
+  /**
+   * One call to Autodesk's API with this process's own token for `scopes`. A token lives about an hour and a
+   * large conversion is polled for longer: when Autodesk answers 401, a new token is asked for and the call is
+   * sent once more. A second 401 is an error.
+   */
+  async #api(
+    scopes: readonly string[],
+    step: string,
+    url: string,
+    init: RequestInit,
+    alsoAccept: number[] = [],
+  ): Promise<Response> {
+    const key = scopes.join(' ');
+    for (let attempt = 0; ; attempt++) {
+      let token = this.#apiTokens.get(key);
+      if (!token) {
+        token = await this.token(scopes);
+        this.#apiTokens.set(key, token);
+      }
+      const headers = {
+        ...(init.headers as Record<string, string> | undefined),
+        authorization: `Bearer ${token.access_token}`,
+      };
+      const accept = attempt === 0 ? [...alsoAccept, 401] : alsoAccept;
+      const response = await this.#send(step, url, { ...init, headers }, accept);
+      if (response.status !== 401 || alsoAccept.includes(401)) return response;
+      await response.arrayBuffer().catch(() => undefined);
+      this.#apiTokens.delete(key);
+    }
   }
 
   async #send(
@@ -312,13 +563,23 @@ export class ApsClient {
     url: string,
     init: RequestInit,
     alsoAccept: number[] = [],
+    timeoutMs: number = this.#requestTimeoutMs,
   ): Promise<Response> {
     let response: Response;
     try {
-      response = await this.#fetch(url, init);
-    } catch {
+      response = await this.#fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+    } catch (failure) {
       // The cause may quote the address or a header: it is not passed on.
-      throw new ApsError(step, null, `Autodesk: ${step} failed: the request could not be sent.`);
+      const timedOut =
+        failure instanceof Error &&
+        (failure.name === 'TimeoutError' || failure.name === 'AbortError');
+      throw new ApsError(
+        step,
+        null,
+        timedOut
+          ? `Autodesk: ${step} got no answer in ${Math.round(timeoutMs / 1000)} s.`
+          : `Autodesk: ${step} failed: the request could not be sent.`,
+      );
     }
     if (!response.ok && !alsoAccept.includes(response.status)) {
       await response.arrayBuffer().catch(() => undefined);
@@ -340,6 +601,8 @@ export interface PrepareOptions {
   filePath: string;
   modelId: string;
   region: ApsRegion;
+  /** The IFC loader of the conversion. Part of the object's name, so each loader gets its own URN. */
+  method?: ConversionMethod;
   /** Milliseconds between two reads of the manifest. */
   pollMs?: number;
   /** Give up after this long. A large model can take many minutes. */
@@ -352,8 +615,11 @@ export interface PrepareResult {
   urn: string;
   region: ApsRegion;
   format: 'svf2';
+  conversionMethod: ConversionMethod;
   /** True when Autodesk had already converted this exact file: nothing was uploaded and no job was started. */
   reused: boolean;
+  /** True when an earlier conversion had failed and this one replaced it (`x-ads-force`). */
+  forced: boolean;
   uploadMs: number;
   /** From the start of the job to `success`, as seen by polling. Autodesk's own time, not Nexus's. */
   conversionMs: number;
@@ -370,41 +636,45 @@ async function sha256OfFile(filePath: string): Promise<string> {
   return hash.digest('hex');
 }
 
+const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 /**
  * The whole one-time step of route A: token, bucket, upload, one conversion, poll until it is done.
- * The object's name carries the file's hash, so the same file is found again and is not converted twice.
+ * The object's name carries the file's hash and the IFC loader, so the same file with the same loader is found
+ * again and is not converted twice.
  */
 export async function prepareModel(
   client: ApsClient,
   options: PrepareOptions,
 ): Promise<PrepareResult> {
   const { region, onStep } = options;
-  const sleep =
-    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = options.sleep ?? realSleep;
   const pollMs = options.pollMs ?? 5000;
   const timeoutMs = options.timeoutMs ?? 45 * 60_000;
+  const method = options.method ?? DEFAULT_CONVERSION_METHOD;
 
   const digest = await sha256OfFile(options.filePath);
-  const objectKey = `${options.modelId}-${digest.slice(0, 16)}.ifc`;
+  const objectKey = `${options.modelId}-${digest.slice(0, 16)}-${method}.ifc`;
   const urn = toUrn(`urn:adsk.objects:os.object:${client.bucketKey}/${objectKey}`);
+  const result = { urn, region, format: 'svf2' as const, conversionMethod: method };
 
-  onStep?.('token');
-  const token = await client.token(PREPARE_SCOPES);
-
-  const before = await client.manifest(token, urn, region);
+  onStep?.('manifest');
+  const before = await client.manifest(urn, region);
   if (before.status === 'success') {
     onStep?.('Autodesk has already converted this file: nothing to do');
-    return { urn, region, format: 'svf2', reused: true, uploadMs: 0, conversionMs: 0 };
+    return { ...result, reused: true, forced: false, uploadMs: 0, conversionMs: 0 };
   }
 
   let uploadMs = 0;
+  // A manifest that says "failed" stays until it is replaced: the new job must be forced.
+  const forced = before.status === 'failed' || before.status === 'timeout';
   const started = Date.now();
   if (before.status !== 'pending' && before.status !== 'inprogress') {
     onStep?.('bucket');
-    await client.ensureBucket(token, region);
+    await client.ensureBucket(region);
     onStep?.('upload');
     const uploadStart = Date.now();
-    const objectId = await client.upload(token, objectKey, options.filePath, (fraction) =>
+    const objectId = await client.upload(objectKey, options.filePath, (fraction) =>
       onStep?.(`upload ${Math.round(fraction * 100)}%`),
     );
     uploadMs = Date.now() - uploadStart;
@@ -415,14 +685,16 @@ export async function prepareModel(
         'Autodesk: the object id is not the one that was asked for.',
       );
     }
-    onStep?.('conversion started (one SVF2 job)');
-    await client.startConversion(token, urn, region);
+    onStep?.(
+      `conversion started (one SVF2 job, IFC loader "${method}"${forced ? ', replacing a failed one' : ''})`,
+    );
+    await client.startConversion(urn, region, { method, force: forced });
   }
 
   const conversionStart = Date.now();
   for (;;) {
     await sleep(pollMs);
-    const state = await client.manifest(token, urn, region);
+    const state = await client.manifest(urn, region);
     onStep?.(`conversion ${state.status} ${state.progress}`.trim());
     if (state.status === 'success') break;
     if (state.status === 'failed' || state.status === 'timeout') {
@@ -440,12 +712,93 @@ export async function prepareModel(
       );
     }
   }
-  return {
-    urn,
-    region,
-    format: 'svf2',
-    reused: false,
-    uploadMs,
-    conversionMs: Date.now() - conversionStart,
-  };
+  return { ...result, reused: false, forced, uploadMs, conversionMs: Date.now() - conversionStart };
+}
+
+export interface IfcExportOptions {
+  /** The URN of a model Autodesk already holds: a Revit file version of Forma. Base64url, no `urn:` in front. */
+  urn: string;
+  region: ApsRegion;
+  /** Where the IFC file is written. */
+  destination: string;
+  exportSettingName?: string;
+  pollMs?: number;
+  timeoutMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  onStep?: (message: string) => void;
+}
+
+export interface IfcExportResult {
+  /** True when the model already had an IFC derivative: no job was started. */
+  reused: boolean;
+  /** From the start of the job to the IFC derivative's `success`, as seen by polling. Zero when reused. */
+  exportMs: number;
+  downloadMs: number;
+  ifcBytes: number;
+}
+
+/**
+ * The RVT to IFC spike, end to end: ask for the IFC derivative (once), wait for it, download it.
+ * It is the one-time step route B would need in production for a model that lives in Forma as a Revit file.
+ */
+export async function exportIfc(
+  client: ApsClient,
+  options: IfcExportOptions,
+): Promise<IfcExportResult> {
+  const { urn, region, onStep } = options;
+  const sleep = options.sleep ?? realSleep;
+  const pollMs = options.pollMs ?? 5000;
+  const timeoutMs = options.timeoutMs ?? 60 * 60_000;
+  const ifcOf = (state: ManifestState) =>
+    state.derivatives.find((derivative) => derivative.outputType === 'ifc');
+
+  onStep?.('manifest');
+  let state = await client.manifest(urn, region, EXPORT_SCOPES);
+  if (state.status === 'missing') {
+    throw new ApsError(
+      'manifest',
+      404,
+      'Autodesk: there is no model with this URN in this region.',
+    );
+  }
+  let ifc = ifcOf(state);
+  const reused = ifc?.status === 'success';
+  let exportMs = 0;
+  if (!reused) {
+    const started = Date.now();
+    if (!ifc || ifc.status === 'failed' || ifc.status === 'timeout') {
+      onStep?.('IFC export started (one job)');
+      await client.startIfcExport(urn, region, options.exportSettingName);
+    }
+    for (;;) {
+      await sleep(pollMs);
+      state = await client.manifest(urn, region, EXPORT_SCOPES);
+      ifc = ifcOf(state);
+      onStep?.(`IFC export ${ifc?.status ?? 'not listed yet'} ${ifc?.progress ?? ''}`.trim());
+      if (ifc?.status === 'success') break;
+      if (ifc?.status === 'failed' || ifc?.status === 'timeout') {
+        throw new ApsError(
+          'IFC export',
+          null,
+          `Autodesk: the IFC export ended as "${ifc.status}".`,
+        );
+      }
+      if (Date.now() - started > timeoutMs) {
+        throw new ApsError('IFC export', null, 'Autodesk: the IFC export did not finish in time.');
+      }
+    }
+    exportMs = Date.now() - started;
+  }
+  const file = ifc?.files.find((one) => /\.ifc$/i.test(one.urn) || one.role === 'ifc');
+  if (!file) {
+    throw new ApsError(
+      'IFC export',
+      null,
+      'Autodesk: the IFC derivative lists no file to download.',
+    );
+  }
+  onStep?.('download');
+  const downloadStart = Date.now();
+  const ifcBytes = await client.downloadDerivative(urn, file.urn, region, options.destination);
+  return { reused, exportMs, downloadMs: Date.now() - downloadStart, ifcBytes };
 }

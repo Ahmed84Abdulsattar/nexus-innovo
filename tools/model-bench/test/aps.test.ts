@@ -75,7 +75,7 @@ describe('route A, the one-time step, against a fake Autodesk', () => {
     expect(result.format).toBe('svf2');
     expect(Buffer.from(result.urn, 'base64url').toString()).toMatch(
       new RegExp(
-        `^urn:adsk\\.objects:os\\.object:${benchBucketKey(CLIENT_ID)}/tiny-[0-9a-f]{16}\\.ifc$`,
+        `^urn:adsk\\.objects:os\\.object:${benchBucketKey(CLIENT_ID)}/tiny-[0-9a-f]{16}-v4\\.ifc$`,
       ),
     );
     expect(fake.jobs).toBe(1);
@@ -96,9 +96,16 @@ describe('route A, the one-time step, against a fake Autodesk', () => {
     const job = fake.requests.find((r) => r.url.endsWith('/designdata/job'));
     expect(JSON.parse(job?.body ?? '{}')).toEqual({
       input: { urn: result.urn },
-      output: { destination: { region: 'us' }, formats: [{ type: 'svf2', views: ['3d'] }] },
+      output: {
+        destination: { region: 'us' },
+        // The IFC loader is always named: Autodesk's default is never relied on.
+        formats: [{ type: 'svf2', views: ['3d'], advanced: { conversionMethod: 'v4' } }],
+      },
     });
-    expect(steps).toContain('conversion started (one SVF2 job)');
+    expect(job?.headers['x-ads-force']).toBeUndefined();
+    expect(result.conversionMethod).toBe('v4');
+    expect(result.forced).toBe(false);
+    expect(steps).toContain('conversion started (one SVF2 job, IFC loader "v4")');
   });
 
   it('sends the secret only to the token address, and no token to the storage host', async () => {
@@ -168,30 +175,36 @@ describe('route A, the one-time step, against a fake Autodesk', () => {
     const fake = fakeAps();
     fake.bucketExists = true;
     const client = new ApsClient(credentials, { fetch: fake.fetch });
-    await expect(
-      client.ensureBucket({ access_token: FAKE_TOKEN, expires_in: 60 }, 'US'),
-    ).resolves.toBeUndefined();
+    await expect(client.ensureBucket('US')).resolves.toBeUndefined();
   });
 
   it('uses the European addresses for the EMEA region', async () => {
     const fake = fakeAps();
     const client = new ApsClient(credentials, { fetch: fake.fetch });
-    const token = { access_token: FAKE_TOKEN, expires_in: 60 };
-    await client.startConversion(token, 'dXJu', 'EMEA');
-    await client.manifest(token, 'dXJu', 'EMEA');
-    await client.ensureBucket(token, 'EMEA');
+    await client.startConversion('dXJu', 'EMEA', { method: 'modern' });
+    await client.manifest('dXJu', 'EMEA');
+    await client.ensureBucket('EMEA');
+    // One token for the three calls, asked for first.
+    expect(fake.requests.shift()?.url).toContain('/authentication/v2/token');
     const urls = fake.requests.map((r) => r.url);
     expect(urls[0]).toContain('/modelderivative/v2/regions/eu/designdata/job');
     expect(urls[1]).toContain('/modelderivative/v2/regions/eu/designdata/dXJu/manifest');
     expect(fake.requests[2]?.headers['x-ads-region']).toBe('EMEA');
-    expect(JSON.parse(fake.requests[0]?.body ?? '{}').output.destination.region).toBe('emea');
+    const job = JSON.parse(fake.requests[0]?.body ?? '{}') as {
+      output: { destination: { region: string }; formats: { advanced: unknown }[] };
+    };
+    expect(job.output.destination.region).toBe('emea');
+    expect(job.output.formats[0]?.advanced).toEqual({ conversionMethod: 'modern' });
+    expect(fake.requests.every((r) => r.headers['authorization'] === `Bearer ${FAKE_TOKEN}`)).toBe(
+      true,
+    );
   });
 
   it('reports a failed conversion and a failed step by the step and the status only', async () => {
     const fake = fakeAps();
     fake.manifests = [{ status: 'failed', progress: 'complete' }];
     const client = new ApsClient(credentials, { fetch: fake.fetch });
-    // `failed` before the upload means an earlier job failed: the file is uploaded and tried once more.
+    // `failed` before the upload means an earlier job failed: the file is uploaded and tried once more (forced).
     await expect(
       prepareModel(client, { filePath: ifcPath, modelId: 'tiny', region: 'US', sleep: noSleep }),
     ).rejects.toThrow('Autodesk: the conversion ended as "failed".');

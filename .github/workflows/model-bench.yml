@@ -6,11 +6,18 @@ name: model-bench
 # conversion at Autodesk: it is run by hand on a developer's machine, never here. This workflow has no
 # `secrets.` reference and must never get one.
 #
-# - smoke: on a pull request that touches the bench. It converts one small public sample, opens it in
-#   headless Chromium and checks that the three marks fire. A few minutes.
-# - measure: by hand (workflow_dispatch), or on a pull request with the label `bench-measure`. The full
-#   route B measurement on the public samples. The runner has no GPU, so WebGL is drawn in software: its
-#   frame rates say nothing about a laptop or a phone, and its times compare only with other runs here.
+# - smoke: on a pull request that touches the bench, when its code changes (opened, pushed to, reopened).
+#   It converts one small public sample, opens it in headless Chromium through the bench's proxy and over
+#   HTTPS, and checks the marks, the pixel check, the byte count and the CPU slowdown of workers. A few
+#   minutes. A label put on the pull request does not run it again.
+# - measure: by hand (workflow_dispatch), or on a pull request OF THIS REPOSITORY with the label
+#   `bench-measure` (when that label is put on, and on every push while it is there). Never for a pull
+#   request from a fork: a long job is not started by code nobody here has read. The full route B
+#   measurement on the public samples. The runner has no GPU, so WebGL is drawn in software: its frame
+#   rates say nothing about a laptop or a phone, and its times compare only with other runs here.
+#
+# Only public sample models are measured here, so these numbers may be kept. Results of a real Innovo
+# building are never uploaded and never committed: the repository is public.
 
 on:
   pull_request:
@@ -30,12 +37,19 @@ on:
 permissions:
   contents: read
 
+# A label that is not `bench-measure` starts nothing below, so it must not cancel a run either: it gets a
+# group of its own.
 concurrency:
-  group: model-bench-${{ github.ref }}
+  group: >-
+    model-bench-${{ github.ref }}-${{
+      github.event.action == 'labeled' && github.event.label.name != 'bench-measure' && 'other-label' || 'run'
+    }}
   cancel-in-progress: true
 
 jobs:
   smoke:
+    # Not when a label was put on: the code is the same as at the last run.
+    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -57,7 +71,11 @@ jobs:
   measure:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      contains(github.event.pull_request.labels.*.name, 'bench-measure')
+      (
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        contains(github.event.pull_request.labels.*.name, 'bench-measure') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'bench-measure')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:

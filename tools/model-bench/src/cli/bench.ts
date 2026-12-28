@@ -1,19 +1,18 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { listModels, readConvertRecord } from '../lib/catalogue.js';
+import { takeApsClient } from '../lib/aps.js';
+import { listModels, readApsEntry, readConvertRecord } from '../lib/catalogue.js';
 import { RESULTS_DIR } from '../lib/paths.js';
 import { resultsToMarkdown, type BenchResults } from '../lib/report.js';
 import {
-  openProfile,
   PROFILES,
-  runCase,
+  runProfile,
   type BenchCase,
   type RouteId,
   type RunnerOptions,
 } from '../lib/runner.js';
 import { startBenchServer } from '../lib/server.js';
-import { apsFromEnvironment } from './serve.js';
 
 /**
  * `pnpm --filter @nexus/model-bench bench [options]`
@@ -21,8 +20,11 @@ import { apsFromEnvironment } from './serve.js';
  *   --models a,b        model ids (default: every converted model)
  *   --routes a,b        default: both; route A is skipped for a model without a URN or without credentials
  *   --profiles x,y      laptop, mid-phone (default: both)
- *   --runs N            cold runs and warm runs per case (default 5)
- *   --anim MS           the lift animation (default 600)
+ *   --runs N            cold runs and warm runs per case (default 10)
+ *   --floor NAME|N      the storey to cut, by name or by number (0 is the lowest), the same on both routes.
+ *                       Give it whenever both routes are measured: without it each route cuts its own default
+ *   --anim MS           the lift animation of the second, secondary cut (default 600; 0 leaves it out).
+ *                       The main cut number never has an animation
  *   --headed            a visible browser window: needed for the real GPU on most machines
  *   --software          force software WebGL (CI)
  *   --label NAME        the name of the result files (default: the date and time)
@@ -60,7 +62,11 @@ async function main(): Promise<void> {
   );
   const profileIds = list(flag('profiles')) ?? Object.keys(PROFILES);
   const urn = flag('urn');
-  const aps = apsFromEnvironment();
+  // The credentials are read here, once, and taken out of the environment: nothing started from here has them.
+  const aps = takeApsClient();
+  const floor = flag('floor');
+  if (floor !== undefined && !/^[\w .,()+\-/]{1,80}$/u.test(floor))
+    throw new Error('--floor is a storey name or a number.');
   const label = flag('label') ?? new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
   if (!/^[A-Za-z0-9._-]+$/.test(label))
     throw new Error('--label may hold letters, digits, dots and dashes only.');
@@ -87,11 +93,26 @@ async function main(): Promise<void> {
     process.exit(2);
   }
 
+  if (floor === undefined && new Set(cases.map((one) => one.route)).size > 1) {
+    console.error(
+      'No --floor was given: each route cuts its own default storey. The report says so if they differ.',
+    );
+  }
+
   const server = await startBenchServer({ port: Number(process.env['BENCH_PORT'] ?? 0), aps });
+  // Nothing of the first measured run is paid for here: the text files are compressed, the token is asked for.
+  await server.prewarm();
+  if (aps && cases.some((one) => one.route === 'a')) {
+    await aps.viewerToken().catch(() => {
+      console.error('Autodesk gave no viewer token: route A will fail. Check the APS application.');
+    });
+  }
   const options: RunnerOptions = {
     baseUrl: server.url,
-    runs: Math.max(1, Number(flag('runs') ?? 5) || 5),
+    spkiSha256: server.spkiSha256,
+    runs: Math.max(1, Number(flag('runs') ?? 10) || 10),
     animationMs: Math.max(0, Number(flag('anim') ?? 600) || 0),
+    ...(floor === undefined ? {} : { floor }),
     orbitMs: 5000,
     headed: has('headed'),
     software: has('software'),
@@ -110,19 +131,33 @@ async function main(): Promise<void> {
       node: process.version,
     },
     browsers: {},
+    profiles: {},
     settings: {
       runs: options.runs,
       animationMs: options.animationMs,
       orbitMs: options.orbitMs,
       software: options.software,
+      floor: floor ?? null,
     },
     conversions: [],
+    routeA: {},
     skipped,
     runs: [],
   };
   for (const modelId of new Set(cases.map((one) => one.modelId))) {
     const conversion = await readConvertRecord(modelId);
     if (conversion) results.conversions.push(conversion);
+  }
+  for (const benchCase of cases) {
+    if (benchCase.route !== 'a' || benchCase.urn) continue;
+    const entry = await readApsEntry(benchCase.modelId);
+    if (entry) {
+      results.routeA[benchCase.modelId] = {
+        region: entry.region,
+        format: entry.format,
+        conversionMethod: entry.conversionMethod,
+      };
+    }
   }
 
   try {
@@ -133,15 +168,10 @@ async function main(): Promise<void> {
           `Unknown profile "${profileId}". Known: ${Object.keys(PROFILES).join(', ')}.`,
         );
       console.error(`Profile: ${profile.label}`);
-      const session = await openProfile(profile, options);
-      results.browsers[profile.id] = session.info;
-      try {
-        for (const benchCase of cases) {
-          results.runs.push(...(await runCase(session, benchCase, profile, options)));
-        }
-      } finally {
-        await session.close();
-      }
+      results.profiles[profile.id] = profile;
+      const done = await runProfile(profile, cases, options);
+      results.browsers[profile.id] = done.info;
+      results.runs.push(...done.records);
     }
   } finally {
     await server.close();

@@ -1,19 +1,41 @@
+import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { chromium, type Browser, type BrowserContext, type CDPSession } from '@playwright/test';
-import { startThrottlingProxy, type NetworkProfile, type ThrottlingProxy } from './proxy.js';
+import { withoutApsVariables } from './aps.js';
+import { PixelWatch } from './pixels.js';
+import {
+  startThrottlingProxy,
+  type HostBytes,
+  type NetworkProfile,
+  type ThrottlingProxy,
+} from './proxy.js';
 
 /**
  * THE MEASUREMENT RUNNER. It opens the bench page in Chromium (Playwright, with the DevTools protocol for what
  * a page cannot see about itself) and measures one load the same way for both routes.
  *
  * One run:
- * 1. open `?model=…&route=…` and wait until the viewer says the model is loaded;
- * 2. read the page's marks (`geometry-first-visible`, `model-loaded`), the bytes that crossed the network so far
- *    and the JavaScript heap (the page and its workers, after a garbage collection);
- * 3. cut the bench floor and take the time until the cut is on screen;
- * 4. show all again, then turn the camera once around the model in five seconds and count the frames.
+ * 1. open `?model=…&route=…` while the browser's frames of the viewer area are recorded;
+ * 2. FIRST GEOMETRY and DRAWN are read from those frames (`pixels.ts`): the same code for both routes. The
+ *    viewer's own marks (`geometry-first-visible`, `model-loaded`) are kept beside them;
+ * 3. the bytes that crossed the link so far are read at the proxy, per host (`proxy.ts`); then the memory: the
+ *    JavaScript heap and the buffers of the page and of its workers after a garbage collection, and the memory
+ *    of the renderer and GPU processes;
+ * 4. THE FLOOR CUT, without animation (clip and hide): from the click to the last frame that changed;
+ * 5. optionally the same cut with the lift animation, as a second number;
+ * 6. the camera turns once around the model in five seconds and the frames are counted.
  *
- * Cold: every run gets a new browser context, so nothing is cached anywhere (HTTP cache, the Autodesk viewer's
- * own storage). Warm: one context; a first load fills the caches and is not counted, then the runs follow.
+ * FAIRNESS RULES OF A SESSION (one profile):
+ * - Every profile goes through the proxy, so both routes cross the same link and are counted at the same place.
+ * - The CPU slowdown is set on the page AND on each of its workers: both viewers do most of their work there.
+ *   Whether the browser really slowed a worker is checked with a busy loop before the runs (`checkCpuThrottle`).
+ * - The routes take turns: run 1 is A then B, run 2 is B then A, and so on. A machine that warms up or gets busy
+ *   during a session hurts both alike.
+ * - Cold: every run gets a NEW BROWSER, so nothing is cached anywhere (HTTP cache, compiled code, the Autodesk
+ *   viewer's storage, the GPU's shader cache). Warm: one browser, one context per route; a first load fills the
+ *   caches and is not counted.
+ * - The browser never gets the APS credentials: it is started with an environment without `APS_*`.
  */
 
 export type RouteId = 'a' | 'b';
@@ -22,23 +44,26 @@ export type CacheState = 'cold' | 'warm';
 export interface DeviceProfile {
   id: string;
   label: string;
-  /** How many times slower the page's main thread runs (DevTools CPU throttling). 1 is no slowdown. */
+  /** How many times slower the page's threads run (DevTools CPU throttling). 1 is no slowdown. */
   cpuSlowdown: number;
-  /** Absent: the network of the machine as it is. */
-  network?: NetworkProfile;
+  /** The link every byte of the run crosses. */
+  network: NetworkProfile;
   viewport: { width: number; height: number };
 }
 
 export const PROFILES: Readonly<Record<string, DeviceProfile>> = {
   laptop: {
     id: 'laptop',
-    label: 'Laptop (no throttle)',
+    label: 'Laptop (CPU as it is, 50 Mbps down, 20 Mbps up, 25 ms RTT)',
     cpuSlowdown: 1,
+    // An office or home connection. A local server with no link at all would flatter route B, whose files come
+    // from this machine, against route A, whose files come from Autodesk.
+    network: { downloadBps: 50_000_000, uploadBps: 20_000_000, rttMs: 25 },
     viewport: { width: 1366, height: 768 },
   },
   'mid-phone': {
     id: 'mid-phone',
-    label: 'Mid phone (CPU 4× slower, 9 Mbps down, 150 ms RTT)',
+    label: 'Mid phone (CPU 4× slower, 9 Mbps down, 3 Mbps up, 150 ms RTT)',
     cpuSlowdown: 4,
     network: { downloadBps: 9_000_000, uploadBps: 3_000_000, rttMs: 150 },
     // A mid-range Android phone held upright. The page's own layout puts the viewer in the middle.
@@ -47,26 +72,46 @@ export const PROFILES: Readonly<Record<string, DeviceProfile>> = {
 };
 
 export interface RunMetrics {
-  /** Milliseconds from the start of the navigation. */
+  /** FROM THE SCREEN. Milliseconds from the start of the navigation to the first frame with the model in it. */
+  pixelFirstMs: number | null;
+  /** FROM THE SCREEN. …to the last frame that still changed. */
+  pixelDrawnMs: number | null;
+  /** The viewer's own signals, as a second opinion. Milliseconds from the start of the navigation. */
   firstVisibleMs: number | null;
   modelLoadedMs: number | null;
   floorsReadyMs: number | null;
-  /** From the click on a floor to the cut on screen, with the lift animation in it. */
+  /** THE FLOOR CUT, no animation. From the click to the last frame that changed (from the screen). */
   floorCutMs: number | null;
-  /** The same without the fixed time of the lift animation: what the viewer itself needed. */
-  floorCutWorkMs: number | null;
-  /** Bytes over the network until the model was loaded, as sent (compressed). */
+  /** The same cut by the viewer's own signal. */
+  floorCutViewerMs: number | null;
+  /** The cut with the lift animation in it (the viewer's signal), and the same without the animation's time. */
+  liftCutMs: number | null;
+  liftCutWorkMs: number | null;
+  /** Which floor was cut. */
+  floorIndex: number | null;
+  floorName: string | null;
+  /** AT THE PROXY: bytes that crossed the link until the model was drawn, all hosts, TLS and framing included. */
+  wireDownBytes: number | null;
+  wireUpBytes: number | null;
+  wireByHost: Record<string, HostBytes>;
+  /** As the page saw it (DevTools), split by kind. A second opinion: it misses what workers load. */
   bytesTotal: number;
   bytesModel: number;
   bytesViewer: number;
   bytesOther: number;
   requests: number;
-  /** JavaScript heap in use after the load, garbage collected: the page, and the page's workers. */
+  /** After the load and a garbage collection. Heap: JavaScript objects. Buffers: ArrayBuffers (geometry lives there). */
   heapPageBytes: number | null;
+  buffersPageBytes: number | null;
+  embedderPageBytes: number | null;
   heapWorkersBytes: number | null;
+  buffersWorkersBytes: number | null;
+  /** Resident memory of the browser's renderer processes together, and of its GPU process. */
+  rendererRssBytes: number | null;
+  gpuRssBytes: number | null;
   orbitFps: number | null;
   orbitP95FrameMs: number | null;
-  /** Which signals the viewer's marks came from. */
+  /** Which signals the viewer's marks came from, the viewer's quality settings, and notes of the pixel check. */
   detail: Record<string, string>;
 }
 
@@ -88,15 +133,32 @@ export interface BenchCase {
 }
 
 export interface RunnerOptions {
+  /** `https://localhost:<port>` of the bench server. */
   baseUrl: string;
+  /** The bench server's key, so the browser trusts exactly that certificate. */
+  spkiSha256: string;
   runs: number;
+  /** The lift animation of the second cut. Zero: only the cut without animation is measured. */
   animationMs: number;
   orbitMs: number;
   headed: boolean;
   /** Force software WebGL (SwiftShader): for CI, where there is no GPU. */
   software: boolean;
   loadTimeoutMs: number;
+  /** The storey to cut, by its name or its number in the floor list (0 is the lowest). The same on both routes. */
+  floor?: string;
   onProgress?: (message: string) => void;
+}
+
+export interface ThrottleCheck {
+  /** The slowdown that was asked for. */
+  rate: number;
+  /** How many times longer the same busy loop took with the slowdown on: on the page, and in a worker. */
+  pageRatio: number | null;
+  workerRatio: number | null;
+  /** True when the worker really ran at least 60 % as slow as asked. */
+  workerEffective: boolean;
+  note: string;
 }
 
 export interface BrowserInfo {
@@ -104,6 +166,8 @@ export interface BrowserInfo {
   /** The WebGL renderer the page got: says whether frames were drawn by a GPU or in software. */
   webglRenderer: string;
   headed: boolean;
+  /** Present for a profile with a CPU slowdown. */
+  throttle?: ThrottleCheck;
 }
 
 /** Which kind of bytes a request carried. */
@@ -169,16 +233,76 @@ interface PageBench {
   ready: boolean;
   engine: string | null;
   benchFloor: number;
+  settings: Record<string, string>;
   marks: Record<string, { ms: number; detail: string } | undefined>;
-  cutFloor(index: number): Promise<number>;
+  findFloor(wanted: string): number;
+  floorName(index: number): string | null;
+  cutFloor(index: number, animationMs: number): Promise<{ startEpochMs: number; ms: number }>;
   showAll(): Promise<void>;
   orbit(ms: number): Promise<{ fps: number; p95FrameMs: number }>;
 }
 
 declare const window: { __bench: PageBench };
 
+const emptyMetrics = (): RunMetrics => ({
+  pixelFirstMs: null,
+  pixelDrawnMs: null,
+  firstVisibleMs: null,
+  modelLoadedMs: null,
+  floorsReadyMs: null,
+  floorCutMs: null,
+  floorCutViewerMs: null,
+  liftCutMs: null,
+  liftCutWorkMs: null,
+  floorIndex: null,
+  floorName: null,
+  wireDownBytes: null,
+  wireUpBytes: null,
+  wireByHost: {},
+  bytesTotal: 0,
+  bytesModel: 0,
+  bytesViewer: 0,
+  bytesOther: 0,
+  requests: 0,
+  heapPageBytes: null,
+  buffersPageBytes: null,
+  embedderPageBytes: null,
+  heapWorkersBytes: null,
+  buffersWorkersBytes: null,
+  rendererRssBytes: null,
+  gpuRssBytes: null,
+  orbitFps: null,
+  orbitP95FrameMs: null,
+  detail: {},
+});
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** The longest side of a recorded frame, in pixels. Small frames cost little to make and to read. */
+const FRAME_MAX = 640;
+
+/**
+ * Waits until the viewer area has not changed for `quietMs`. Returns false when it never settled in `maxMs`.
+ * When no frame arrives at all, the wait is `quietMs` from now.
+ */
+async function settled(pixels: PixelWatch, quietMs: number, maxMs: number): Promise<boolean> {
+  const started = Date.now();
+  for (;;) {
+    const quietSince = Math.max(pixels.lastChangeArrived, started);
+    if (Date.now() - quietSince >= quietMs) return true;
+    if (Date.now() - started > maxMs) return false;
+    await sleep(50);
+  }
+}
+
+interface Session {
+  browser: Browser;
+  proxy: ThrottlingProxy;
+}
+
 async function measureOne(
   context: BrowserContext,
+  where: Session,
   benchCase: BenchCase,
   profile: DeviceProfile,
   options: RunnerOptions,
@@ -187,56 +311,83 @@ async function measureOne(
   const session = await context.newCDPSession(page);
   await session.send('Network.enable');
   const meter = new NetworkMeter(session, options.baseUrl);
-  const workerHeaps = await WorkerHeaps.attach(session);
+  const workers = await PageWorkers.attach(session, profile.cpuSlowdown);
   if (profile.cpuSlowdown > 1) {
     await session.send('Emulation.setCPUThrottlingRate', { rate: profile.cpuSlowdown });
   }
 
-  const metrics: RunMetrics = {
-    firstVisibleMs: null,
-    modelLoadedMs: null,
-    floorsReadyMs: null,
-    floorCutMs: null,
-    floorCutWorkMs: null,
-    bytesTotal: 0,
-    bytesModel: 0,
-    bytesViewer: 0,
-    bytesOther: 0,
-    requests: 0,
-    heapPageBytes: null,
-    heapWorkersBytes: null,
-    orbitFps: null,
-    orbitP95FrameMs: null,
-    detail: {},
+  const pixels = new PixelWatch();
+  session.on('Page.screencastFrame', (event) => {
+    session.send('Page.screencastFrameAck', { sessionId: event.sessionId }).catch(() => undefined);
+    const shownAt = event.metadata.timestamp;
+    if (typeof shownAt === 'number') pixels.push(shownAt * 1000, Buffer.from(event.data, 'base64'));
+  });
+  let recording = false;
+  try {
+    await session.send('Page.startScreencast', {
+      format: 'png',
+      maxWidth: FRAME_MAX,
+      maxHeight: FRAME_MAX,
+      everyNthFrame: 1,
+    });
+    recording = true;
+  } catch {
+    // A browser without the screencast: the pixel numbers stay "not measured".
+  }
+  const stopRecording = async () => {
+    if (!recording) return;
+    recording = false;
+    await session.send('Page.stopScreencast').catch(() => undefined);
   };
+
+  const metrics = emptyMetrics();
   let engine: string | null = null;
   let error: string | null = null;
   const pageErrors: string[] = [];
   page.on('pageerror', (failure) => pageErrors.push(failure.message));
+  // On a slow device the model arrives in pieces with pauses between them: a longer quiet time.
+  const quietMs = 1000 * Math.max(1, profile.cpuSlowdown / 2);
 
   try {
-    const query = new URLSearchParams({
-      model: benchCase.modelId,
-      route: benchCase.route,
-      anim: String(options.animationMs),
-    });
+    const query = new URLSearchParams({ model: benchCase.modelId, route: benchCase.route });
     if (benchCase.urn) query.set('urn', benchCase.urn);
+    where.proxy.resetUsage();
     await page.goto(`${options.baseUrl}/?${query.toString()}`, { waitUntil: 'commit' });
+    // On a slow network the page's script may not have run yet: no `__bench` is "not ready", not "failed".
+    await page.waitForFunction(() => Boolean(window.__bench), null, {
+      timeout: options.loadTimeoutMs,
+      polling: 100,
+    });
+    // Where the viewer area is on the page, and when the navigation started on the clock the frames use.
+    const place = await page.evaluate<{
+      origin: number;
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+    }>(`(() => {
+      const rect = document.getElementById('view').getBoundingClientRect();
+      return {
+        origin: performance.timeOrigin,
+        left: rect.left / innerWidth,
+        top: rect.top / innerHeight,
+        width: rect.width / innerWidth,
+        height: rect.height / innerHeight,
+      };
+    })()`);
+    pixels.setArea(place);
+
     await page.waitForFunction(
-      // On a slow network the page's script may not have run yet: no `__bench` is "not ready", not "failed".
-      () =>
-        Boolean(window.__bench) && (window.__bench.ready === true || window.__bench.error !== null),
+      () => window.__bench.ready === true || window.__bench.error !== null,
       null,
-      {
-        timeout: options.loadTimeoutMs,
-        polling: 100,
-      },
+      { timeout: options.loadTimeoutMs, polling: 100 },
     );
     const state = await page.evaluate(() => ({
       error: window.__bench.error,
       engine: window.__bench.engine,
       marks: window.__bench.marks,
       benchFloor: window.__bench.benchFloor,
+      settings: window.__bench.settings,
     }));
     engine = state.engine;
     if (state.error) throw new Error(state.error);
@@ -246,29 +397,86 @@ async function measureOne(
     metrics.floorsReadyMs = state.marks['floors-ready']?.ms ?? null;
     for (const [name, mark] of Object.entries(state.marks))
       if (mark) metrics.detail[name] = mark.detail;
+    metrics.detail['settings'] = Object.entries(state.settings)
+      .map(([name, value]) => `${name}=${value}`)
+      .join(', ');
 
-    // What crossed the network to get the model on screen.
+    // The viewer says it is done. The screen decides: wait until the picture has stopped changing.
+    const loadSettled = await settled(pixels, quietMs, 60_000);
+    if (recording) {
+      const first = pixels.firstGeometry(place.origin);
+      const drawn = first ? pixels.lastChange(first.at - 1) : null;
+      metrics.pixelFirstMs = first ? first.at - place.origin : null;
+      metrics.pixelDrawnMs = drawn === null ? null : drawn - place.origin;
+      const notes = [`${pixels.frames} frames`];
+      if (pixels.unreadable > 0) notes.push(`${pixels.unreadable} unreadable`);
+      if (!first) notes.push('the model never covered 2 % of the viewer area');
+      else if (!first.emptyBefore) notes.push('no empty viewer frame was seen before the model');
+      if (!loadSettled) notes.push('the picture did not settle in 60 s');
+      metrics.detail['pixels'] = notes.join('; ');
+    }
+
+    // What crossed the link to get the model on screen.
+    const usage = where.proxy.usage();
+    metrics.wireByHost = usage;
+    metrics.wireDownBytes = Object.values(usage).reduce((sum, host) => sum + host.down, 0);
+    metrics.wireUpBytes = Object.values(usage).reduce((sum, host) => sum + host.up, 0);
     metrics.bytesTotal = meter.total;
     metrics.bytesModel = meter.model;
     metrics.bytesViewer = meter.viewer;
     metrics.bytesOther = meter.other;
     metrics.requests = meter.requests;
 
-    await readHeap(session, workerHeaps, metrics);
+    await readHeap(session, workers, metrics);
+    await readProcessMemory(where.browser, metrics);
+    if (workers.throttleFailures > 0) {
+      metrics.detail['workers'] =
+        `${workers.throttleFailures} of ${workers.seen} workers refused the CPU slowdown`;
+    }
 
-    if (state.benchFloor >= 0) {
-      const cutMs = await page.evaluate(
-        (index) => window.__bench.cutFloor(index),
-        state.benchFloor,
-      );
-      metrics.floorCutMs = cutMs;
-      metrics.floorCutWorkMs = Math.max(0, cutMs - options.animationMs);
+    const floor =
+      options.floor === undefined
+        ? state.benchFloor
+        : await page.evaluate((wanted) => window.__bench.findFloor(wanted), options.floor);
+    if (options.floor !== undefined && floor < 0) {
+      throw new Error(`This route has no floor "${options.floor}" in its floor list.`);
+    }
+    if (floor >= 0) {
+      metrics.floorIndex = floor;
+      metrics.floorName = await page.evaluate((index) => window.__bench.floorName(index), floor);
+
+      // The main cut number: clip and hide, no animation, read from the screen.
+      const cut = await page.evaluate((index) => window.__bench.cutFloor(index, 0), floor);
+      metrics.floorCutViewerMs = cut.ms;
+      const cutSettled = await settled(pixels, quietMs, 30_000);
+      if (recording) {
+        const last = pixels.lastChange(cut.startEpochMs);
+        metrics.floorCutMs = last === null ? null : last - cut.startEpochMs;
+        if (last === null) metrics.detail['cut-pixels'] = 'nothing changed on screen after the cut';
+        else if (!cutSettled) metrics.detail['cut-pixels'] = 'the picture did not settle in 30 s';
+      }
       const cutMark = await page.evaluate(() => window.__bench.marks['floor-cut-done']);
       if (!cutMark) throw new Error('The floor cut finished without its mark.');
       metrics.detail['floor-cut-done'] = cutMark.detail;
       await page.evaluate(() => window.__bench.showAll());
+
+      // The second number: the same cut with the storeys above lifting away.
+      if (options.animationMs > 0) {
+        await settled(pixels, quietMs, 30_000);
+        const lift = await page.evaluate(([index, ms]) => window.__bench.cutFloor(index, ms), [
+          floor,
+          options.animationMs,
+        ] as const);
+        metrics.liftCutMs = lift.ms;
+        metrics.liftCutWorkMs = Math.max(0, lift.ms - options.animationMs);
+        const liftMark = await page.evaluate(() => window.__bench.marks['floor-cut-done']);
+        if (liftMark) metrics.detail['lift-cut-done'] = liftMark.detail;
+        await page.evaluate(() => window.__bench.showAll());
+      }
     }
 
+    // Recording frames costs the browser a little: it is off while frames are counted.
+    await stopRecording();
     const orbit = await page.evaluate((ms) => window.__bench.orbit(ms), options.orbitMs);
     metrics.orbitFps = orbit.fps;
     metrics.orbitP95FrameMs = orbit.p95FrameMs;
@@ -277,6 +485,7 @@ async function measureOne(
       failure instanceof Error ? (failure.message.split('\n')[0] ?? 'failed') : String(failure);
     if (pageErrors.length > 0) error += ` (page: ${pageErrors[0]})`;
   } finally {
+    await stopRecording();
     await page.close().catch(() => undefined);
   }
   return { metrics, engine, error };
@@ -284,33 +493,45 @@ async function measureOne(
 
 /**
  * The page's dedicated workers, reached through the DevTools protocol. Both viewers keep most of a model in
- * workers, so the page's heap alone would say little. Each worker is a DevTools target of its own: the page's
- * session attaches to them as they start and passes messages to them.
+ * workers and do most of their work there, so the page alone would say little. Each worker is a DevTools target
+ * of its own: the page's session attaches to them as they start and passes messages to them.
+ *
+ * A worker is held at its start until it has been given the CPU slowdown of the profile, then let go: the
+ * slowdown of the page does not reach a worker by itself.
  */
-class WorkerHeaps {
+class PageWorkers {
   readonly #sessions = new Set<string>();
-  readonly #waiting = new Map<string, (result: Record<string, unknown> | null) => void>();
+  readonly #waiting = new Map<
+    string,
+    (answer: { result?: Record<string, unknown>; error?: unknown } | null) => void
+  >();
   #nextId = 1;
+  seen = 0;
+  throttleFailures = 0;
 
-  private constructor(readonly session: CDPSession) {}
+  private constructor(
+    readonly session: CDPSession,
+    private rate: number,
+  ) {}
 
-  static async attach(session: CDPSession): Promise<WorkerHeaps> {
-    const heaps = new WorkerHeaps(session);
+  static async attach(session: CDPSession, rate: number): Promise<PageWorkers> {
+    const workers = new PageWorkers(session, rate);
     session.on('Target.attachedToTarget', (event) => {
-      if (event.targetInfo.type === 'worker') heaps.#sessions.add(event.sessionId);
+      void workers.#attached(event.sessionId, event.targetInfo.type, event.waitingForDebugger);
     });
     session.on('Target.detachedFromTarget', (event) => {
-      heaps.#sessions.delete(event.sessionId);
+      workers.#sessions.delete(event.sessionId);
     });
     session.on('Target.receivedMessageFromTarget', (event) => {
       try {
         const message = JSON.parse(event.message) as {
           id?: number;
           result?: Record<string, unknown>;
+          error?: unknown;
         };
         const key = `${event.sessionId}:${message.id}`;
-        heaps.#waiting.get(key)?.(message.result ?? null);
-        heaps.#waiting.delete(key);
+        workers.#waiting.get(key)?.(message);
+        workers.#waiting.delete(key);
       } catch {
         // Not an answer to one of our calls.
       }
@@ -318,166 +539,404 @@ class WorkerHeaps {
     try {
       await session.send('Target.setAutoAttach', {
         autoAttach: true,
-        waitForDebuggerOnStart: false,
+        waitForDebuggerOnStart: true,
         flatten: false,
       });
     } catch {
-      // A browser without this call: the workers' heap stays "not measured".
+      // A browser without this call: the workers stay "not measured" and are not slowed.
     }
-    return heaps;
+    return workers;
   }
 
-  #call(sessionId: string, method: string): Promise<Record<string, unknown> | null> {
+  async #attached(sessionId: string, type: string, waiting: boolean): Promise<void> {
+    if (type === 'worker') {
+      this.#sessions.add(sessionId);
+      this.seen += 1;
+      if (this.rate > 1 && !(await this.#throttle(sessionId, this.rate)))
+        this.throttleFailures += 1;
+    }
+    // Whatever it is, it must not stay held.
+    if (waiting) void this.#call(sessionId, 'Runtime.runIfWaitingForDebugger');
+  }
+
+  async #throttle(sessionId: string, rate: number): Promise<boolean> {
+    const answer = await this.#call(sessionId, 'Emulation.setCPUThrottlingRate', { rate });
+    return answer !== null && answer.error === undefined;
+  }
+
+  /** Sets the slowdown on every worker that is running now, and on those that start later. */
+  async setRate(rate: number): Promise<boolean> {
+    this.rate = rate;
+    let all = true;
+    for (const sessionId of [...this.#sessions]) {
+      if (!(await this.#throttle(sessionId, rate))) all = false;
+    }
+    return all;
+  }
+
+  #call(
+    sessionId: string,
+    method: string,
+    params: Record<string, unknown> = {},
+  ): Promise<{ result?: Record<string, unknown>; error?: unknown } | null> {
     const id = this.#nextId++;
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.#waiting.delete(`${sessionId}:${id}`);
         resolve(null);
       }, 5000);
-      this.#waiting.set(`${sessionId}:${id}`, (result) => {
+      this.#waiting.set(`${sessionId}:${id}`, (answer) => {
         clearTimeout(timer);
-        resolve(result);
+        resolve(answer);
       });
       this.session
-        .send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id, method }) })
+        .send('Target.sendMessageToTarget', {
+          sessionId,
+          message: JSON.stringify({ id, method, params }),
+        })
         .catch(() => undefined);
     });
   }
 
-  /** The sum of the workers' used heap after a collection in each; `null` when no worker answered. */
-  async usedBytes(): Promise<number | null> {
-    let total = 0;
+  /** The workers' heap and buffers after a collection in each, summed; `null` when no worker answered. */
+  async memory(): Promise<{ heap: number; buffers: number | null } | null> {
+    let heap = 0;
+    let buffers: number | null = null;
     let answered = false;
     for (const sessionId of [...this.#sessions]) {
       await this.#call(sessionId, 'HeapProfiler.collectGarbage');
-      const usage = await this.#call(sessionId, 'Runtime.getHeapUsage');
+      const usage = (await this.#call(sessionId, 'Runtime.getHeapUsage'))?.result;
       const used = usage?.['usedSize'];
-      if (typeof used === 'number') {
-        total += used;
-        answered = true;
-      }
+      if (typeof used !== 'number') continue;
+      heap += used;
+      answered = true;
+      const backing = usage?.['backingStorageSize'];
+      if (typeof backing === 'number') buffers = (buffers ?? 0) + backing;
     }
-    return answered ? total : null;
+    return answered ? { heap, buffers } : null;
   }
 }
 
-/** The heap of the page and of its workers, each after a forced garbage collection. */
+/** The heap and the buffers of the page and of its workers, each after a forced garbage collection. */
 async function readHeap(
   session: CDPSession,
-  workers: WorkerHeaps,
+  workers: PageWorkers,
   metrics: RunMetrics,
 ): Promise<void> {
   try {
     await session.send('HeapProfiler.collectGarbage');
-    const usage = await session.send('Runtime.getHeapUsage');
+    const usage = (await session.send('Runtime.getHeapUsage')) as {
+      usedSize: number;
+      embedderHeapUsedSize?: number;
+      backingStorageSize?: number;
+    };
     metrics.heapPageBytes = usage.usedSize;
+    metrics.buffersPageBytes = usage.backingStorageSize ?? null;
+    metrics.embedderPageBytes = usage.embedderHeapUsedSize ?? null;
   } catch {
     metrics.heapPageBytes = null;
   }
-  metrics.heapWorkersBytes = await workers.usedBytes();
+  const memory = await workers.memory();
+  metrics.heapWorkersBytes = memory?.heap ?? null;
+  metrics.buffersWorkersBytes = memory?.buffers ?? null;
 }
 
-export interface ProfileSession {
-  browser: Browser;
-  proxy: ThrottlingProxy | null;
-  info: BrowserInfo;
-  close(): Promise<void>;
+const run = promisify(execFile);
+
+/** Resident memory of processes by id, in bytes, as the operating system reports it. Missing ids are left out. */
+export async function residentBytes(pids: readonly number[]): Promise<Map<number, number>> {
+  const found = new Map<number, number>();
+  const wanted = pids.filter((pid) => Number.isInteger(pid) && pid > 0);
+  if (wanted.length === 0) return found;
+  try {
+    if (process.platform === 'linux') {
+      for (const pid of wanted) {
+        const status = await readFile(`/proc/${pid}/status`, 'utf8').catch(() => '');
+        const match = /^VmRSS:\s+(\d+)\s+kB/m.exec(status);
+        if (match) found.set(pid, Number(match[1]) * 1024);
+      }
+    } else if (process.platform === 'win32') {
+      const { stdout } = await run(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `Get-Process -Id ${wanted.join(',')} -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id) $($_.WorkingSet64)" }`,
+        ],
+        { windowsHide: true, timeout: 20_000 },
+      );
+      for (const line of stdout.split(/\r?\n/)) {
+        const [pid, bytes] = line.trim().split(/\s+/).map(Number);
+        if (pid && bytes) found.set(pid, bytes);
+      }
+    } else {
+      const { stdout } = await run('ps', ['-o', 'pid=,rss=', '-p', wanted.join(',')], {
+        timeout: 20_000,
+      });
+      for (const line of stdout.split('\n')) {
+        const [pid, kilobytes] = line.trim().split(/\s+/).map(Number);
+        if (pid && kilobytes) found.set(pid, kilobytes * 1024);
+      }
+    }
+  } catch {
+    // Not measured on this machine.
+  }
+  return found;
 }
 
-export async function openProfile(
-  profile: DeviceProfile,
-  options: RunnerOptions,
-): Promise<ProfileSession> {
-  const proxy = profile.network ? await startThrottlingProxy(profile.network) : null;
+/** The memory of the browser's renderer processes (the page and its workers live there) and of its GPU process. */
+async function readProcessMemory(browser: Browser, metrics: RunMetrics): Promise<void> {
+  try {
+    const session = await browser.newBrowserCDPSession();
+    try {
+      const { processInfo } = await session.send('SystemInfo.getProcessInfo');
+      const memory = await residentBytes(processInfo.map((one) => one.id));
+      const sum = (type: string): number | null => {
+        const values = processInfo
+          .filter((one) => one.type.toLowerCase() === type)
+          .map((one) => memory.get(one.id))
+          .filter((bytes): bytes is number => typeof bytes === 'number');
+        return values.length > 0 ? values.reduce((total, bytes) => total + bytes, 0) : null;
+      };
+      metrics.rendererRssBytes = sum('renderer');
+      metrics.gpuRssBytes = sum('gpu');
+    } finally {
+      await session.detach().catch(() => undefined);
+    }
+  } catch {
+    // Not measured in this browser.
+  }
+}
+
+/**
+ * THE ONLY PLACE THAT STARTS A BROWSER. With a proxy: a browser for measurement runs. Without: a browser for a
+ * check that needs no network shaping.
+ */
+export async function launch(
+  options: Pick<RunnerOptions, 'spkiSha256' | 'headed' | 'software'>,
+  proxy: ThrottlingProxy | null,
+): Promise<Browser> {
   const args = [
     // Accurate heap numbers, and a GPU even where Chromium's list would switch it off.
     '--enable-precise-memory-info',
     '--ignore-gpu-blocklist',
     '--enable-unsafe-swiftshader',
+    // Trust the bench server's own certificate, by its key, and no other.
+    `--ignore-certificate-errors-spki-list=${options.spkiSha256}`,
   ];
+  // `<-loopback>`: the bench's own server on localhost goes through the proxy as well.
+  if (proxy) args.push(`--proxy-server=${proxy.url}`, '--proxy-bypass-list=<-loopback>');
   if (options.software) args.push('--use-angle=swiftshader');
-  if (proxy) {
-    // `<-loopback>`: the bench's own server on localhost goes through the proxy as well.
-    args.push(`--proxy-server=${proxy.url}`, '--proxy-bypass-list=<-loopback>');
-  }
-  const browser = await chromium.launch({ headless: !options.headed, args });
-
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  // A string, so this Node package needs no browser types: the page runs it.
-  const webglRenderer = await page.evaluate<string>(`(() => {
-    const gl = document.createElement('canvas').getContext('webgl2');
-    if (!gl) return 'no WebGL 2';
-    const extension = gl.getExtension('WEBGL_debug_renderer_info');
-    return String(extension ? gl.getParameter(extension.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
-  })()`);
-  await context.close();
-
-  return {
-    browser,
-    proxy,
-    info: { chromium: browser.version(), webglRenderer, headed: options.headed },
-    close: async () => {
-      await browser.close();
-      await proxy?.close();
-    },
-  };
+  // The browser and everything it starts get an environment without the APS credentials.
+  return chromium.launch({ headless: !options.headed, args, env: withoutApsVariables() });
 }
 
-/** All runs of one case on one profile: the cold runs, then the warm runs. */
-export async function runCase(
-  session: ProfileSession,
-  benchCase: BenchCase,
-  profile: DeviceProfile,
-  options: RunnerOptions,
-): Promise<RunRecord[]> {
-  const records: RunRecord[] = [];
-  const contextOptions = { viewport: profile.viewport, deviceScaleFactor: 1 };
-  const record = (
-    cache: CacheState,
-    run: number,
-    result: Awaited<ReturnType<typeof measureOne>>,
-  ) => {
-    records.push({
-      modelId: benchCase.modelId,
-      route: benchCase.route,
-      profile: profile.id,
-      cache,
-      run,
-      engine: result.engine,
-      error: result.error,
-      ...result.metrics,
-    });
-    const loaded = result.metrics.modelLoadedMs;
-    options.onProgress?.(
-      `  ${benchCase.modelId} · route ${benchCase.route.toUpperCase()} · ${profile.id} · ${cache} ${run}: ` +
-        (result.error ?? `loaded in ${loaded === null ? '—' : Math.round(loaded)} ms`),
-    );
-  };
+const contextOptions = (profile: DeviceProfile) => ({
+  viewport: profile.viewport,
+  deviceScaleFactor: 1,
+  // A second line of defence for the bench server's certificate, should a browser ignore the flag above.
+  ignoreHTTPSErrors: true,
+});
 
-  for (let run = 1; run <= options.runs; run++) {
-    const context = await session.browser.newContext(contextOptions);
-    try {
-      record('cold', run, await measureOne(context, benchCase, profile, options));
-    } finally {
-      await context.close();
-    }
-    // A case that cannot load at all will not load on the next try either.
-    if (records[records.length - 1]?.error && run === 1) return records;
-  }
-
-  const context = await session.browser.newContext(contextOptions);
+/**
+ * THE BUSY-LOOP CHECK OF THE CPU SLOWDOWN. The same fixed amount of arithmetic is timed on the page and in a
+ * worker, first at full speed, then with the slowdown set on both, and the two times are divided. A worker
+ * that the browser did not slow shows a ratio near 1, and the numbers of that profile would flatter whichever
+ * viewer works more in workers. The result is written into the results; nothing is assumed.
+ */
+export async function checkCpuThrottle(
+  browser: Browser,
+  baseUrl: string,
+  rate: number,
+): Promise<ThrottleCheck> {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
-    const primed = await measureOne(context, benchCase, profile, options);
-    if (primed.error) {
-      record('warm', 1, primed);
-      return records;
-    }
-    for (let run = 1; run <= options.runs; run++) {
-      record('warm', run, await measureOne(context, benchCase, profile, options));
-    }
+    const page = await context.newPage();
+    const session = await context.newCDPSession(page);
+    const workers = await PageWorkers.attach(session, 1);
+    // Any document of the bench's own origin will do: a worker needs an origin to start from.
+    await page.goto(`${baseUrl}/api/models`);
+    await page.evaluate(`(() => {
+      const burn = 'function burn(n){const t=performance.now();let x=0;for(let i=0;i<n;i++)x+=Math.sqrt(i%1000);return performance.now()-t}';
+      window.burn = new Function(burn + ';return burn')();
+      const worker = new Worker(URL.createObjectURL(new Blob([burn + ';onmessage=(e)=>postMessage(burn(e.data))'])));
+      window.burnInWorker = (n) => new Promise((resolve) => { worker.onmessage = (e) => resolve(e.data); worker.postMessage(n); });
+    })()`);
+    // Enough work for about a tenth of a second at full speed, found on this machine.
+    const loops = await page.evaluate<number>(`(() => {
+      let n = 1e6;
+      while (window.burn(n) < 100 && n < 1e10) n *= 2;
+      return n;
+    })()`);
+    const best = async (expression: string) => {
+      let fastest = Infinity;
+      for (let i = 0; i < 3; i++)
+        fastest = Math.min(fastest, await page.evaluate<number>(expression));
+      return fastest;
+    };
+    const pageFull = await best(`window.burn(${loops})`);
+    const workerFull = await best(`window.burnInWorker(${loops})`);
+    await session.send('Emulation.setCPUThrottlingRate', { rate });
+    const accepted = await workers.setRate(rate);
+    const pageSlow = await best(`window.burn(${loops})`);
+    const workerSlow = await best(`window.burnInWorker(${loops})`);
+    const pageRatio = pageSlow / pageFull;
+    const workerRatio = workerSlow / workerFull;
+    const workerEffective = workers.seen > 0 && workerRatio >= rate * 0.6;
+    return {
+      rate,
+      pageRatio: Math.round(pageRatio * 100) / 100,
+      workerRatio: Math.round(workerRatio * 100) / 100,
+      workerEffective,
+      note:
+        workers.seen === 0
+          ? 'the worker could not be reached through DevTools'
+          : !accepted
+            ? 'the worker refused the slowdown command'
+            : workerEffective
+              ? 'the worker is slowed as asked'
+              : 'the worker accepted the command but did not run slower',
+    };
+  } catch (failure) {
+    return {
+      rate,
+      pageRatio: null,
+      workerRatio: null,
+      workerEffective: false,
+      note: `the check failed: ${failure instanceof Error ? (failure.message.split('\n')[0] ?? '') : String(failure)}`,
+    };
   } finally {
-    await context.close();
+    await context.close().catch(() => undefined);
   }
-  return records;
+}
+
+export interface ProfileResult {
+  info: BrowserInfo;
+  records: RunRecord[];
+}
+
+/**
+ * All runs of one profile: for each model, the cold runs (a new browser each, the routes taking turns), then the
+ * warm runs (one browser, a context per route, the routes taking turns).
+ */
+export async function runProfile(
+  profile: DeviceProfile,
+  cases: readonly BenchCase[],
+  options: RunnerOptions,
+): Promise<ProfileResult> {
+  const proxy = await startThrottlingProxy(profile.network);
+  const records: RunRecord[] = [];
+  try {
+    // What this machine's browser is, and whether its CPU slowdown reaches workers.
+    const probe = await launch(options, proxy);
+    let info: BrowserInfo;
+    try {
+      const context = await probe.newContext({ ignoreHTTPSErrors: true });
+      const page = await context.newPage();
+      // A string, so this Node package needs no browser types: the page runs it.
+      const webglRenderer = await page.evaluate<string>(`(() => {
+        const gl = document.createElement('canvas').getContext('webgl2');
+        if (!gl) return 'no WebGL 2';
+        const extension = gl.getExtension('WEBGL_debug_renderer_info');
+        return String(extension ? gl.getParameter(extension.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+      })()`);
+      await context.close();
+      info = { chromium: probe.version(), webglRenderer, headed: options.headed };
+      if (profile.cpuSlowdown > 1) {
+        info.throttle = await checkCpuThrottle(probe, options.baseUrl, profile.cpuSlowdown);
+        options.onProgress?.(
+          `  CPU slowdown ${profile.cpuSlowdown}×: page ${info.throttle.pageRatio ?? '—'}×, ` +
+            `worker ${info.throttle.workerRatio ?? '—'}× (${info.throttle.note})`,
+        );
+      }
+    } finally {
+      await probe.close();
+    }
+
+    const record = (
+      benchCase: BenchCase,
+      cache: CacheState,
+      run: number,
+      result: Awaited<ReturnType<typeof measureOne>>,
+    ) => {
+      records.push({
+        modelId: benchCase.modelId,
+        route: benchCase.route,
+        profile: profile.id,
+        cache,
+        run,
+        engine: result.engine,
+        error: result.error,
+        ...result.metrics,
+      });
+      const drawn = result.metrics.pixelDrawnMs ?? result.metrics.modelLoadedMs;
+      options.onProgress?.(
+        `  ${benchCase.modelId} · route ${benchCase.route.toUpperCase()} · ${profile.id} · ${cache} ${run}: ` +
+          (result.error ?? `drawn in ${drawn === null ? '—' : Math.round(drawn)} ms`),
+      );
+    };
+    /** Run 1 in the given order, run 2 reversed, and so on. */
+    const inTurn = <T>(items: readonly T[], run: number) =>
+      run % 2 === 1 ? [...items] : [...items].reverse();
+
+    for (const modelId of new Set(cases.map((one) => one.modelId))) {
+      let live = cases.filter((one) => one.modelId === modelId);
+
+      for (let run = 1; run <= options.runs; run++) {
+        for (const benchCase of inTurn(live, run)) {
+          const browser = await launch(options, proxy);
+          try {
+            const context = await browser.newContext(contextOptions(profile));
+            record(
+              benchCase,
+              'cold',
+              run,
+              await measureOne(context, { browser, proxy }, benchCase, profile, options),
+            );
+          } finally {
+            await browser.close();
+          }
+        }
+        // A case that cannot load at all will not load on the next try either.
+        if (run === 1) {
+          const failed = new Set(
+            records
+              .filter((one) => one.modelId === modelId && one.error !== null)
+              .map((one) => one.route),
+          );
+          live = live.filter((one) => !failed.has(one.route));
+        }
+      }
+
+      if (live.length === 0) continue;
+      const browser = await launch(options, proxy);
+      try {
+        const contexts = new Map<BenchCase, BrowserContext>();
+        for (const benchCase of live) {
+          const context = await browser.newContext(contextOptions(profile));
+          const primed = await measureOne(context, { browser, proxy }, benchCase, profile, options);
+          if (primed.error) record(benchCase, 'warm', 1, primed);
+          else contexts.set(benchCase, context);
+        }
+        for (let run = 1; run <= options.runs; run++) {
+          for (const benchCase of inTurn(live, run)) {
+            const context = contexts.get(benchCase);
+            if (!context) continue;
+            record(
+              benchCase,
+              'warm',
+              run,
+              await measureOne(context, { browser, proxy }, benchCase, profile, options),
+            );
+          }
+        }
+      } finally {
+        await browser.close();
+      }
+    }
+    return { info, records };
+  } finally {
+    await proxy.close();
+  }
 }

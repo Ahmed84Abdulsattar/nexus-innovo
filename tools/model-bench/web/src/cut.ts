@@ -85,3 +85,35 @@ export function benchFloorIndex(storeys: readonly BenchStorey[]): number {
   });
   return best >= 0 ? best : storeys.findIndex((storey) => storeyZ(storey) !== null);
 }
+
+/** How far a storey's floor may be outside the heights its own elements span before the offset is called wrong. */
+export const OFFSET_TOLERANCE_M = 1;
+
+/**
+ * THE CHECK OF THE HEIGHT OFFSET. A viewer moves the model (near the origin, or by its own global offset), so a
+ * height of the file becomes a height of the scene by adding one number. If that number is wrong, every cut is
+ * at the wrong height and nothing else would show it. So it is checked against geometry: the floor of the
+ * lowest storey that has elements, put into scene heights, must lie within what those elements span, give or
+ * take `OFFSET_TOLERANCE_M` (a slab under the floor line, footings, pipes hung under the level).
+ */
+export function offsetMatchesStorey(
+  sceneFloorY: number,
+  boxMinY: number,
+  boxMaxY: number,
+): boolean {
+  return sceneFloorY >= boxMinY - OFFSET_TOLERANCE_M && sceneFloorY <= boxMaxY + OFFSET_TOLERANCE_M;
+}
+
+/**
+ * Whether a floor cut MUST have lifted something. When the file puts elements on a storey above the picked one
+ * and the viewer found none to lift, the storeys were not matched (a name that differs, a tree that is shaped
+ * another way) and the cut would show the wrong picture: that is an error, not a quiet "0 lifted". A storey
+ * whose count is not known (`null`) counts as having elements. Only storeys the file says are empty may lift
+ * nothing.
+ */
+export function liftExpected(
+  storeys: readonly BenchStorey[],
+  storeysAbove: readonly number[],
+): boolean {
+  return storeysAbove.some((index) => storeys[index]?.elementCount !== 0);
+}

@@ -1,5 +1,7 @@
-import { planCut, type BenchStorey } from './cut';
+import { liftExpected, planCut, type BenchStorey } from './cut';
 import {
+  boxCenter,
+  boxSize,
   displayValue,
   easeOut,
   fetchJson,
@@ -10,6 +12,7 @@ import {
   type PickedElement,
   type PropertyGroup,
   type ViewerHost,
+  VIEWER_BACKGROUND,
 } from './viewer-api';
 
 /**
@@ -27,8 +30,19 @@ import {
  *   tree has no node with the storey's name). The Autodesk viewer has no opacity for single elements, so they are
  *   lifted and then hidden, not faded.
  *
+ * WHAT IS SET SO THE TWO VIEWERS DO THE SAME WORK PER FRAME (and written into every result by `settings()`):
+ * the same background colour (the pixel check of the runner depends on it), no ambient shadows, no ground
+ * shadow or reflection, no edge lines, no ghosting, antialiasing on, and no "optimize navigation" (which would
+ * drop quality while the camera moves). Progressive drawing stays on for the load, as a person would have it,
+ * and is OFF WHILE THE ORBIT IS MEASURED: with it on, the viewer shows unfinished frames and its frame rate
+ * says nothing about how fast it draws the building.
+ *
+ * NOTHING HANGS: a token that cannot be had, a model that Autodesk will not open and a load that never ends each
+ * end the load with an error the runner sees. A token Autodesk refuses (401) is asked for once more, fresh.
+ *
  * NOT RUN AGAINST AUTODESK YET (P2-60): no APS application existed when this was written. It uses only documented
- * calls of viewer 7, and every optional step falls back to the plain cut. The first real run is the check.
+ * calls of viewer 7. The first real run is the check, and the list of what to look at then is in
+ * docs/open-questions.md (Q559).
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- the Autodesk viewer is a script without types */
@@ -56,6 +70,7 @@ interface Level {
 const VIEWER_VERSION = '7.*';
 const VIEWER_BASE = `https://developer.api.autodesk.com/modelderivative/v2/viewers/${VIEWER_VERSION}`;
 const LOAD_TIMEOUT_MS = 300_000;
+const OPEN_TIMEOUT_MS = 120_000;
 
 function loadViewerScript(): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -112,13 +127,35 @@ export async function createRouteA(
 
   const emea = (entry.region ?? 'US').toUpperCase() !== 'US';
   const svf2 = (entry.format ?? 'svf2').toLowerCase() !== 'svf';
+  // A failure that no call of the viewer reports (the token route is down, Autodesk refuses the application)
+  // ends the load through this promise: everything the load waits for is raced against it.
+  let fail: (error: Error) => void = () => undefined;
+  const failed = new Promise<never>((_, reject) => {
+    fail = reject;
+  });
+  failed.catch(() => undefined);
+  const orFail = <T>(work: Promise<T>): Promise<T> => Promise.race([work, failed]);
+  const within = <T>(work: Promise<T>, ms: number, what: string): Promise<T> =>
+    Promise.race([
+      work,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error(what)), ms)),
+    ]);
+
+  /** Set when Autodesk refused the token the viewer had: the next one is asked for fresh, not from the cache. */
+  let wantFreshToken = false;
   const initOptions = {
     env: svf2 ? 'AutodeskProduction2' : 'AutodeskProduction',
     api: (svf2 ? 'streamingV2' : 'derivativeV2') + (emea ? '_EU' : ''),
     getAccessToken: (done: (token: string, seconds: number) => void) => {
-      fetchJson<TokenAnswer>('/api/aps/token')
+      const fresh = wantFreshToken;
+      wantFreshToken = false;
+      fetchJson<TokenAnswer>(`/api/aps/token${fresh ? '?fresh=1' : ''}`)
         .then((token) => done(token.access_token, token.expires_in))
-        .catch((error: unknown) => host.log(`token: ${String(error)}`));
+        .catch((error: unknown) => {
+          const message = `No viewer token: ${error instanceof Error ? error.message : String(error)}`;
+          host.log(message);
+          fail(new Error(message));
+        });
     },
   };
 
@@ -150,20 +187,71 @@ export async function createRouteA(
     await frames(1);
   }
 
+  /** The settings that decide the work per frame, the same as route B's where the viewer has them. */
+  function applyQuality(): void {
+    const { r, g, b } = VIEWER_BACKGROUND;
+    viewer.setBackgroundColor?.(r, g, b, r, g, b);
+    viewer.setEnvMapBackground?.(false);
+    viewer.setQualityLevel?.(false, true); // no ambient shadows, antialiasing on
+    viewer.setGroundShadow?.(false);
+    viewer.setGroundReflection?.(false);
+    viewer.setDisplayEdges?.(false);
+    viewer.setGhosting?.(false);
+    viewer.setOptimizeNavigation?.(false);
+  }
+
+  function settings(): Record<string, string> {
+    const prefs = viewer.prefs;
+    const read = (name: string) => {
+      try {
+        const value: unknown = prefs?.get?.(name);
+        return value === undefined ? '—' : String(value);
+      } catch {
+        return '—';
+      }
+    };
+    let pixelRatio = '—';
+    try {
+      pixelRatio = String(viewer.impl.glrenderer().getPixelRatio());
+    } catch {
+      // Not readable in this version of the viewer.
+    }
+    return {
+      antialias:
+        read('antialiasing') === 'true'
+          ? "on (the viewer's own, after the frame)"
+          : read('antialiasing'),
+      pixelRatio,
+      shadows: `ambient ${read('ambientShadows')}, ground ${read('groundShadow')}`,
+      edges: read('edgeRendering'),
+      progressive: `${read('progressiveRendering')} for the load, off for the orbit`,
+      background: `#${VIEWER_BACKGROUND.hex.toString(16)}`,
+    };
+  }
+
   const toViewerZ = (zM: number) => zM / unitScale - offsetUp;
   const toMetres = (viewerZ: number) => (viewerZ + offsetUp) * unitScale;
 
   async function load(): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      AV.Initializer(initOptions, () => {
-        viewer = new AV.Viewer3D(host.container, {});
-        const code = viewer.start();
-        if (code > 0)
-          reject(new Error(`The Autodesk viewer could not start (code ${code}): no WebGL?`));
-        else resolve();
-      });
-    });
-    viewer.setGhosting?.(false);
+    await orFail(
+      within(
+        new Promise<void>((resolve, reject) => {
+          AV.Initializer(initOptions, () => {
+            viewer = new AV.Viewer3D(host.container, {});
+            const code = viewer.start();
+            if (code > 0)
+              reject(new Error(`The Autodesk viewer could not start (code ${code}): no WebGL?`));
+            else {
+              // Before the first frame is drawn: the empty viewer is the bench's background colour.
+              applyQuality();
+              resolve();
+            }
+          });
+        }),
+        OPEN_TIMEOUT_MS,
+        'The Autodesk viewer did not start in time.',
+      ),
+    );
 
     // The first of these signals is "first geometry visible". Which one fired is kept with the result.
     let firstSeen = false;
@@ -186,24 +274,49 @@ export async function createRouteA(
     const geometryLoaded = once(AV.GEOMETRY_LOADED_EVENT);
     treeReady = once(AV.OBJECT_TREE_CREATED_EVENT).then(() => model.getInstanceTree());
 
-    const doc: Av = await new Promise((resolve, reject) => {
-      AV.Document.load(`urn:${entry.urn}`, resolve, (code: number, message: string) =>
-        reject(new Error(`Autodesk could not open the model (${code}): ${message}`)),
+    const open = (): Promise<Av> =>
+      new Promise((resolve, reject) => {
+        AV.Document.load(
+          `urn:${entry.urn}`,
+          resolve,
+          (code: number, message: string, errors: unknown) => {
+            const text = `${message} ${JSON.stringify(errors ?? '')}`;
+            const error = new Error(`Autodesk could not open the model (${code}): ${message}`);
+            (error as Error & { refused?: boolean }).refused = /\b401\b/.test(text);
+            reject(error);
+          },
+        );
+      });
+    const opening = (): Promise<Av> =>
+      orFail(within(open(), OPEN_TIMEOUT_MS, 'Autodesk did not answer for the model in time.'));
+    let doc: Av;
+    try {
+      doc = await opening();
+    } catch (error) {
+      // Autodesk refused the token (it ended, or was revoked): ask for a fresh one, once.
+      if (!(error as { refused?: boolean }).refused) throw error;
+      host.log('Autodesk refused the token (401): asking for a fresh one, once');
+      wantFreshToken = true;
+      await orFail(
+        new Promise<void>((resolve) => {
+          initOptions.getAccessToken((token, seconds) => {
+            AV.refreshToken?.(token, seconds);
+            resolve();
+          });
+        }),
       );
-    });
+      doc = await opening();
+    }
     const viewable = doc.getRoot().getDefaultGeometry();
     if (!viewable) throw new Error('The model has no 3D view to show.');
-    model = await viewer.loadDocumentNode(doc, viewable, { skipHiddenFragments: false });
+    model = await orFail(viewer.loadDocumentNode(doc, viewable, { skipHiddenFragments: false }));
+    // Loading a model can bring its own light preset, and a preset brings its own background.
+    applyQuality();
 
-    await Promise.race([
-      geometryLoaded,
-      new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error('Autodesk did not finish loading in time.')),
-          LOAD_TIMEOUT_MS,
-        ),
-      ),
-    ]);
+    await orFail(
+      within(geometryLoaded, LOAD_TIMEOUT_MS, 'Autodesk did not finish loading in time.'),
+    );
+    applyQuality();
     first('GEOMETRY_LOADED_EVENT');
     await drawn();
     host.mark('model-loaded', 'GEOMETRY_LOADED_EVENT and a complete frame');
@@ -247,6 +360,12 @@ export async function createRouteA(
         doNotCreateUI: true,
       });
       const floors: Av[] = extension?.floorSelector?.floorData ?? [];
+      // TO CHECK AT THE FIRST REAL RUN (Q559): `zMin` is taken as a height in the viewer's own coordinates,
+      // that is, with the global offset already taken off. If the levels come out shifted by the offset, it is not.
+      host.log(
+        `route A levels: ${floors.length} from the levels extension; zMin ` +
+          `${floors.map((floor) => String(floor.zMin)).join(', ')}; global offset ${offsetUp} on ${upAxis}`,
+      );
       levels = floors.map((floor, i) => ({
         storey: {
           expressId: i,
@@ -267,13 +386,13 @@ export async function createRouteA(
   }
 
   function centre(): Av {
-    return model.getBoundingBox().getCenter(new THREE.Vector3());
+    return boxCenter(model.getBoundingBox(), new THREE.Vector3());
   }
 
   function frameWholeModel(): void {
     const box = model.getBoundingBox();
     const middle = centre();
-    const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1);
+    const radius = Math.max(boxSize(box, new THREE.Vector3()).length() / 2, 1);
     const direction = new THREE.Vector3(1, 1, 1);
     direction[upAxis] = 0.9;
     direction.normalize();
@@ -284,7 +403,7 @@ export async function createRouteA(
 
   function frameFloor(floorViewerZ: number): void {
     const box = model.getBoundingBox();
-    const size = box.getSize(new THREE.Vector3());
+    const size = boxSize(box, new THREE.Vector3());
     const horizontal = (['x', 'y', 'z'] as const).filter((axis) => axis !== upAxis);
     const widest = Math.max(size[horizontal[0]!], size[horizontal[1]!], 1);
     const halfFov = ((viewer.navigation.getVerticalFov?.() ?? 45) * Math.PI) / 360;
@@ -351,7 +470,7 @@ export async function createRouteA(
   async function liftAway(fragIds: number[], ms: number): Promise<void> {
     const proxies = fragIds.map((fragId) => viewer.impl.getFragmentProxy(model, fragId));
     const height =
-      Math.max(model.getBoundingBox().getSize(new THREE.Vector3())[upAxis], 3 / unitScale) * 0.6;
+      Math.max(boxSize(model.getBoundingBox(), new THREE.Vector3())[upAxis], 3 / unitScale) * 0.6;
     const move = (distance: number) => {
       for (const proxy of proxies) {
         proxy.getAnimTransform();
@@ -399,18 +518,27 @@ export async function createRouteA(
     let lifted = 0;
     let how = 'no storey above';
     if (plan.storeysAbove.length > 0) {
-      try {
-        const above = await elementsOfStoreys(plan.storeysAbove, toViewerZ(nextZM));
-        how = above.how;
-        lifted = above.dbIds.length;
-        if (host.animationMs > 0 && above.fragIds.length > 0)
-          await liftAway(above.fragIds, host.animationMs);
-        if (above.dbIds.length > 0) {
-          viewer.hide(above.dbIds);
-          hiddenDbIds = above.dbIds;
-        }
-      } catch (error) {
-        how = `lift skipped: ${String(error)}`;
+      const above = await elementsOfStoreys(plan.storeysAbove, toViewerZ(nextZM));
+      how = above.how;
+      lifted = above.dbIds.length;
+      // The same rule as route B: nothing to lift where the file has elements above is an error.
+      if (
+        lifted === 0 &&
+        liftExpected(
+          levels.map((level) => level.storey),
+          plan.storeysAbove,
+        )
+      ) {
+        throw new Error(
+          `The floor cut found nothing to lift (${how}), but there are ${plan.storeysAbove.length} storey(s) ` +
+            'above this one: the storeys of the model were not matched to the floor list.',
+        );
+      }
+      if (host.animationMs > 0 && above.fragIds.length > 0)
+        await liftAway(above.fragIds, host.animationMs);
+      if (above.dbIds.length > 0) {
+        viewer.hide(above.dbIds);
+        hiddenDbIds = above.dbIds;
       }
     }
 
@@ -420,7 +548,10 @@ export async function createRouteA(
     viewer.setCutPlanes([plane]);
     frameFloor(toViewerZ(plan.floorZM));
     await drawn();
-    host.mark('floor-cut-done', `storey ${index}, ${lifted} elements lifted (${how})`);
+    host.mark(
+      'floor-cut-done',
+      `storey ${index}, ${lifted} elements ${host.animationMs > 0 ? 'lifted' : 'hidden'} (${how})`,
+    );
   }
 
   async function showAll(): Promise<void> {
@@ -460,15 +591,22 @@ export async function createRouteA(
     return { id: hit.dbId, title: result?.name || `Element ${hit.dbId}`, groups: list };
   }
 
-  function orbit(ms: number): Promise<OrbitStats> {
+  async function orbit(ms: number): Promise<OrbitStats> {
     const navigation = viewer.navigation;
     const target = navigation.getTarget().clone();
     const offset = navigation.getPosition().clone().sub(target);
     const up = navigation.getWorldUpVector().clone();
-    return measureFrames(ms, (progress) => {
-      const turned = offset.clone().applyAxisAngle(up, progress * Math.PI * 2);
-      navigation.setView(target.clone().add(turned), target);
-    });
+    // Every counted frame is a complete picture of the building, as in route B.
+    const progressive = viewer.prefs?.get?.('progressiveRendering') !== false;
+    viewer.setProgressiveRendering?.(false);
+    try {
+      return await measureFrames(ms, (progress) => {
+        const turned = offset.clone().applyAxisAngle(up, progress * Math.PI * 2);
+        navigation.setView(target.clone().add(turned), target);
+      });
+    } finally {
+      viewer.setProgressiveRendering?.(progressive);
+    }
   }
 
   return {
@@ -477,6 +615,7 @@ export async function createRouteA(
       const version = (window as any).LMV_VIEWER_VERSION ?? VIEWER_VERSION;
       return `Autodesk viewer ${version} (${svf2 ? 'SVF2' : 'SVF'})`;
     },
+    settings,
     load,
     storeys: () => levels.map((level) => level.storey),
     cutAtFloor,

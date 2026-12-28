@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
  * P2-60, ADR 0025 decision 2: THE BENCH IS A DEVELOPER TOOL AND STAYS ONE.
  *
  * It holds the only code of the repository that may ask Autodesk for a write scope (`src/lib/aps.ts`). So nothing
- * that is deployed may depend on it or copy it: no app, no package, no image.
+ * that is deployed may depend on it, import from it or copy it: no app, no package, no image.
  */
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -54,6 +54,62 @@ describe('the model bench is never part of the product', () => {
       expect(text, build).not.toMatch(/model-bench/);
       expect(text, build).not.toMatch(/\btools\//);
     }
+  });
+
+  it('is kept out of every image by .dockerignore', () => {
+    // The Dockerfiles copy the whole build context (`COPY . .`): what is not ignored is in the image.
+    const ignored = readFileSync(path.join(repo, '.dockerignore'), 'utf8')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== '' && !line.startsWith('#'));
+    expect(ignored).toContain('tools');
+    // No later line may bring it back.
+    expect(ignored.filter((line) => line.startsWith('!') && /tools/.test(line))).toEqual([]);
+  });
+
+  it('is imported by nothing in apps/ or packages/', () => {
+    const sources = ['apps', 'packages'].flatMap((dir) =>
+      files(path.join(repo, dir), (name) => /\.(ts|tsx|mts|cts|js|mjs|cjs|jsx)$/.test(name)),
+    );
+    expect(sources.length).toBeGreaterThan(100);
+    // An import, a dynamic import or a require whose path names the bench or reaches into tools/.
+    const reachesIn =
+      /(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s+)['"`](?:@nexus\/model-bench|[^'"`]*(?:^|\/)tools\/[^'"`]*)['"`]/;
+    const offenders = sources.filter((file) => reachesIn.test(readFileSync(file, 'utf8')));
+    expect(offenders.map((file) => path.relative(repo, file))).toEqual([]);
+
+    // The check itself is checked: these are the shapes it must catch.
+    for (const line of [
+      "import { ApsClient } from '@nexus/model-bench';",
+      "import x from '../../tools/model-bench/src/lib/aps.js';",
+      "const x = await import('../../../tools/model-bench/src/lib/aps');",
+      "const x = require('../../tools/model-bench/src/lib/aps');",
+      "import '../../tools/model-bench/src/lib/aps.js';",
+    ]) {
+      expect(reachesIn.test(line), line).toBe(true);
+    }
+    expect(reachesIn.test("import { tools } from './tools.js';")).toBe(false);
+    expect(reachesIn.test("import x from '@nexus/shared';")).toBe(false);
+  });
+
+  it('gives the browser of a run no APS variable, and reads them in one place', () => {
+    const sources = files(path.join(repo, 'tools/model-bench/src'), (name) => name.endsWith('.ts'));
+    const text = (file: string) => readFileSync(file, 'utf8');
+    // Every place that starts a browser hands it a cleaned environment.
+    const launching = sources.filter((file) => /chromium\.launch\(/.test(text(file)));
+    expect(launching.length).toBeGreaterThan(0);
+    for (const file of launching) {
+      const launches = text(file).match(/chromium\.launch\(\{[^}]*\}/g) ?? [];
+      expect(launches.length, file).toBeGreaterThan(0);
+      for (const launch of launches) expect(launch, file).toContain('env: withoutApsVariables()');
+    }
+    // No command reads the credentials straight from the environment: only `takeApsCredentials` does.
+    const reading = sources
+      .filter((file) =>
+        /readApsCredentials\(process\.env\)|process\.env\[?['"`.]*APS_/.test(text(file)),
+      )
+      .map((file) => path.relative(repo, file).replaceAll('\\', '/'));
+    expect(reading).toEqual([]);
   });
 
   it('keeps the write scopes in one file', () => {

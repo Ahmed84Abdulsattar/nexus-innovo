@@ -3,7 +3,14 @@ import * as FRAGS from '@thatopen/fragments';
 import * as THREE from 'three';
 // The minified worker of @thatopen/fragments, copied by the build as a file of its own (vite.config.ts).
 import workerUrl from 'fragments-worker?url';
-import { planCut, type BenchStorey } from './cut';
+import {
+  liftExpected,
+  OFFSET_TOLERANCE_M,
+  offsetMatchesStorey,
+  planCut,
+  storeyZ,
+  type BenchStorey,
+} from './cut';
 import {
   displayValue,
   easeOut,
@@ -15,6 +22,7 @@ import {
   type PickedElement,
   type PropertyGroup,
   type ViewerHost,
+  VIEWER_BACKGROUND,
 } from './viewer-api';
 
 /**
@@ -27,6 +35,14 @@ import {
  * - The floor cut is one clipping plane, plus the storeys above lifted away, faded and hidden.
  * - The lift moves a second, temporary model that holds only the storeys above (`getSubsetBuffer`): a Fragments
  *   model moves as a whole, not element by element.
+ * - MATERIALS OF THE TWO MODELS. Fragments keeps one material list for all models, and a material's key holds
+ *   the model's id (`MaterialManager.get` in @thatopen/fragments 3.6.2), so the temporary model gets materials
+ *   of its own and fading it does not fade the building. That is how the library is today, not a promise: the
+ *   lift checks every material it is about to fade against the building's, and fades a copy when one is shared.
+ *
+ * TWO THINGS FAIL LOUDLY INSTEAD OF SHOWING A WRONG PICTURE:
+ * - the height offset of the scene does not fit the lowest storey's own geometry (every cut would be misplaced);
+ * - a floor cut lifted nothing although the file puts elements on a storey above (the storeys were not matched).
  */
 
 interface StoreysFile {
@@ -35,7 +51,6 @@ interface StoreysFile {
 
 type World = OBC.SimpleWorld<OBC.SimpleScene, OBC.SimpleCamera, OBC.SimpleRenderer>;
 
-const BACKGROUND = 0x122023;
 const HIGHLIGHT = new THREE.Color(0x9ef3ee);
 const LIFT_MODEL_SUFFIX = '--lift';
 /** The model counts as loaded when nothing has changed for this many frames in a row. */
@@ -86,7 +101,7 @@ export async function createRouteB(host: ViewerHost): Promise<BenchViewer> {
       .create<OBC.SimpleScene, OBC.SimpleCamera, OBC.SimpleRenderer>();
     world.scene = new OBC.SimpleScene(components);
     world.scene.setup();
-    world.scene.three.background = new THREE.Color(BACKGROUND);
+    world.scene.three.background = new THREE.Color(VIEWER_BACKGROUND.hex);
     world.renderer = new OBC.SimpleRenderer(components, host.container);
     world.camera = new OBC.SimpleCamera(components);
     components.init();
@@ -183,6 +198,33 @@ export async function createRouteB(host: ViewerHost): Promise<BenchViewer> {
       offsetY = 0;
     }
     modelTopZM = box.isEmpty() ? null : box.max.y - offsetY;
+
+    // The offset is checked against geometry: the lowest storey that has elements must sit where it says.
+    const lowest = storeys.findIndex(
+      (storey, i) => storeyZ(storey) !== null && (storeyItems.get(i)?.length ?? 0) > 0,
+    );
+    const lowestStorey = storeys[lowest];
+    const fileZ = lowestStorey ? storeyZ(lowestStorey) : null;
+    if (lowestStorey && fileZ !== null) {
+      const own = await model.getMergedBox(storeyItems.get(lowest) ?? []);
+      if (own.isEmpty()) {
+        host.log(
+          `route B heights: storey "${lowestStorey.name ?? '—'}" has no geometry to check against`,
+        );
+      } else if (!offsetMatchesStorey(fileZ + offsetY, own.min.y, own.max.y)) {
+        throw new Error(
+          `The scene's height offset does not fit the model: storey "${lowestStorey.name ?? '—'}" is at ` +
+            `${fileZ.toFixed(2)} m in the file, which is ${(fileZ + offsetY).toFixed(2)} m in the scene, but its ` +
+            `elements span ${own.min.y.toFixed(2)} to ${own.max.y.toFixed(2)} m (tolerance ${OFFSET_TOLERANCE_M} m). ` +
+            'Every floor cut would be at the wrong height.',
+        );
+      } else {
+        host.log(
+          `route B heights: checked on storey "${lowestStorey.name ?? '—'}": floor at ${(fileZ + offsetY).toFixed(2)} m, ` +
+            `its elements span ${own.min.y.toFixed(2)} to ${own.max.y.toFixed(2)} m`,
+        );
+      }
+    }
     host.log(
       `route B heights: scene Y = IFC height ${offsetY >= 0 ? '+' : '−'} ${Math.abs(offsetY).toFixed(3)} m; ` +
         `model box Y ${box.min.y.toFixed(2)} to ${box.max.y.toFixed(2)}`,
@@ -230,8 +272,23 @@ export async function createRouteB(host: ViewerHost): Promise<BenchViewer> {
     );
   }
 
-  /** Lifts and fades the given elements, as a temporary model of their own. They are hidden in the real model. */
-  async function liftAway(ids: number[], ms: number): Promise<void> {
+  /** Every material a model draws with right now. */
+  function materialsOf(object: THREE.Object3D): Set<THREE.Material> {
+    const found = new Set<THREE.Material>();
+    object.traverse((child) => {
+      const material = (child as THREE.Mesh).material as
+        THREE.Material | THREE.Material[] | undefined;
+      for (const one of Array.isArray(material) ? material : material ? [material] : [])
+        found.add(one);
+    });
+    return found;
+  }
+
+  /**
+   * Lifts and fades the given elements, as a temporary model of their own. They are hidden in the real model.
+   * Returns how many materials the temporary model shared with the building (each was faded as a copy).
+   */
+  async function liftAway(ids: number[], ms: number): Promise<number> {
     const liftId = `${host.modelId}${LIFT_MODEL_SUFFIX}`;
     const subset = (await model.getSubsetBuffer(ids, true)) as ArrayBuffer | Uint8Array;
     const ghost = await fragments.core.load(subset, {
@@ -246,6 +303,15 @@ export async function createRouteB(host: ViewerHost): Promise<BenchViewer> {
     await update(true);
 
     const height = Math.max(model.box.getSize(new THREE.Vector3()).y, 3) * 0.6;
+    // The building's own materials must keep their opacity: a shared one is replaced by a copy before it fades.
+    const buildings = materialsOf(model.object);
+    const copies = new Map<THREE.Material, THREE.Material>();
+    const own = (material: THREE.Material): THREE.Material => {
+      if (!buildings.has(material)) return material;
+      let copy = copies.get(material);
+      if (!copy) copies.set(material, (copy = material.clone()));
+      return copy;
+    };
     const start = performance.now();
     await new Promise<void>((resolve) => {
       const step = (now: number) => {
@@ -253,9 +319,13 @@ export async function createRouteB(host: ViewerHost): Promise<BenchViewer> {
         ghost.object.position.y = easeOut(t) * height;
         const opacity = 1 - t;
         ghost.object.traverse((child) => {
-          const material = (child as THREE.Mesh).material as
-            THREE.Material | THREE.Material[] | undefined;
-          for (const one of Array.isArray(material) ? material : material ? [material] : []) {
+          const mesh = child as THREE.Mesh;
+          const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
+          if (!material) return;
+          if (Array.isArray(material)) mesh.material = material.map(own);
+          else mesh.material = own(material);
+          const mine = mesh.material;
+          for (const one of Array.isArray(mine) ? mine : [mine]) {
             one.transparent = true;
             one.opacity = opacity;
           }
@@ -267,6 +337,8 @@ export async function createRouteB(host: ViewerHost): Promise<BenchViewer> {
     });
     world.scene.three.remove(ghost.object);
     await fragments.core.disposeModel(liftId);
+    for (const copy of copies.values()) copy.dispose();
+    return copies.size;
   }
 
   async function restore(): Promise<void> {
@@ -284,8 +356,15 @@ export async function createRouteB(host: ViewerHost): Promise<BenchViewer> {
     await restore();
 
     const above = plan.storeysAbove.flatMap((i) => storeyItems.get(i) ?? []);
+    if (above.length === 0 && liftExpected(storeys, plan.storeysAbove)) {
+      throw new Error(
+        `The floor cut found nothing to lift, but the file puts elements on ${plan.storeysAbove.length} ` +
+          'storey(s) above this one: the storeys of the model were not matched to the floor list.',
+      );
+    }
+    let sharedMaterials = 0;
     if (above.length > 0) {
-      if (host.animationMs > 0) await liftAway(above, host.animationMs);
+      if (host.animationMs > 0) sharedMaterials = await liftAway(above, host.animationMs);
       else await model.setVisible(above, false);
       hidden = above;
     }
@@ -296,7 +375,11 @@ export async function createRouteB(host: ViewerHost): Promise<BenchViewer> {
     frameFloor(plan.floorZM + offsetY, host.animationMs > 0);
     await update(true);
     await frames(2);
-    host.mark('floor-cut-done', `storey ${index}, ${above.length} elements lifted`);
+    host.mark(
+      'floor-cut-done',
+      `storey ${index}, ${above.length} elements ${host.animationMs > 0 ? 'lifted' : 'hidden'}` +
+        (sharedMaterials > 0 ? `, ${sharedMaterials} shared materials copied` : ''),
+    );
   }
 
   async function showAll(): Promise<void> {
@@ -360,9 +443,22 @@ export async function createRouteB(host: ViewerHost): Promise<BenchViewer> {
     });
   }
 
+  function settings(): Record<string, string> {
+    const three = world.renderer!.three;
+    return {
+      antialias: three.getContext().getContextAttributes()?.antialias ? 'on (MSAA)' : 'off',
+      pixelRatio: String(three.getPixelRatio()),
+      shadows: three.shadowMap.enabled ? 'on' : 'off',
+      edges: 'off',
+      progressive: 'no: every frame is complete',
+      background: `#${VIEWER_BACKGROUND.hex.toString(16)}`,
+    };
+  }
+
   return {
     route: 'b',
     engine: `@thatopen/fragments + @thatopen/components, three.js r${THREE.REVISION}`,
+    settings,
     load,
     storeys: () => storeys,
     cutAtFloor,

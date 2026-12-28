@@ -53,6 +53,13 @@ async function main(): Promise<void> {
     const elevation = storey.elevationM === null ? '—' : `${storey.elevationM} m`;
     console.log(`    ${storey.name ?? '—'}  ${elevation}  ${storey.elementCount} elements`);
   }
+  console.log(`  version:       ${record.fragSha256.slice(0, 16)} (SHA-256 of model.frag)`);
+  for (const one of record.storeyHeightMismatches) {
+    console.error(
+      `  CHECK THIS STOREY: "${one.name ?? '—'}" says Elevation ${one.elevationM} m but is placed at ${one.placementZM} m ` +
+        `(${one.differenceM} m apart). The floor cut uses the placement.`,
+    );
+  }
   console.log(`  written to ${path.relative(process.cwd(), outDir)}`);
 }
 

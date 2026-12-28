@@ -141,6 +141,8 @@ h2 {
   color: #ffb4a8;
 }
 #view {
+  /* The measurement reads the screen: an empty viewer area is this colour, and so is each viewer's background. */
+  background: var(--slate);
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -148,6 +150,11 @@ h2 {
 }
 #view canvas {
   display: block;
+}
+/* The Autodesk viewer's own loading mark is not the model: the pixel check must not take it for geometry. */
+#view .forge-spinner,
+#view .loading-spinner {
+  display: none !important;
 }
 #props h3 {
   margin: 0 0 8px;
