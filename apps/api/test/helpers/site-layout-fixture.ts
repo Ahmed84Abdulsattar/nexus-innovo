@@ -65,6 +65,31 @@ export function addLevel(admin: pg.Client, buildingId: string, level: LevelInput
   );
 }
 
+export interface ZoneInput {
+  name: string;
+  kind?: string | null;
+  levelId?: string | null;
+  /** Stored as given: the tests also store what the worker never would. */
+  boundary?: unknown;
+}
+
+/** A zone of the model (source system `bim`), as the worker's zone sync makes one. */
+export function addZone(admin: pg.Client, projectId: string, zone: ZoneInput): Promise<string> {
+  return one(
+    admin,
+    `INSERT INTO core.zone (project_id, level_id, name, kind, boundary, source_system, external_id)
+       VALUES ($1, $2, $3, $4, $5, 'bim', $6) RETURNING id`,
+    [
+      projectId,
+      zone.levelId ?? null,
+      zone.name,
+      zone.kind ?? null,
+      zone.boundary === undefined ? null : JSON.stringify(zone.boundary),
+      `test-zone-${next()}`,
+    ],
+  );
+}
+
 export interface ModelInput {
   name: string;
   kind?: 'building' | 'site';
@@ -142,10 +167,10 @@ export interface SentStatement {
   values: unknown[];
 }
 
-const SITE_LAYOUT_TABLE = /core"?\."?(building|level)|bim"?\."?model/;
+const SITE_LAYOUT_TABLE = /core"?\."?(building|level|zone)|bim"?\."?model/;
 
 /**
- * The statements that read the site layout tables (`core.building`, `core.level`, `bim.model`,
+ * The statements that read the site layout tables (`core.building`, `core.level`, `core.zone`, `bim.model`,
  * `bim.model_version`), out of the calls a spy on `pg.Client.prototype.query` recorded. That is what the API's pool
  * really sent: the text and the values, whether they came as two arguments or as one `{ text, values }`.
  */
