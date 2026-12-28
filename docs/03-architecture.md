@@ -109,6 +109,8 @@ Phase 1 publishes nothing (ADR 0017): open screens pick the new rows up at their
 
 Rollups are built separately, once per closed 5-minute bucket, by SQL (ADR 0007). Status and location come from the Asset List (the `asset-state` job). Events are not in the bulk rows: the `events-sync` job reads DATOMS Customer Events on its own schedule and budget group (ADR 0015, `07` §5), redacts them and stores them insert-only in `events.event`.
 
+Phase 2 (P2-03): after every poll tick and every catalogue sync the worker runs the `module-freshness` step, one SQL statement that keeps `core.project_module` (when each module of a project last had data). It calls no source. The API reads that table for the blinking pin and the tab list and works out stale and live when it answers (`10` "Modules and freshness", `06` section 3 item 20).
+
 ### 4.3 User reads a screen
 ```mermaid
 sequenceDiagram

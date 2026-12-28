@@ -15,6 +15,7 @@ import { CatalogueSyncJob, SOURCE_CONNECTOR, SOURCE_MODE } from './catalogue-syn
 import { EventsSyncJob } from './events-sync.job.js';
 import { LivePollJob } from './live-poll.job.js';
 import { MaintenanceJob } from './maintenance.job.js';
+import { ModuleFreshnessStep } from './module-freshness.step.js';
 import { RollupJob } from './rollup.job.js';
 import { WorkerConnector } from './worker-connector.js';
 
@@ -83,13 +84,15 @@ const connectorLogger = new Logger('DatomsClient');
           },
         ),
     },
+    ModuleFreshnessStep,
     CatalogueSyncJob,
     LivePollJob,
     AssetStateJob,
     MaintenanceJob,
     RollupJob,
     EventsSyncJob,
-    // P2-28: the model source catalogue sync. No model source is wired yet (the real connector is P2-29), so the
+    // P2-28: the model source catalogue sync. No model source is wired yet (the connector of P2-29 needs the
+    // AUTODESK_* service account, and its factory fails start-up without one), so the
     // job does not register and nothing calls outside. Wiring it is replacing this provider with the connector's
     // factory (connector and request budget); the steps of P2-50 and P2-39 are given with BIM_SOURCE_SYNC_STEPS.
     { provide: MODEL_SOURCE, useValue: null },
