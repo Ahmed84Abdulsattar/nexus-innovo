@@ -81,6 +81,8 @@ export function applyConditionalGet(app: NestFastifyApplication): void {
       void reply.code(304);
       void reply.removeHeader('content-type');
       void reply.removeHeader('content-length');
-      return null;
+      // A GET sends no body. A HEAD hands the bytes on: Fastify's own HEAD step, which runs after this hook,
+      // drops them, and it fails on a null.
+      return request.method === 'HEAD' ? payload : null;
     });
 }
