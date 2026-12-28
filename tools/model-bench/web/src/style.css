@@ -200,8 +200,9 @@ h2 {
  * THE HEARTBEAT OF A MEASUREMENT RUN (`&beat=1`, set by the runner, never for a person). The runner reads the
  * browser's frames, and the browser only makes a new frame when something on the page changed. A viewer that
  * draws once and then rests would leave the runner without a frame of the final picture when the frame before
- * was still on its way. Two pixels in the corner of the header, outside the viewer area, change all the time,
- * so there is always a next frame. The animation runs in the browser's compositor: it costs the page's own
+ * was still on its way. Two pixels in the corner of the header, outside the viewer area, change five times a
+ * second (in steps, not smoothly: a smooth animation makes the browser compose 60 frames a second, which in
+ * software drawing took time from the viewer), so there is always a next frame within 0.2 s. The animation runs in the browser's compositor: it costs the page's own
  * thread nothing and keeps going while that thread is busy.
  */
 #beat {
@@ -213,13 +214,13 @@ h2 {
   background: var(--aqua);
   pointer-events: none;
   will-change: opacity;
-  animation: beat 0.1s linear infinite alternate;
+  animation: beat 0.4s steps(1, end) infinite;
 }
 @keyframes beat {
-  from {
+  0% {
     opacity: 0.3;
   }
-  to {
+  50% {
     opacity: 0.7;
   }
 }

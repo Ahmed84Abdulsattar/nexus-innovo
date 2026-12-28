@@ -3,6 +3,7 @@ import { open, stat } from 'node:fs/promises';
 
 /**
  * ROUTE A, THE ONE-TIME STEP, FOR THE BENCH ONLY: upload an IFC file to Autodesk and ask for one SVF2 conversion.
+ * Also the RVT to IFC spike (`exportIfc`, Q558): one IFC derivative of a Revit file Autodesk already holds.
  *
  * THIS IS THE ONLY CODE OF THE REPOSITORY THAT MAY ASK AUTODESK FOR A WRITE SCOPE OR START A CONVERSION
  * (ADR 0025 decision 2; P2-41a allows a dev-only script). It is a developer tool in `tools/`, it is in no image,
@@ -11,10 +12,18 @@ import { open, stat } from 'node:fs/promises';
  *
  * The rules it keeps:
  * - The credentials come from the environment (`APS_CLIENT_ID`, `APS_CLIENT_SECRET`) and stay in private fields.
+ *   They are read ONCE (`takeApsCredentials`), and every `APS_*` variable is deleted from the process's
+ *   environment at that moment, so no child process (the browser of a run) inherits them.
  *   They are in no error, no log line and no file. An answer of Autodesk is never copied into an error: only the
  *   step and the HTTP status are.
  * - A token for the browser has the scope `viewables:read` and nothing else.
  * - One conversion per call of `prepare`. A model that Autodesk has already converted is not converted again.
+ *   A conversion that failed is asked for again with `x-ads-force`; an IFC export is never forced (it would
+ *   delete the model's other derivatives).
+ * - The IFC loader is always named (`conversionMethod`), never left to Autodesk's default.
+ * - Every call has a time limit. A token that Autodesk no longer accepts (401) is asked for once more.
+ * - A large file is uploaded in parts, with signed addresses asked for 25 at a time.
+ * - A derivative is downloaded with the signed cookies only: the token is not sent to the download host.
  *
  * Addresses, from the APS documentation:
  * - token: https://aps.autodesk.com/en/docs/oauth/v2/reference/http/gettoken-POST/
@@ -22,6 +31,7 @@ import { open, stat } from 'node:fs/promises';
  * - upload: https://aps.autodesk.com/en/docs/data/v2/reference/http/buckets-:bucketKey-objects-:objectKey-signeds3upload-GET/
  * - conversion: https://aps.autodesk.com/en/docs/model-derivative/v2/reference/http/jobs/job-POST/
  * - manifest: https://aps.autodesk.com/en/docs/model-derivative/v2/reference/http/manifest/urn-manifest-GET/
+ * - download: https://aps.autodesk.com/en/docs/model-derivative/v2/reference/http/manifest/urn-manifest-derivativeUrn-signedcookies-GET/
  */
 
 export const APS_ENV = { clientId: 'APS_CLIENT_ID', clientSecret: 'APS_CLIENT_SECRET' } as const;
