@@ -88,6 +88,13 @@ export type ModelList = z.infer<typeof modelListSchema>;
 
 // ---- POST /v1/projects/{projectId}/models/{modelId}/access ----
 
+/**
+ * How many times one user may call model access in a minute, over all models (P2-38). A fixed number, not a setting:
+ * a panel needs one call when it opens and one near each token's end. Past it: 429 `model_access_rate_limited` with
+ * `Retry-After`, and nothing is asked of Autodesk.
+ */
+export const MODEL_ACCESS_MAX_PER_USER_PER_MINUTE = 30;
+
 export const MODEL_URN_MAX = 2000;
 /** A URN is base64url with no padding (as the Autodesk viewer takes it): no `=`, `+`, `/`, `:` or space. */
 export const MODEL_URN_PATTERN = /^[A-Za-z0-9_-]+$/;

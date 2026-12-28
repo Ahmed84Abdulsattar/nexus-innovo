@@ -157,8 +157,9 @@ export const levelSchema = z
     heightM: orNull(metres(SHAPE_METRE_STEP, LEVEL_HEIGHT_M_MAX)),
     sortOrder: int4,
     /**
-     * The level's own id inside the model, as the model's level data gives it. Null = the level did not come from
-     * a model. The model panel finds the floor inside the viewer by it, never by a look-alike name.
+     * The level's own id inside the model, as the model's level data gives it. Unique only inside one model: two
+     * buildings may carry the same value, so it is always used with the building's model. Null = the level did not
+     * come from a model. The model panel finds the floor inside the viewer by it, never by a look-alike name.
      */
     modelLevelGuid: orNull(z.string().min(1).max(MODEL_LEVEL_GUID_MAX)),
     /** The floor's 2D view. Null = none; `planMissing` says why. */

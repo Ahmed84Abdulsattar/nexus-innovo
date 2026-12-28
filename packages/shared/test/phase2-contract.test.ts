@@ -724,16 +724,25 @@ describe('spatial: buildings, levels and zones', () => {
   });
 
   it('a level carries its id inside the model, or null (Q507)', () => {
-    const levels = (
-      example('GET /v1/projects/{projectId}/buildings 200')['items'] as { levels: Json[] }[]
-    ).flatMap((building) => building.levels);
+    const buildings = example('GET /v1/projects/{projectId}/buildings 200')['items'] as {
+      levels: Json[];
+    }[];
+    const levels = buildings.flatMap((building) => building.levels);
     const guids = levels.map((level) => level['modelLevelGuid']);
-    // Always sent. The samples have both cases, and no two levels share an id.
+    // Always sent. The samples have both cases.
     for (const level of levels) expect(level).toHaveProperty('modelLevelGuid');
     expect(guids).toContain(null);
-    const given = guids.filter((guid) => guid !== null);
-    expect(given.length).toBeGreaterThan(3);
-    expect(new Set(given).size).toBe(given.length);
+    expect(guids.filter((guid) => guid !== null).length).toBeGreaterThan(3);
+    // The id is unique only inside one model, so the check is per building: no two of its levels share one.
+    for (const building of buildings) {
+      const given = building.levels
+        .map((level) => level['modelLevelGuid'])
+        .filter((guid) => guid !== null);
+      expect(new Set(given).size).toBe(given.length);
+    }
+    expect(
+      String((component('Level', 'properties', 'modelLevelGuid') as Json)['description']),
+    ).toContain('Unique only inside one model');
     const level = levels.find((item) => item['modelLevelGuid'] !== null) as Json;
     refuses(shared.levelSchema, without(level, 'modelLevelGuid'));
     accepts(shared.levelSchema, { ...level, modelLevelGuid: null });
@@ -1470,6 +1479,7 @@ describe('coverage of the YAML', () => {
     'PATCH /v1/admin/projects/{projectId}/cameras/{cameraId} request':
       shared.adminCameraPatchSchema,
     'GET /v1/projects/{projectId}/zones 200': shared.zoneListSchema,
+    'POST /v1/projects/{projectId}/models/{modelId}/access 429': shared.problemDetailsSchema,
     'POST /v1/projects/{projectId}/models/{modelId}/access 503': shared.problemDetailsSchema,
     'GET /v1/projects/{projectId}/materials/{materialId} 200#noHistory':
       shared.materialDetailSchema,
@@ -1553,6 +1563,28 @@ describe('coverage of the YAML', () => {
     expect(Object.keys(problem).sort()).toEqual(
       ['code', 'correlationId', 'detail', 'status', 'title', 'type'].sort(),
     );
+  });
+
+  it('the rate limit of model access is the coded 429 with Retry-After, at the shared number (P2-40 H1)', () => {
+    const problem = example('POST /v1/projects/{projectId}/models/{modelId}/access 429');
+    expect(problem['status']).toBe(429);
+    expect(problem['code']).toBe('model_access_rate_limited');
+    accepts(shared.problemCodeSchema, problem['code']);
+    expect(Object.keys(problem).sort()).toEqual(
+      ['code', 'correlationId', 'detail', 'status', 'title', 'type'].sort(),
+    );
+    expect(shared.MODEL_ACCESS_MAX_PER_USER_PER_MINUTE).toBe(30);
+    const operation = (
+      (openapi.paths as Json)['/v1/projects/{projectId}/models/{modelId}/access'] as Json
+    )['post'] as Json;
+    expect(String(operation['description'])).toContain(
+      `${shared.MODEL_ACCESS_MAX_PER_USER_PER_MINUTE} calls a minute`,
+    );
+    const tooMany = (operation['responses'] as Json)['429'] as Json;
+    expect(String(tooMany['description'])).toContain(
+      `more than ${shared.MODEL_ACCESS_MAX_PER_USER_PER_MINUTE} times in a minute`,
+    );
+    expect(Object.keys(tooMany['headers'] as Json)).toEqual(['Retry-After']);
   });
 
   it.each(Object.keys(EXAMPLE_SCHEMAS))('%s: its schema accepts the example', (id) => {
