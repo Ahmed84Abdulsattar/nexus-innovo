@@ -17,7 +17,8 @@ permissions:
 
 concurrency:
   group: e2e-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer commit of a pull request replaces the run of the older one. A push to main is never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   e2e:
@@ -28,14 +29,32 @@ jobs:
       fail-fast: false
       matrix:
         suite:
-          - { name: mock, script: 'test:e2e', args: '' }
-          - { name: nav, script: 'test:e2e:nav', args: '' }
+          # `check` is what the run must have done, on the `stats` of Playwright's JSON report: a suite that
+          # skips its specs, or loses most of them, must not pass with nothing run. The floors are well under
+          # the counts of 2026-12-25 (mock 69 passed and 8 skipped for the missing map key, nav 41, api 62, 62, 59).
+          - { name: mock, script: 'test:e2e', args: '', check: '.skipped <= 8 and .expected >= 60' }
+          - { name: nav, script: 'test:e2e:nav', args: '', check: '.expected >= 35' }
           # The api suite takes 23 minutes on one runner (183 tests, one at a time: they share a database), so it
           # runs as three shards, each on a runner and a PostgreSQL of its own. Playwright deals whole spec files
           # to the shards, and every file seeds and removes its own rows.
-          - { name: api-1, script: 'test:e2e:api', args: '--shard=1/3' }
-          - { name: api-2, script: 'test:e2e:api', args: '--shard=2/3' }
-          - { name: api-3, script: 'test:e2e:api', args: '--shard=3/3' }
+          - {
+              name: api-1,
+              script: 'test:e2e:api',
+              args: '--shard=1/3',
+              check: '.skipped == 0 and .expected >= 50',
+            }
+          - {
+              name: api-2,
+              script: 'test:e2e:api',
+              args: '--shard=2/3',
+              check: '.skipped == 0 and .expected >= 50',
+            }
+          - {
+              name: api-3,
+              script: 'test:e2e:api',
+              args: '--shard=3/3',
+              check: '.skipped == 0 and .expected >= 50',
+            }
     # A throw-away PostgreSQL 16, the same image as ci.yml. Only the api suite uses it; the other two ignore it
     # (one job definition for the three suites is worth the few seconds it takes to start).
     # The superuser is `nexus` with trust authentication, as in docker-compose.yml: the suite connects as
@@ -60,8 +79,21 @@ jobs:
     env:
       # The HTML report is written, never opened or served.
       PLAYWRIGHT_HTML_OPEN: never
+      # The JSON report the count check reads, outside the repository.
+      PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/playwright-results.json
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Traces are kept for failed tests and uploaded, and with a real ArcGIS key the key is in the tile URLs.
+      # So this workflow must never have one: the job stops here if a key is set. Only whether it is set is
+      # looked at, never its value. Whoever adds a key must turn the traces off first.
+      - name: No ArcGIS key in this workflow
+        run: |
+          for name in ARCGIS_API_KEY VITE_ARCGIS_API_KEY VITE_DEV_ARCGIS_API_KEY; do
+            if [ -n "${!name:-}" ]; then
+              echo "::error::$name is set in e2e.yml. Traces are uploaded, and a trace would hold the key."
+              exit 1
+            fi
+          done
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -79,24 +111,26 @@ jobs:
         id: browsers
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-chromium
       - name: Install Chromium
         if: steps.browsers.outputs.cache-hit != 'true'
         run: pnpm --filter @nexus/web exec playwright install chromium
       # The runner image already has the libraries Chromium needs. `playwright install-deps` would only add 22 MB
       # of fonts for other scripts, and that apt download took 6 and 9 minutes in two of four runs (a slow
       # mirror). So Chromium is started once, and the system libraries are installed only if it does not start.
+      # The browser is installed again first, so a broken cache entry heals itself.
       - name: Chromium starts (its system libraries are installed only if it does not)
         run: |
           start='import("@playwright/test").then(async ({ chromium }) => (await chromium.launch()).close())'
           if pnpm --filter @nexus/web exec node -e "$start"; then
             echo "Chromium starts with the libraries of the runner image."
           else
+            pnpm --filter @nexus/web exec playwright install chromium
             pnpm --filter @nexus/web exec playwright install-deps chromium
             pnpm --filter @nexus/web exec node -e "$start"
           fi
-      # Without PostgreSQL the api suite skips every spec and would pass with nothing checked
-      # (playwright.api.config.ts: "the real-API specs skip"). That is right on a laptop and wrong here.
+      # Without PostgreSQL the api suite skips every spec on a laptop. Here the config throws instead (CI is set),
+      # and the count check after the run allows no skipped test. This step says it first, and more clearly.
       - name: PostgreSQL answers as nexus
         if: startsWith(matrix.suite.name, 'api')
         run: psql "postgres://nexus@localhost:5432/postgres" -v ON_ERROR_STOP=1 -c 'SELECT version()'
@@ -113,7 +147,14 @@ jobs:
         # The script and the arguments come from the fixed matrix above, never from the event.
         run: >-
           pnpm --filter @nexus/web run "$E2E_SCRIPT"
-          --forbid-only --trace=retain-on-failure --reporter=list,github,html $E2E_ARGS
+          --forbid-only --trace=retain-on-failure --reporter=list,github,html,json $E2E_ARGS
+      - name: The suite ran what it should (${{ matrix.suite.check }})
+        env:
+          E2E_CHECK: ${{ matrix.suite.check }}
+        # The check comes from the fixed matrix above, never from the event.
+        run: |
+          jq '.stats' "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+          jq -e ".stats | ($E2E_CHECK)" "$PLAYWRIGHT_JSON_OUTPUT_FILE"
       - name: Upload the HTML report and the traces
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

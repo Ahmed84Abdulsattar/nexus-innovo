@@ -46,6 +46,12 @@ const isRunner =
 if (isRunner) {
   process.env[SETUP_MARK] = String(process.pid);
   const ready = await prepareRunDatabase(databaseUrl, [port, apiPort]);
+  // On a laptop the specs skip without PostgreSQL. In CI that would be a green run that checked nothing.
+  if (!ready && process.env['CI']) {
+    throw new Error(
+      'e2e: PostgreSQL on localhost:5432 does not answer, and CI is set: the real-API specs must not skip in CI.',
+    );
+  }
   process.env['E2E_DB_READY'] = ready ? '1' : '0';
 }
 const dbReady = process.env['E2E_DB_READY'] === '1';
