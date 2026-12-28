@@ -69,7 +69,7 @@ export function fakeAutodesk(): FakeAutodesk {
     calls: [],
     answer: () => OK,
     delayMs: 0,
-    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+    fetch: (async (input: string | URL | Request, init?: RequestInit) => {
       const call: TokenCall = {
         url: typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
         method: init?.method ?? 'GET',

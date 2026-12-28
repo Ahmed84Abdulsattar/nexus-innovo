@@ -1,17 +1,26 @@
 import { Controller, Header, HttpCode, Inject, Param, Post } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { modelAccessSchema } from '@nexus/shared';
+import { modelAccessSchema, type modelAccessApsSchema } from '@nexus/shared';
 import { ZodResponse } from 'nestjs-zod';
 import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
+import {
+  ApiServiceUnavailableCodes,
+  ApiTooManyRequestsCodes,
+} from '../../openapi/problem-responses.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import { ModelAccessService } from './model-access.service.js';
 
 /**
  * The whole contract answer (`openapi-phase2.yaml`): the live `aps_viewable` form and the `arcgis_scene_layer`
  * form, which is not built (ADR 0026) and is never answered. Both are here so that the answer keeps one shape.
+ *
+ * A class cannot extend a union type, so the class is typed as the form that is answered (`aps_viewable`).
+ * The schema that checks the answer and that is written to the OpenAPI document is still the whole union.
  */
-class ModelAccessDto extends createDto(modelAccessSchema) {}
+class ModelAccessDto extends (createDto(modelAccessSchema) as unknown as ReturnType<
+  typeof createDto<typeof modelAccessApsSchema>
+>) {}
 
 /**
  * `POST /v1/projects/{projectId}/models/{modelId}/access` (P2-38, docs/10 "Site layout"; ADR 0025).
@@ -38,6 +47,14 @@ export class ModelAccessController {
     summary: "Short-lived access to a model's current version, for the Autodesk viewer.",
   })
   @ZodResponse({ status: 200, description: 'Access for the wrapper.', type: ModelAccessDto })
+  @ApiTooManyRequestsCodes(
+    ['model_access_rate_limited'],
+    'This user asked more than 30 times in a minute; nothing was asked of the model host.',
+  )
+  @ApiServiceUnavailableCodes(
+    ['model_host_unavailable'],
+    'The model host is not set up, did not answer in time or refused. Try again later.',
+  )
   async access(
     @CurrentAuth() auth: CurrentAuthValue,
     @Param('projectId') projectId: string,

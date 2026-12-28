@@ -182,7 +182,7 @@ describe('built phase 2 routes against docs/proposals/phase2/openapi-phase2.yaml
     );
   });
 
-  it.each(BUILT)("GET %s: the operation and the form of its answer are the plan's", (path) => {
+  it.each(BUILT)("%s: the operation and the form of its answer are the plan's", (path) => {
     const mine = built.paths[path];
     const theirs = plan.paths[path];
     expect(theirs, 'the path is in the plan').toBeDefined();

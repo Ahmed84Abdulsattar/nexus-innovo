@@ -87,6 +87,10 @@ const get = (url: string): MatrixRequest => ({ method: 'GET', url });
 
 /** A site model of the project with a current `aps_viewable` version, made once per project (P2-38). */
 async function matrixModel(project: string, c: MatrixContext): Promise<string> {
+  // The "unknown ids" call names a project that is not there: no model can be made in it, so the model id is
+  // unknown too (the project id as it is; any UUID that is no model does).
+  const [known] = await c.q('SELECT 1 FROM core.project WHERE id = $1', project);
+  if (!known) return project;
   const [model] = await c.q<{ id: string }>(
     `INSERT INTO bim.model (project_id, kind, name, source_system, external_id)
        VALUES ($1, 'site', 'S7-04 matrix model', 'bim', $2)

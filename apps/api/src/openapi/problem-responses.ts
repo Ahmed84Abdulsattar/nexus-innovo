@@ -60,6 +60,18 @@ export function ApiTooManyRequestsCodes(
  * Declares a route's 422 with the codes of its own checks. A body, query or parameter that fails its zod schema is
  * also 422, without `code` and with `errors`.
  */
+/** Declares a route's own 503 (an outside system it needs is not there) with its code. */
+export function ApiServiceUnavailableCodes(
+  codes: readonly ProblemCode[],
+  description: string,
+): MethodDecorator & ClassDecorator {
+  return ApiResponse({
+    status: 503,
+    description,
+    content: { [PROBLEM_JSON]: { schema: codedProblem(codes, true) as never } },
+  });
+}
+
 export function ApiUnprocessableCodes(
   codes: readonly ProblemCode[],
   description: string,
