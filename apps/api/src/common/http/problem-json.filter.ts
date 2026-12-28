@@ -94,6 +94,9 @@ export class ProblemJsonFilter implements ExceptionFilter {
     }
 
     reply.status(status).header('content-type', PROBLEM_JSON);
+    // An error is never kept by a browser or a proxy, whoever raised it (a guard, a pipe or a handler). A route
+    // that set its own Cache-Control keeps it.
+    if (!reply.hasHeader('cache-control')) reply.header('cache-control', 'no-store');
     if (status === 401) reply.header('www-authenticate', 'Bearer');
     if (exception instanceof TooManyRequestsException || exception instanceof RetryLaterException) {
       reply.header('retry-after', String(exception.retryAfterSeconds));

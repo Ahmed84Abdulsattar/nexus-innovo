@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { applyDecorators, Header } from '@nestjs/common';
+import { applyDecorators } from '@nestjs/common';
 import { type NestFastifyApplication, RouteConfig } from '@nestjs/platform-fastify';
 import { ApiHeader, ApiResponse } from '@nestjs/swagger';
 
@@ -14,11 +14,16 @@ const CONDITIONAL_GET = 'nexusConditionalGet';
  * The tag is made from the bytes that would be sent, after the token, the permission and the project scope were
  * checked and the handler ran, so a 304 never tells a caller more than the 200 would. It saves the bytes on the
  * wire, not the read: every request still reads the database.
+ *
+ * Only a 200 and its 304 may be kept. Every other answer of a marked route (401, 404, 422, 429, 5xx) is
+ * `Cache-Control: no-store` with no tag, so an error is never kept and a 404 looks the same whoever raised it.
+ *
+ * NEVER put this on a route that answers a token or any other secret (the viewer token of P2-38, a client access
+ * token): such an answer is `no-store`, and a browser must not keep it at all.
  */
 export const ConditionalGet = (): MethodDecorator =>
   applyDecorators(
     RouteConfig({ [CONDITIONAL_GET]: true }),
-    Header('Cache-Control', 'private, no-cache'),
     ApiHeader({
       name: 'If-None-Match',
       required: false,
@@ -46,9 +51,14 @@ export function ifNoneMatchHits(header: string | string[] | undefined, etag: str
   return value.split(',').some((tag) => tag.trim().replace(/^W\//, '') === etag);
 }
 
+/** What a kept answer says: keep it for this user only, and ask before every use. */
+const KEPT = 'private, no-cache';
+
 /**
- * Adds the `ETag` and the 304 to every route marked with {@link ConditionalGet}. Only a 200 of a GET is touched:
- * an error answer gets no tag. Call before `app.init()` (security.ts does).
+ * Adds the `ETag`, the `Cache-Control` and the 304 to every route marked with {@link ConditionalGet}. A 200 of a
+ * GET or a HEAD gets the tag and `private, no-cache`; any other status gets `no-store` and no tag. A HEAD is
+ * handled as its GET: Fastify answers it from the GET handler and drops the body after this hook, so the tag is
+ * that of the bytes the GET would send. Call before `app.init()` (security.ts does).
  */
 export function applyConditionalGet(app: NestFastifyApplication): void {
   app
@@ -57,10 +67,16 @@ export function applyConditionalGet(app: NestFastifyApplication): void {
     .addHook('onSend', async (request, reply, payload: unknown) => {
       const config = request.routeOptions.config as unknown as Record<string, unknown> | undefined;
       if (config?.[CONDITIONAL_GET] !== true) return payload;
-      if (request.method !== 'GET' || reply.statusCode !== 200) return payload;
-      if (typeof payload !== 'string' && !Buffer.isBuffer(payload)) return payload;
+      const read = request.method === 'GET' || request.method === 'HEAD';
+      const whole = typeof payload === 'string' || Buffer.isBuffer(payload);
+      if (!read || reply.statusCode !== 200 || !whole) {
+        void reply.header('cache-control', 'no-store');
+        void reply.removeHeader('etag');
+        return payload;
+      }
       const etag = etagOf(payload);
       void reply.header('etag', etag);
+      void reply.header('cache-control', KEPT);
       if (!ifNoneMatchHits(request.headers['if-none-match'], etag)) return payload;
       void reply.code(304);
       void reply.removeHeader('content-type');

@@ -311,6 +311,38 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         }
       });
 
+      it('works out the ground level and the draw offset from the stored levels', async () => {
+        const survey = await addProject(admin, 'P2-09 survey heights');
+        const tower = await addBuilding(admin, survey, 'Tower');
+        // Survey heights, written out of order, with a basement and a level that has no elevation.
+        for (const [name, sortOrder, elevationM] of [
+          ['L01', 3, 104.5],
+          ['B1', 1, -2.4],
+          ['L00', 2, 100.9],
+          ['Roof', 4, undefined],
+        ] as const) {
+          await addLevel(admin, tower, { name, sortOrder, elevationM });
+        }
+        const below = await addBuilding(admin, survey, 'Basement only');
+        await addLevel(admin, below, { name: 'B1', sortOrder: 1, elevationM: -3 });
+        await addBuilding(admin, survey, 'No level');
+
+        const shapes = new Map((await buildings(survey)).map((b) => [b.name, b.shape]));
+        // No base is known, so the ground level stands on the ground of the map.
+        expect(shapes.get('Tower')).toMatchObject({
+          groundLevelElevationM: 100.9,
+          drawOffsetM: -100.9,
+          baseElevationM: null,
+        });
+        // No level at or above 0: no ground level, and nothing is moved. Never a guess.
+        for (const name of ['Basement only', 'No level']) {
+          expect(shapes.get(name), name).toMatchObject({
+            groundLevelElevationM: null,
+            drawOffsetM: 0,
+          });
+        }
+      });
+
       it('sends the shape and the slices as "not worked out yet" (P2-48a works them out)', async () => {
         const alpha = await buildingNamed('Alpha');
         expect(alpha.shape).toEqual({
@@ -321,7 +353,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           sourceVersionId: null,
           baseElevationM: null,
           heightM: null,
-          groundLevelElevationM: null,
+          // Worked out from the stored levels: Alpha's lowest level at or above 0 is at 0.
+          groundLevelElevationM: 0,
           drawOffsetM: 0,
           display: 'none',
           missing: ['footprint', 'base_elevation', 'height', 'level_elevation'],
@@ -383,17 +416,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           id: id['siteModel'],
           kind: 'site',
           buildingId: null,
-          buildingCount: 0,
-          levelCount: 0,
           currentVersion: { id: id['siteV1'], currentSince: '2027-01-12T06:00:00.000Z' },
         });
         expect(items[2]).toMatchObject({
           id: id['goneModel'],
           buildingId: null,
-          buildingCount: 0,
-          levelCount: 0,
           currentVersion: { id: id['goneV1'], versionNo: 3 },
         });
+        // Their counts are not known, so they are left out: never a 0 (Q536).
+        for (const item of [items[1], items[2]]) {
+          expect(item).not.toHaveProperty('buildingCount');
+          expect(item).not.toHaveProperty('levelCount');
+        }
       });
 
       it('answers an empty list for a project with no model, and never a model of another project', async () => {
@@ -454,6 +488,57 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect((await t.get(url(A))).statusCode).toBe(200);
       });
 
+      it('a flag with no row is off: 404', async () => {
+        await admin.query(
+          `UPDATE core.feature_flag SET key = 'project.bim.away' WHERE key = 'project.bim'`,
+        );
+        try {
+          const off = await t.get(url(A));
+          expect(off.statusCode).toBe(404);
+          expect(problem(off)).toEqual(problem(await t.get(url(NO_SUCH))));
+        } finally {
+          await admin.query(
+            `UPDATE core.feature_flag SET key = 'project.bim' WHERE key = 'project.bim.away'`,
+          );
+        }
+        expect((await t.get(url(A))).statusCode).toBe(200);
+      });
+
+      it('a 404 from the guard and one from the handler are the same: body and headers, no-store, no tag', async () => {
+        // Headers that differ from one request to the next whatever the answer is.
+        const PER_REQUEST = /^(date|x-correlation-id|x-request-id|(x-)?ratelimit-.*)$/;
+        const headersOf = (res: { headers: Record<string, unknown> }): Record<string, unknown> =>
+          Object.fromEntries(Object.entries(res.headers).filter(([k]) => !PER_REQUEST.test(k)));
+
+        // From the ProjectScopeGuard: a project the caller may not see, and a path value that is not an id.
+        const fromGuard = await t.get(url(B), 'project_manager');
+        const notAnId = await t.get(url('not-a-uuid'));
+        // From the handler: the project is in scope, and the module is off.
+        await setSiteLayoutFlag(admin, false);
+        let fromHandler: typeof fromGuard;
+        try {
+          fromHandler = await t.get(url(A), 'project_manager');
+        } finally {
+          await setSiteLayoutFlag(admin, true);
+        }
+        for (const [name, res] of [
+          ['guard', fromGuard],
+          ['not an id', notAnId],
+          ['handler', fromHandler],
+        ] as const) {
+          expect(res.statusCode, name).toBe(404);
+          expect(res.headers['cache-control'], name).toBe('no-store');
+          expect(res.headers['etag'], name).toBeUndefined();
+          expect(problem(res), name).toEqual(problem(fromGuard));
+          expect(headersOf(res), name).toEqual(headersOf(fromGuard));
+        }
+        // Every other error of the route is not kept either.
+        const noToken = await t.app.inject({ method: 'GET', url: url(A) });
+        expect(noToken.statusCode).toBe(401);
+        expect(noToken.headers['cache-control']).toBe('no-store');
+        expect(noToken.headers['etag']).toBeUndefined();
+      });
+
       it('names no person', async () => {
         const keys = [...keysOf((await t.get(url(A))).json())];
         expect(keys.filter((k) => PERSON_KEY.test(k))).toEqual([]);
@@ -488,6 +573,57 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         });
         expect(other.statusCode).toBe(200);
         expect(other.body).toBe(first.body);
+        expect(other.headers['cache-control']).toBe('private, no-cache');
+
+        // `*` names any answer the caller holds (RFC 9110): 304 for one that may read, never for one that may not.
+        const any = await t.app.inject({
+          method: 'GET',
+          url: url(A),
+          headers: { ...headers, 'if-none-match': '*' },
+        });
+        expect(any.statusCode).toBe(304);
+        expect(any.body).toBe('');
+        expect(any.headers['etag']).toBe(etag);
+        const anyNoGrant = await t.app.inject({
+          method: 'GET',
+          url: url(A),
+          headers: { authorization: `Bearer ${t.tokens['viewer']}`, 'if-none-match': '*' },
+        });
+        expect(anyNoGrant.statusCode).toBe(404);
+        expect(anyNoGrant.headers['cache-control']).toBe('no-store');
+      });
+
+      it('answers HEAD as GET without the body: the same tag, the same 304 and the same checks', async () => {
+        const get = await t.get(url(A));
+        const etag = get.headers['etag'] as string;
+        const headers = { authorization: `Bearer ${t.tokens['admin']}` };
+        const head = await t.app.inject({ method: 'HEAD', url: url(A), headers });
+        expect(head.statusCode).toBe(200);
+        expect(head.body).toBe('');
+        expect(head.headers['etag']).toBe(etag);
+        expect(head.headers['cache-control']).toBe('private, no-cache');
+
+        const same = await t.app.inject({
+          method: 'HEAD',
+          url: url(A),
+          headers: { ...headers, 'if-none-match': etag },
+        });
+        expect(same.statusCode).toBe(304);
+        expect(same.headers['etag']).toBe(etag);
+        expect(same.headers['cache-control']).toBe('private, no-cache');
+
+        const noToken = await t.app.inject({ method: 'HEAD', url: url(A) });
+        expect(noToken.statusCode).toBe(401);
+        expect(noToken.headers['etag']).toBeUndefined();
+        expect(noToken.headers['cache-control']).toBe('no-store');
+        const noGrant = await t.app.inject({
+          method: 'HEAD',
+          url: url(A),
+          headers: { authorization: `Bearer ${t.tokens['viewer']}`, 'if-none-match': etag },
+        });
+        expect(noGrant.statusCode).toBe(404);
+        expect(noGrant.headers['etag']).toBeUndefined();
+        expect(noGrant.headers['cache-control']).toBe('no-store');
       });
 
       it('a matching tag never opens what the caller may not read', async () => {
