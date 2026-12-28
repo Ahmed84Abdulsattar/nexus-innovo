@@ -2,9 +2,9 @@ import { Controller, Get, Header, Inject, NotFoundException, Param, Query } from
 import { ApiTags } from '@nestjs/swagger';
 import {
   hasNoControlCharacters,
-  projectDetailSchema,
   projectListQuerySchema,
-  projectPageSchema,
+  projectLiveDetailSchema,
+  projectLivePageSchema,
   projectSummarySchema,
 } from '@nexus/shared';
 import { createZodDto, ZodResponse } from 'nestjs-zod';
@@ -20,8 +20,8 @@ import {
 } from './projects.repository.js';
 
 class ProjectListQueryDto extends createZodDto(projectListQuerySchema) {}
-class ProjectPageDto extends createDto(projectPageSchema) {}
-class ProjectDetailDto extends createDto(projectDetailSchema) {}
+class ProjectPageDto extends createDto(projectLivePageSchema) {}
+class ProjectDetailDto extends createDto(projectLiveDetailSchema) {}
 class ProjectSummaryDto extends createDto(projectSummarySchema) {}
 
 const cursorSchema = z.object({ s: z.string(), v: z.string(), i: z.uuid() });
@@ -62,7 +62,8 @@ export class ProjectsController {
 
   /**
    * docs/10. Only projects in the caller's scope (the repository applies withProjectScope).
-   * Filters: state, type, district; `q` searches name and code; paged by cursor.
+   * Filters: state, type, district; `q` searches name and code; paged by cursor. Each item carries the live
+   * fields (phase 2): `live`, `lastDataAt`, `liveSources`, worked out from core.project_module when the answer is built.
    */
   @RequirePermission('portfolio.read')
   @Get()

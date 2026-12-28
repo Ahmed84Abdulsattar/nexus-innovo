@@ -252,6 +252,22 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       }
     });
 
+    it('the SECURITY DEFINER functions are exactly the allow-list, in every schema that is not a system one', async () => {
+      // A definer function runs with its owner's rights, so it can get a service session around the column grants
+      // (and around a table with no guard trigger, such as core.project_module since P2-52). Trigger functions are
+      // counted too. A new one is added here on purpose, after a security review, or this test fails.
+      const r = await admin.query<{ f: string }>(`
+        SELECT p.oid::regprocedure::text AS f FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.prosecdef AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%'
+        ORDER BY 1`);
+      expect(r.rows.map((x) => x.f)).toEqual([
+        'core.asset_project_period_track()',
+        'core.create_range_partitions(text,text,date,integer)',
+        'core.drop_partitions_before(text,timestamp with time zone)',
+      ]);
+    });
+
     it('no function of the Nexus schemas is executable by PUBLIC, and the api has only the two lookups and the name key', async () => {
       const r = await admin.query<{ f: string; public_x: boolean; api_x: boolean; definer: boolean }>(`
         SELECT p.oid::regprocedure::text AS f,
