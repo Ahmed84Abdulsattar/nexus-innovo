@@ -34,13 +34,7 @@ jobs:
           # skips its specs, or loses most of them, must not pass with nothing run. The floors are well under
           # the counts of 2026-12-25 (mock 69 passed and 8 skipped for the missing map key, nav 41, api 62, 62, 59).
           - { name: mock, script: 'test:e2e', args: '', check: '.skipped <= 8 and .expected >= 60' }
-          # TEMPORARY (P1-FLAKE-NAV): the flaky spec alone, 20 times. Removed before merge.
-          - {
-              name: nav,
-              script: 'test:e2e:nav',
-              args: 'qa-web-gaps-1216 -g side.panel --repeat-each=20',
-              check: '.expected >= 35',
-            }
+          - { name: nav, script: 'test:e2e:nav', args: '', check: '.expected >= 35' }
           # The api suite takes 23 minutes on one runner (183 tests, one at a time: they share a database), so it
           # runs as three shards, each on a runner and a PostgreSQL of its own. Playwright deals whole spec files
           # to the shards, and every file seeds and removes its own rows.
