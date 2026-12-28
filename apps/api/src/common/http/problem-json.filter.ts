@@ -21,6 +21,7 @@ import type { ZodError } from 'zod';
 interface Reply {
   status(code: number): Reply;
   header(name: string, value: string): Reply;
+  hasHeader(name: string): boolean;
   send(body: unknown): Reply;
 }
 interface Req {

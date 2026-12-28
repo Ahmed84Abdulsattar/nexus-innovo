@@ -19,6 +19,7 @@ function capture() {
       (headers[sent.length] ??= {})[name] = value;
       return reply;
     },
+    hasHeader: (name: string) => headers[sent.length]?.[name] !== undefined,
     send: (b: Record<string, unknown>) => (sent.push(b), reply),
   };
   const host = {
