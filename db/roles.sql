@@ -37,7 +37,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE nexus_migrator REVOKE EXECUTE ON FUNCTIONS FRO
 -- (migration 0022, Q115) are for migrations and the guard only: no service role gets EXECUTE.
 -- ---------------------------------------------------------------------
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry, events FROM PUBLIC, nexus_api, nexus_worker;
-REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA bim FROM PUBLIC, nexus_api, nexus_worker;       -- migrations 0029 and 0031: trigger functions only
+REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA bim FROM PUBLIC, nexus_api, nexus_worker;       -- migrations 0029 and 0032: trigger functions only
 -- API: who has which roles and projects (docs/06 section 5).
 GRANT EXECUTE ON FUNCTION access.user_roles(uuid, uuid[]), access.user_project_ids(uuid, uuid[]) TO nexus_api;
 -- Exact-name key (ADR 0012): the admin API checks duplicate names, the worker's linking step matches sites.
@@ -120,7 +120,7 @@ GRANT UPDATE (name, emirate) ON core.district TO nexus_api;
 GRANT INSERT (id, project_id, name, code, bim_ref, source_system, external_id) ON core.building TO nexus_worker;
 GRANT UPDATE (name, bim_ref, retired_at, footprint, footprint_source, footprint_kind, footprint_missing_reason,
               base_elevation_m, height_m, shape_updated_at, shape_source_version_id) ON core.building TO nexus_worker;
--- model_level_guid (migration 0031): the level's unique id inside its model. Worker only; the API reads it.
+-- model_level_guid (migration 0032): the level's unique id inside its model. Worker only; the API reads it.
 GRANT INSERT (id, building_id, name, elevation_m, sort_order, bim_ref, source_system, external_id, height_m, elevation_source,
               model_level_guid)
   ON core.level TO nexus_worker;
@@ -305,7 +305,7 @@ GRANT INSERT (id, model_id, project_id, version_no, source_version_id, delivery,
 GRANT UPDATE (status, failure_reason, ready_at, retired_at) ON bim.model_version TO nexus_worker;
 
 -- ---------------------------------------------------------------------
--- Source catalogue (schema bim, migration 0031; docs/proposals/phase2/05-architecture.md section 8.6a; ADR 0025, 0026).
+-- Source catalogue (schema bim, migration 0032; docs/proposals/phase2/05-architecture.md section 8.6a; ADR 0025, 0026).
 -- ---------------------------------------------------------------------
 -- A read copy of what the model source lists, filled by the worker job bim-source-sync and its steps. No schema-wide
 -- grant: each table is named. Nobody has DELETE or TRUNCATE (rows are retired, never deleted). The REVOKE also removes

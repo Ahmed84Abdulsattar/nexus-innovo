@@ -14,7 +14,7 @@ import { shortTx } from '../../db/tx.js';
 
 /**
  * The database side of `bim-source-sync`: reads and writes of the source catalogue (`bim.source_project`,
- * `bim.source_item`, `bim.source_version`; migration 0031), as the role `nexus_worker` and by its column grants.
+ * `bim.source_item`, `bim.source_version`; migration 0032), as the role `nexus_worker` and by its column grants.
  *
  * - Every statement runs in a short transaction with its own lock and statement timeout (`shortTx`), so a stuck
  *   statement never holds a connection the 60-second poll needs (docs/07b section 5).

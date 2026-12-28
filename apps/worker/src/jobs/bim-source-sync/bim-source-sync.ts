@@ -102,7 +102,7 @@ export interface BimSourceSyncOutcome {
 type Part = 'projects' | 'walks' | 'versions' | 'steps';
 type Stop = 'budget' | 'time_limit' | 'cancelled';
 
-/** The limits of the catalogue columns (migration 0031): a row beyond them is dropped and counted, never cut. */
+/** The limits of the catalogue columns (migration 0032): a row beyond them is dropped and counted, never cut. */
 const MAX_ID = 500;
 const MAX_NAME = 500;
 const MAX_PATH = 4000;

@@ -9,7 +9,7 @@ import type {
 } from './types.js';
 
 /**
- * What the worker may write to the source catalogue (schema `bim`, migration 0031; docs/06 section 3 item 23). ADR
+ * What the worker may write to the source catalogue (schema `bim`, migration 0032; docs/06 section 3 item 23). ADR
  * 0026: the catalogue is a read copy that the worker fills from the model source. The API reads four of the six
  * tables and writes none, so there is no API write type. The column grants and the triggers
  * `source_catalogue_guard` and `floor_plan_guard` refuse anything else at run time (42501); these types make a wrong

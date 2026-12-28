@@ -7,17 +7,17 @@ import { applyRoles, migrate } from '../src/admin/migrate.js';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '../src/testing.js';
 
 /**
- * Migration 0031_bim_source (P2-28; docs/proposals/phase2/05-architecture.md section 8.6a; ADR 0025 and 0026): the
+ * Migration 0032_bim_source (P2-28; docs/proposals/phase2/05-architecture.md section 8.6a; ADR 0025 and 0026): the
  * six tables of the source catalogue, their keys and checks, worker-only writes by column (the API reads four tables
  * and writes none), the two guards, "retire, never delete", the settings, and the down.
  * In Azure a service logs in as a MEMBER of its role, so member logins are tried too.
  */
 
-/** 0031 and every migration after it: the down test reverts them all, so a later migration does not break it. */
-const FROM_0031 = readdirSync(fileURLToPath(new URL('../migrations/', import.meta.url)))
+/** 0032 and every migration after it: the down test reverts them all, so a later migration does not break it. */
+const FROM_0032 = readdirSync(fileURLToPath(new URL('../migrations/', import.meta.url)))
   .filter((f) => /^\d{4}_.+\.sql$/.test(f))
   .map((f) => f.replace(/\.sql$/, ''))
-  .filter((name) => name >= '0031_bim_source')
+  .filter((name) => name >= '0032_bim_source')
   .sort();
 
 const TABLES = [
@@ -103,7 +103,7 @@ const EXPECTED_GRANTS = [
   },
 ];
 
-describe.skipIf(testDatabaseAdminUrl === undefined)('0031_bim_source (PostgreSQL)', () => {
+describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL)', () => {
   let db: TestDatabase;
   let admin: pg.Client;
   let api: pg.Client;
@@ -386,7 +386,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0031_bim_source (PostgreSQL
       ).rows[0]!.id;
     };
     const coreLevel = (c: pg.Client, buildingId: string, name: string, guid: string | null) =>
-      insert(c, 'core.level', { building_id: buildingId, name, source_system: 'bim', external_id: `${file}:${tag()}`, model_level_guid: guid });
+      insert(c, 'core.level', { building_id: buildingId, name, source_system: 'bim', external_id: `urn:adsk.wipprod:dm.lineage:test:${tag()}`, model_level_guid: guid });
     const b1 = await building();
     const b2 = await building();
     const l1 = await coreLevel(worker, b1, 'Level 1', 'guid-1');
@@ -455,11 +455,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0031_bim_source (PostgreSQL
     expect(columns).toEqual(['id', 'project_id', 'level_id', 'kind', 'source_view_id', 'source_item_id', 'retired_at', 'created_at', 'updated_at']);
   });
 
-  it('down refuses while the catalogue holds a project, unless nexus.allow_lossy_down = 0031; up brings it back', async () => {
+  it('down refuses while the catalogue holds a project, unless nexus.allow_lossy_down = 0032; up brings it back', async () => {
     const fresh = await createTestDatabase();
     const c = new pg.Client({ connectionString: fresh.adminUrl });
     await c.connect();
-    const down = () => migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0031.length, confirmDatabase: fresh.name });
+    const down = () => migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0032.length, confirmDatabase: fresh.name });
     const state = async () =>
       (
         await c.query(
@@ -481,22 +481,22 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0031_bim_source (PostgreSQL
       await c.query(`ALTER DATABASE "${fresh.name}" SET nexus.allow_lossy_down = '0029'`);
       await expect(down()).rejects.toThrow(/would drop the whole model source catalogue/);
       expect(await state()).toEqual([{ tables: 6, functions: 2, settings: 6, source: 1, registry: 2, guid: 1 }]);
-      await c.query(`ALTER DATABASE "${fresh.name}" SET nexus.allow_lossy_down = '0031'`);
-      expect((await down()).applied).toEqual(FROM_0031);
+      await c.query(`ALTER DATABASE "${fresh.name}" SET nexus.allow_lossy_down = '0032'`);
+      expect((await down()).applied).toEqual(FROM_0032);
       await c.query(`ALTER DATABASE "${fresh.name}" RESET nexus.allow_lossy_down`);
       // The registry of 0029 stays.
       expect(await state()).toEqual([{ tables: 0, functions: 0, settings: 0, source: 0, registry: 2, guid: 0 }]);
 
-      expect((await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' })).applied).toEqual(FROM_0031);
+      expect((await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' })).applied).toEqual(FROM_0032);
       expect(await state()).toEqual([{ tables: 6, functions: 2, settings: 6, source: 1, registry: 2, guid: 1 }]);
       expect(await grants(c)).toEqual(EXPECTED_GRANTS);
 
       // An empty catalogue loses nothing: the down needs no setting. A source system row that a model still names stays.
       const p = (await c.query<{ id: string }>(`INSERT INTO core.project (name) VALUES ('P') RETURNING id`)).rows[0]!.id;
       await c.query(`INSERT INTO bim.model (project_id, kind, name, source_system, external_id) VALUES ($1, 'site', 'M', 'autodesk_forma', 'f1')`, [p]);
-      expect((await down()).applied).toEqual(FROM_0031);
+      expect((await down()).applied).toEqual(FROM_0032);
       expect(await state()).toEqual([{ tables: 0, functions: 0, settings: 0, source: 1, registry: 2, guid: 0 }]);
-      expect((await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' })).applied).toEqual(FROM_0031);
+      expect((await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' })).applied).toEqual(FROM_0032);
 
       // Idempotent: roles.sql twice more leaves the same grants, and wider grants made by hand are taken back.
       await c.query(`GRANT INSERT, UPDATE, DELETE ON bim.source_item TO nexus_worker`);

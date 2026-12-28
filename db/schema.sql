@@ -517,7 +517,7 @@ CREATE TABLE core.level (
   -- Where elevation_m came from: 'model' (read from the model) or 'legacy' (stored before migration 0028). NULL
   -- exactly when elevation_m is.
   elevation_source text CONSTRAINT level_elevation_source_chk CHECK (elevation_source IN ('model', 'legacy')),
-  -- The level's unique id inside its model (bim.source_level.level_guid; migration 0031). Unique only inside one
+  -- The level's unique id inside its model (bim.source_level.level_guid; migration 0032). Unique only inside one
   -- model, so unique per building among live rows. Written by the worker only. NULL when the level is not from a model.
   model_level_guid text CONSTRAINT level_model_level_guid_len_chk CHECK (char_length(model_level_guid) BETWEEN 1 AND 500),
   UNIQUE (source_system, external_id),
@@ -2208,7 +2208,7 @@ END $$;
 CREATE TRIGGER model_version_guard BEFORE INSERT OR UPDATE ON bim.model_version
   FOR EACH ROW EXECUTE FUNCTION bim.model_version_guard();
 
--- The source catalogue (migration 0031; ADR 0025 and 0026): a read copy of what the model source (Autodesk Forma)
+-- The source catalogue (migration 0032; ADR 0025 and 0026): a read copy of what the model source (Autodesk Forma)
 -- lists. The worker fills it (job bim-source-sync and its steps); the API reads four of the six tables and writes none.
 -- source_project: a project the service account can see; project_id is the Nexus project it feeds (NULL = not linked).
 -- source_item: a folder or a file; external_id is the lineage id, so a move changes parent_id and path only.
@@ -2437,7 +2437,7 @@ INSERT INTO core.source_system (code, name) VALUES ('datoms', 'DATOMS IoT Platfo
 -- The model registry of Nexus (schema bim): the source of the buildings, levels and zones a model version made, and of
 -- the site_layout row of core.project_module (migration 0028). A source inside Nexus: no connector polls it.
 INSERT INTO core.source_system (code, name) VALUES ('bim', 'BIM model registry');
--- The model source of the BIM team (migration 0031). Not enabled: no connector is wired yet (P2-29).
+-- The model source of the BIM team (migration 0032). Not enabled: no connector is wired yet (P2-29).
 INSERT INTO core.source_system (code, name, enabled) VALUES ('autodesk_forma', 'Autodesk Forma', false);
 
 INSERT INTO core.setting (key, value, description) VALUES
@@ -2496,7 +2496,7 @@ INSERT INTO telemetry.status_map (source_system, source_value, display_status) V
   ('datoms', 'disconnected', 'unknown'),
   ('datoms', 'offline',      'off');
 
--- The model source sync (migration 0031, worker job bim-source-sync). Deploy-only.
+-- The model source sync (migration 0032, worker job bim-source-sync). Deploy-only.
 INSERT INTO core.setting (key, value, description) VALUES
   ('bim.source_poll_minutes', '15', 'How often the worker job bim-source-sync runs, in minutes (1 to 1440): every run reads the versions of the tracked files. Deploy-only.'),
   ('bim.source_walk_hour_local', '3', 'The hour of the day (0 to 23, Asia/Dubai) from which the daily read of the model source''s project list and folder trees is due. Deploy-only.'),
@@ -2664,4 +2664,4 @@ SELECT core.create_range_partitions('audit.log',                        'month',
 -- manpower.daily_count (project_id, day, direct, subcontractor, manhours, safe_manhours, ltifr, source_system)
 -- media.item (id, project_id, kind photo|video|drone|cctv, blob_path, captured_at, uploaded_by)
 -- (bim.model and bim.model_version exist since migration 0029, the source catalogue bim.source_* and bim.floor_plan
---  since migration 0031.)
+--  since migration 0032.)

@@ -15,7 +15,7 @@ import type {
 const ID = '00000000-0000-4000-8000-000000000001';
 
 /**
- * The worker's write types of the source catalogue follow the column grants of migration 0031 (ADR 0026: the worker
+ * The worker's write types of the source catalogue follow the column grants of migration 0032 (ADR 0026: the worker
  * writes, the API reads), so a wrong write fails at compile time (`pnpm typecheck` checks the @ts-expect-error lines).
  */
 describe('source catalogue write types (compile-time)', () => {

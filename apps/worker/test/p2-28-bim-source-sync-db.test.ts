@@ -25,7 +25,7 @@ import type { Metrics } from '../src/observability/metrics.js';
 import type { SchedulerService } from '../src/scheduler/scheduler.service.js';
 
 /**
- * P2-28 on PostgreSQL, writing as the role `nexus_worker` (so the column grants of migration 0031 are part of the
+ * P2-28 on PostgreSQL, writing as the role `nexus_worker` (so the column grants of migration 0032 are part of the
  * test), against the synthetic Autodesk-shaped tree of the test-only kit. No network and no vendor.
  */
 

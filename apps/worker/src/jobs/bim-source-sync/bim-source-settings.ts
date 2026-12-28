@@ -9,7 +9,7 @@ import {
 } from '../../rollup/rollup-time.js';
 
 /**
- * The settings of `bim-source-sync`, read from `core.setting` at the start of every run (migration 0031; all
+ * The settings of `bim-source-sync`, read from `core.setting` at the start of every run (migration 0032; all
  * deploy-only: the API role may write none of them). A changed value applies to the next run.
  *
  * A missing or invalid value never stops the job: the default in code is used and the key is reported

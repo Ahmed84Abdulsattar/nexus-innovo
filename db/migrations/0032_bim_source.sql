@@ -30,7 +30,8 @@
 --   * core.level.model_level_guid (new column): the same guid on the Nexus level made from it, written by the worker
 --     only. Unique only inside one model, so unique per building among live rows (level_live_model_guid_uq). The API
 --     reads it (its table SELECT) and has no write. For P2-50: a bim level's external_id is
---     '<source item id>:<level guid>'.
+--     '<source item id>:<level guid>', where the source item id is the SOURCE's own item id
+--     (bim.source_item.external_id), not the Nexus row id.
 --   * bim.floor_plan: a LINK from a level to a 2D view (ADR 0025 decision 4), written by the worker (ADR 0026
 --     decision 7). Nothing is stored or drawn: there is no file, page, state or render column. kind is 'link', the
 --     only kind built ('pdf_copy' comes with P2-32, when asked). The view belongs to source_item_id (composite foreign
@@ -101,7 +102,7 @@
 -- Down: drops the six tables, core.level.model_level_guid, the two guard functions and the six settings, and the source system row unless
 -- something still refers to it. LOSSY: the whole catalogue is gone (the next sync reads it again, but first_seen_at,
 -- the tracked marks and every retired row are lost), so it REFUSES (SQLSTATE 55000) while bim.source_project has any
--- row, unless the session sets nexus.allow_lossy_down = '0031' (the convention of 0021 and 0029).
+-- row, unless the session sets nexus.allow_lossy_down = '0032' (the convention of 0021 and 0029).
 
 -- Up Migration
 SET LOCAL lock_timeout = '5s';
@@ -385,12 +386,12 @@ SET LOCAL lock_timeout = DEFAULT;
 SET LOCAL lock_timeout = '5s';
 
 -- LOSSY: the whole source catalogue is dropped with its tables. Refused while it holds a project, unless the session
--- sets nexus.allow_lossy_down = '0031' (header).
+-- sets nexus.allow_lossy_down = '0032' (header).
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM bim.source_project)
-     AND coalesce(current_setting('nexus.allow_lossy_down', true), '') <> '0031' THEN
-    RAISE EXCEPTION 'the down of 0031 would drop the whole model source catalogue; set nexus.allow_lossy_down = ''0031'' to accept the loss'
+     AND coalesce(current_setting('nexus.allow_lossy_down', true), '') <> '0032' THEN
+    RAISE EXCEPTION 'the down of 0032 would drop the whole model source catalogue; set nexus.allow_lossy_down = ''0032'' to accept the loss'
       USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
 END $$;
