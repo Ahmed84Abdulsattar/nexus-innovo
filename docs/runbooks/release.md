@@ -17,7 +17,7 @@
    3. stops the old worker and waits until it is gone (Q93);
    4. runs the migrate job: `migrate`, then `seed`;
    5. starts the new worker and watches it for 45 seconds;
-   6. starts the new api. The old one answers until the new one is ready;
+   6. starts the new api. The old one answers until the new one is ready. **The API is deployed before the web app, always** (step 4 comes after this one): a new web build may read a field that only the new API sends. Where the web app can meet an older API for a moment, it reads the new field as optional (`arcgis.buildingShapes` of `GET /v1/config`, P2-48a: missing means no building shapes on the portfolio map);
    7. tests `/health/live`, a refused `/v1/me` and, in prod, that `/docs` is closed.
 4. It deploys the web app and checks its security headers.
 5. It keeps `release.json` with the digests for 90 days.

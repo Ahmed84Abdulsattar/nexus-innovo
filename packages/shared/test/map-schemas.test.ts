@@ -11,6 +11,7 @@ const config = {
     },
     extent: { xmin: 51.0, ymin: 22.0, xmax: 57.0, ymax: 26.6 },
     initialView: { latitude: 24.4, longitude: 54.4, zoom: 7 },
+    buildingShapes: { portfolioMinScale: 10000, portfolioMaxProjects: 4 },
   },
   enums: { projectStates: [{ key: 'active', label: 'Active' }], displayStatuses: [] },
   featureFlags: { weather: false },

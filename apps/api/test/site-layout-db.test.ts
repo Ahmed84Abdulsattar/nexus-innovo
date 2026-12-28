@@ -256,8 +256,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       });
 
       it('answers a stored NaN elevation as not known, and logs the building with no value (P2-48a)', async () => {
-        // PostgreSQL's numeric takes NaN, and the column has no CHECK that refuses it.
-        const level = await addLevel(admin, id['charlie'], {
+        // PostgreSQL's numeric takes NaN, and the column has no CHECK that refuses it. A building of its own:
+        // the warn line is written once per building per hour, and other tests may have used up Charlie's.
+        const building = await addBuilding(admin, A, 'Not a number');
+        const level = await addLevel(admin, building, {
           name: 'Not a number',
           sortOrder: 1,
           elevationM: Number.NaN,
@@ -269,23 +271,28 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
             [level],
           );
           expect(stored.rows[0]?.nan).toBe(true);
-          const charlie = await buildingNamed('Charlie');
-          expect(charlie.levels).toHaveLength(1);
-          expect(charlie.levels[0]).toMatchObject({
+          const answered = await buildingNamed('Not a number');
+          expect(answered.levels).toHaveLength(1);
+          expect(answered.levels[0]).toMatchObject({
             elevationM: null,
             elevationSource: null,
             slice: null,
             sliceMissing: 'elevation',
           });
+          // A second read within the hour: the same answer, and no second line.
+          await buildingNamed('Not a number');
           const lines = warn.mock.calls
             .map(([message]) => String(message))
-            .filter((message) => message.includes(id['charlie']!));
+            .filter((message) => message.includes(building));
           expect(lines).toHaveLength(1);
           expect(lines[0]).toContain('level.elevation_m');
           expect(lines[0]).not.toMatch(/NaN/);
         } finally {
           warn.mockRestore();
           await admin.query(`UPDATE core.level SET retired_at = now() WHERE id = $1`, [level]);
+          await admin.query(`UPDATE core.building SET retired_at = now() WHERE id = $1`, [
+            building,
+          ]);
         }
       });
 
