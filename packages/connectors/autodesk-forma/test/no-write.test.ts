@@ -225,6 +225,8 @@ describe('what the connector really sends', () => {
         'readDerivativeFile',
         'nothingOf',
         'call',
+        // Sends nothing: it changes how long a later read may wait for room in the request budget (P2-28).
+        'setMaxBudgetWaitMs',
       ].sort(),
     );
   });
