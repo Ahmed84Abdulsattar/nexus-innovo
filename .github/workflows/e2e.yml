@@ -79,8 +79,6 @@ jobs:
     env:
       # The HTML report is written, never opened or served.
       PLAYWRIGHT_HTML_OPEN: never
-      # The JSON report the count check reads, outside the repository.
-      PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/playwright-results.json
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Traces are kept for failed tests and uploaded, and with a real ArcGIS key the key is in the tile URLs.
@@ -144,6 +142,8 @@ jobs:
         env:
           E2E_SCRIPT: ${{ matrix.suite.script }}
           E2E_ARGS: ${{ matrix.suite.args }}
+          # The JSON report the count check below reads, outside the repository.
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/playwright-results.json
         # The script and the arguments come from the fixed matrix above, never from the event.
         run: >-
           pnpm --filter @nexus/web run "$E2E_SCRIPT"
@@ -151,10 +151,11 @@ jobs:
       - name: The suite ran what it should (${{ matrix.suite.check }})
         env:
           E2E_CHECK: ${{ matrix.suite.check }}
+          E2E_RESULTS: ${{ runner.temp }}/playwright-results.json
         # The check comes from the fixed matrix above, never from the event.
         run: |
-          jq '.stats' "$PLAYWRIGHT_JSON_OUTPUT_FILE"
-          jq -e ".stats | ($E2E_CHECK)" "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+          jq '.stats' "$E2E_RESULTS"
+          jq -e ".stats | ($E2E_CHECK)" "$E2E_RESULTS"
       - name: Upload the HTML report and the traces
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
