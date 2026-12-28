@@ -49,6 +49,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
   let tree: AutodeskShapedTree;
   let connector: SyntheticModelSourceConnector;
   let memory: BimSourceSyncMemory;
+  /** True: the job may tell the connector to wait for budget room (`setBudgetWait`). */
+  let waits: boolean;
+  /** What a run has left of its time, as `isolatedJob` reports it. */
+  let remaining: number;
 
   const rows = async <T extends pg.QueryResultRow>(sql: string, params: unknown[] = []) =>
     (await admin.query<T>(sql, params)).rows;
@@ -60,7 +64,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
     return {
       signal: controller.signal,
       deadlineAt: clock + 3_000_000,
-      remainingMs: () => 3_000_000,
+      remainingMs: () => remaining,
       get timedOut() {
         return timedOut;
       },
@@ -97,7 +101,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
     runBimSourceSync(
       {
         db: options.database ?? db,
-        source: { connector, ...(connector.budget ? { budget: connector.budget } : {}) },
+        source: {
+          connector,
+          ...(connector.budget ? { budget: connector.budget } : {}),
+          ...(waits ? { setBudgetWait: (ms: number) => connector.setMaxBudgetWaitMs(ms) } : {}),
+        },
         steps: options.steps ?? { markTracked: trackRvt },
         memory,
         now: () => new Date(clock),
@@ -127,7 +135,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
   /** Every row and every column of the catalogue, but when a walk last ran (each walk moves it, and the row's updated_at with it). */
   const catalogue = async () => ({
     projects: await rows(
-      `SELECT to_jsonb(p) - 'last_walk_at' - 'updated_at' AS row FROM bim.source_project p ORDER BY external_id`,
+      `SELECT to_jsonb(p) - 'last_walk_at' - 'last_walk_attempt_at' - 'updated_at' AS row
+         FROM bim.source_project p ORDER BY external_id`,
     ),
     items: await rows(`SELECT to_jsonb(i) AS row FROM bim.source_item i ORDER BY id`),
     versions: await rows(`SELECT to_jsonb(v) AS row FROM bim.source_version v ORDER BY id`),
@@ -201,6 +210,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
     await setting('catalogue.retire_after_misses', 2);
     await setting('bim.source_max_depth', 12);
     await setting('bim.source_budget_share', 0.5);
+    await setting('bim.source_file_types', ['rvt', 'ifc', 'nwd', 'dwg', 'pdf']);
+    waits = false;
+    remaining = 3_000_000;
     tree = new AutodeskShapedTree();
     connector = new SyntheticModelSourceConnector({ fixture: tree.fixture, sourceSystem: SOURCE });
     memory = { budgetRestored: false };
@@ -373,8 +385,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
     for (const id of [t.models, t.tower, t.notes])
       expect(await item(id)).toMatchObject({ missed_reads: 2, retired: true });
     expect(await item(t.drawings)).toMatchObject({ missed_reads: 0, retired: false });
-    // Retired, never deleted; the versions of the retired file stay as they are and are no longer asked for.
-    expect(await counts()).toMatchObject({ items: 5, versions: 2 });
+    // Retired, never deleted. The versions of the retired file are retired with it, and are no longer asked for.
+    expect(await counts()).toMatchObject({ items: 5, versions: 2, retired: 5 });
     expect(second.details.versions.files).toBe(0);
 
     nextDay();
@@ -644,7 +656,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
     expect(second.status).toBe('ok');
     expect(second.details.projects.listed).toBe(false);
     expect(second.details.walks).toMatchObject({ due: 13, done: 13, complete: 13, left: 0 });
-    expect(perClass().folders).toBe(52);
+    // 11 walks of 4 requests, the one the restart cut before its first request (4), and the one run 1 cut after the
+    // top folder was read to its end: it asks for the top folders again and then only the two folders left (3).
+    expect(perClass().folders).toBe(51);
     expect(second.details.versions).toMatchObject({ files: 50, read: 50 });
     expect(await counts()).toEqual({
       projects: 50,
@@ -737,6 +751,353 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
     const bare = await run({ steps: {} });
     expect(bare.details.versions.files).toBe(0);
     expect(connector.calls.length).toBe(from);
+  });
+
+  // ---- the review of P2-28: H1 (a cut walk goes on), M2 (retirement goes down), Q524 ---------------------------
+
+  const tightBudget = (foldersPerMinute: number, sleep?: (ms: number) => void) =>
+    new SyntheticModelSourceConnector({
+      fixture: tree.fixture,
+      sourceSystem: SOURCE,
+      budget: new RequestBudget<SyntheticModelCallClass>({
+        classes: { ...LIMITS, folders: { perMinute: foldersPerMinute } },
+        now: () => clock,
+      }),
+      now: () => new Date(clock),
+      ...(sleep ? { sleep } : {}),
+    });
+  /** A project with `folders` folders below its top folder, one .pdf in each. */
+  const wideProject = (name: string, folders: number) => {
+    const { projectId, topFolderId } = tree.addProject(name);
+    const made: { folder: string; file: string }[] = [];
+    for (let i = 1; i <= folders; i++) {
+      const folder = tree.addFolder(topFolderId, `Area ${i}`);
+      made.push({ folder, file: tree.addFile(folder, `Sheet-${i}.pdf`) });
+    }
+    return { projectId, topFolderId, made };
+  };
+  const walkState = (projectExternalId: string) =>
+    rows<{ in_progress: boolean; complete: boolean | null }>(
+      `SELECT walk_started_at IS NOT NULL AS in_progress, last_walk_complete AS complete
+         FROM bim.source_project WHERE external_id = $1`,
+      [projectExternalId],
+    );
+
+  it('H1: a walk larger than one run goes on where it was cut, the other projects are walked meanwhile, and it retires only when it is complete', async () => {
+    await setting('catalogue.retire_after_misses', 1);
+    // 27 folder requests for the big project (top folders, the top folder, 25 folders); 2 for each small one.
+    const big = wideProject('Big project', 25);
+    const small1 = tree.addProject('Small project 1');
+    const small1File = tree.addFile(small1.topFolderId, 'Site.pdf');
+    tree.addFile(small1.topFolderId, 'Plan.pdf');
+    const small2 = tree.addProject('Small project 2');
+    tree.addFile(small2.topFolderId, 'Site.pdf');
+    await run();
+    expect(await counts()).toMatchObject({ projects: 3, items: 56, retired: 0, missed: 0 });
+
+    // The next day one file is gone from the big project's last folder and one from a small project, and the
+    // source allows 20 folder requests a minute: 10 at the share of 0.5. Nothing waits (no `setBudgetWait`).
+    const bigFile = big.made[24]!.file;
+    tree.remove(bigFile);
+    tree.remove(small1File);
+    // The big project was worked on longest ago, so it is first in line.
+    await admin.query(
+      `UPDATE bim.source_project SET last_walk_attempt_at = last_walk_attempt_at - interval '1 hour' WHERE external_id = $1`,
+      [big.projectId],
+    );
+    nextDay();
+    connector = tightBudget(20);
+    memory = { budgetRestored: false };
+    const folderCalls = (from: number): string[] =>
+      connector.calls.slice(from).flatMap((c) => (c.endpointClass === 'folders' ? [c.id] : []));
+
+    // Run 1: the big project takes the whole budget and is cut after its first eight folders.
+    const first = await run();
+    expect(first.status).toBe('partial');
+    expect(first.details.warnings).toContainEqual({ code: 'budget', part: 'walks' });
+    expect(first.details.walks).toMatchObject({
+      due: 3,
+      done: 0,
+      complete: 0,
+      left: 3,
+      retired: 0,
+    });
+    expect(folderCalls(0)).toEqual([
+      big.projectId,
+      big.topFolderId,
+      ...big.made.slice(0, 8).map((m) => m.folder),
+    ]);
+    expect(await walkState(big.projectId)).toEqual([{ in_progress: true, complete: true }]);
+    expect(await counts()).toMatchObject({ retired: 0, missed: 0 });
+
+    // Run 2: the cut project is behind the two others. They are walked first, and the small project's missing
+    // file is retired. The big walk GOES ON: it asks for the top folders again and then only for folders 9 to 13.
+    nextTick();
+    let from = connector.calls.length;
+    const second = await run();
+    expect(second.details.walks).toMatchObject({
+      due: 3,
+      done: 2,
+      complete: 2,
+      left: 1,
+      retired: 1,
+    });
+    const secondCalls = folderCalls(from);
+    expect(secondCalls.slice(0, 4).sort()).toEqual(
+      [small1.projectId, small1.topFolderId, small2.projectId, small2.topFolderId].sort(),
+    );
+    expect(secondCalls.slice(4)).toEqual([
+      big.projectId,
+      ...big.made.slice(8, 13).map((m) => m.folder),
+    ]);
+    expect(await item(small1File)).toMatchObject({ retired: true });
+    // The big walk is not complete yet: its missing file is not even counted.
+    expect(await item(bigFile)).toMatchObject({ missed_reads: 0, retired: false });
+
+    // Run 3: only the big project is due. Folders 14 to 22.
+    nextTick();
+    from = connector.calls.length;
+    const third = await run();
+    expect(third.status).toBe('partial');
+    expect(third.details.walks).toMatchObject({ due: 1, done: 0, left: 1, retired: 0 });
+    expect(folderCalls(from)).toEqual([
+      big.projectId,
+      ...big.made.slice(13, 22).map((m) => m.folder),
+    ]);
+    expect(await item(bigFile)).toMatchObject({ missed_reads: 0, retired: false });
+
+    // Run 4: the last three folders. Now the walk has read every folder, over four runs, and only now is the
+    // missing file counted and retired. No other row of the big project is: they were listed by the earlier runs.
+    nextTick();
+    from = connector.calls.length;
+    const fourth = await run();
+    expect(fourth.status).toBe('ok');
+    expect(fourth.details.walks).toMatchObject({
+      due: 1,
+      done: 1,
+      complete: 1,
+      left: 0,
+      retired: 1,
+    });
+    expect(folderCalls(from)).toEqual([big.projectId, ...big.made.slice(22).map((m) => m.folder)]);
+    expect(await item(bigFile)).toMatchObject({ missed_reads: 1, retired: true });
+    expect(await walkState(big.projectId)).toEqual([{ in_progress: false, complete: true }]);
+    expect(await counts()).toMatchObject({ items: 56, retired: 2, missed: 2 });
+
+    // A fifth run has nothing to walk.
+    nextTick();
+    expect((await run()).details.walks.due).toBe(0);
+  });
+
+  it('H1: the connector waits for budget room, about a minute and never longer than the run has left', async () => {
+    const wide = wideProject('Wide project', 12);
+    let slept = 0;
+    const sleep = (ms: number): void => {
+      slept += ms;
+      clock += ms;
+    };
+    // 14 folder requests against 10 a minute. With the wait, one run finishes the walk.
+    connector = tightBudget(20, sleep);
+    waits = true;
+    const started = clock;
+    const first = await run();
+    expect(first.status).toBe('ok');
+    expect(first.details.walks).toMatchObject({ due: 1, done: 1, complete: 1, left: 0 });
+    expect(slept).toBeGreaterThan(0);
+    expect(slept).toBeLessThanOrEqual(60_000);
+    expect(clock - started).toBe(slept);
+
+    // The same walk in a run that has 20 seconds left: room is a minute away, so the connector refuses at once,
+    // the walk is cut and kept, and the next run (with time) finishes it.
+    tree.addFile(wide.made[11]!.folder, 'Late.pdf');
+    nextDay();
+    connector = tightBudget(20, sleep);
+    memory = { budgetRestored: false };
+    remaining = 20_000;
+    slept = 0;
+    const short = await run();
+    expect(short.details.warnings).toContainEqual({ code: 'budget', part: 'walks' });
+    expect(short.details.walks).toMatchObject({ due: 1, done: 0, left: 1 });
+    expect(slept).toBe(0);
+    expect(await walkState(wide.projectId)).toEqual([{ in_progress: true, complete: true }]);
+
+    remaining = 3_000_000;
+    nextTick();
+    const resumed = await run();
+    expect(resumed.status).toBe('ok');
+    expect(resumed.details.walks).toMatchObject({ due: 1, done: 1, complete: 1, inserted: 1 });
+  });
+
+  it('M2: a retired file takes its versions, views, levels and floor plan with it; a retired project takes everything; listed again, the walk revives', async () => {
+    await setting('catalogue.retire_after_misses', 1);
+    const t = smallTree();
+    const other = tree.addProject('Second project');
+    tree.addFile(other.topFolderId, 'Keep.rvt');
+    await run();
+
+    // What P2-39 and P2-50 will write: a 2D view and a level of the model, and the level's floor plan.
+    const one = async (sql: string, params: unknown[]): Promise<string> =>
+      (await rows<{ id: string }>(sql, params))[0]!.id;
+    const nexusProject = await one(
+      `INSERT INTO core.project (name) VALUES ('M2 project') RETURNING id`,
+      [],
+    );
+    await admin.query(`UPDATE bim.source_project SET project_id = $1 WHERE external_id = $2`, [
+      nexusProject,
+      t.projectId,
+    ]);
+    const building = await one(
+      `INSERT INTO core.building (project_id, name, source_system, external_id) VALUES ($1, 'Tower', 'bim', 'm2-b') RETURNING id`,
+      [nexusProject],
+    );
+    const level = await one(
+      `INSERT INTO core.level (building_id, name, source_system, external_id) VALUES ($1, 'L01', 'bim', 'm2-l') RETURNING id`,
+      [building],
+    );
+    const tower = (await item(t.tower))!.id;
+    const version = await one(
+      `SELECT id FROM bim.source_version WHERE source_item_id = $1 AND version_no = 2`,
+      [tower],
+    );
+    const view = await one(
+      `INSERT INTO bim.source_view (source_item_id, external_id, name, dimension, first_seen_version_id, last_seen_version_id)
+       VALUES ($1, 'g1', 'Level 01', '2d', $2, $2) RETURNING id`,
+      [tower, version],
+    );
+    await admin.query(
+      `INSERT INTO bim.source_level (source_item_id, name, first_seen_version_id, last_seen_version_id) VALUES ($1, 'L01', $2, $2)`,
+      [tower, version],
+    );
+    await admin.query(
+      `INSERT INTO bim.floor_plan (project_id, level_id, source_view_id, source_item_id) VALUES ($1, $2, $3, $4)`,
+      [nexusProject, level, view, tower],
+    );
+    const live = async () =>
+      (
+        await rows<Record<string, number>>(
+          `SELECT (SELECT count(*)::int FROM bim.source_item WHERE retired_at IS NULL) AS items,
+                  (SELECT count(*)::int FROM bim.source_version WHERE retired_at IS NULL) AS versions,
+                  (SELECT count(*)::int FROM bim.source_view WHERE retired_at IS NULL) AS views,
+                  (SELECT count(*)::int FROM bim.source_level WHERE retired_at IS NULL) AS levels,
+                  (SELECT count(*)::int FROM bim.floor_plan WHERE retired_at IS NULL) AS plans,
+                  (SELECT count(*)::int FROM bim.source_project WHERE retired_at IS NULL) AS projects`,
+        )
+      )[0]!;
+    // 5 items of the first project and 2 of the second; 2 versions of Tower.rvt and 1 of Keep.rvt.
+    expect(await live()).toEqual({
+      items: 7,
+      versions: 3,
+      views: 1,
+      levels: 1,
+      plans: 1,
+      projects: 2,
+    });
+
+    // 1. The file is gone: it is retired, and what hangs on it in the same transaction. Nothing is deleted.
+    tree.remove(t.tower);
+    await admin.query(`UPDATE bim.source_project SET walk_requested_at = now()`);
+    nextTick();
+    const first = await run();
+    expect(first.details.walks.retired).toBe(1);
+    expect(await live()).toEqual({
+      items: 6,
+      versions: 1,
+      views: 0,
+      levels: 0,
+      plans: 0,
+      projects: 2,
+    });
+    expect(
+      await rows(
+        `SELECT count(*)::int AS n FROM bim.source_version UNION ALL SELECT count(*)::int FROM bim.floor_plan`,
+      ),
+    ).toEqual([{ n: 3 }, { n: 1 }]);
+
+    // 2. The whole project is gone from the project list: it is retired with every item below it.
+    tree.removeProject(t.projectId);
+    nextDay();
+    const second = await run();
+    expect(second.details.projects.retired).toBe(1);
+    expect(await live()).toEqual({
+      items: 2,
+      versions: 1,
+      views: 0,
+      levels: 0,
+      plans: 0,
+      projects: 1,
+    });
+
+    // 3. Listed again: the project is live at once, its tree is read in the same run and the walk revives what is
+    //    there. The file that is still gone, and the view, the level and the plan stay retired: the steps that
+    //    read a version (P2-39) and link a level (P2-50) make them again.
+    tree.restoreProject(t.projectId);
+    nextDay();
+    const third = await run();
+    expect(third.details.projects.revived).toBe(1);
+    expect(third.details.walks.revived).toBe(4);
+    expect(await live()).toEqual({
+      items: 6,
+      versions: 1,
+      views: 0,
+      levels: 0,
+      plans: 0,
+      projects: 2,
+    });
+    expect(await item(t.tower)).toMatchObject({ retired: true });
+    expect(await item(t.notes)).toMatchObject({ retired: false, missed_reads: 0 });
+  });
+
+  it('a complete walk counts a miss for any file it did not list, whatever its type', async () => {
+    await setting('catalogue.retire_after_misses', 1);
+    const t = smallTree();
+    await run();
+    // .pdf is no longer a type the walk keeps: the walk does not list Notes.pdf any more, so it is retired.
+    await setting('bim.source_file_types', ['rvt']);
+    nextDay();
+    const { details } = await run();
+    expect(details.walks).toMatchObject({ complete: 1, retired: 1 });
+    expect(await item(t.notes)).toMatchObject({ missed_reads: 1, retired: true });
+    expect(await item(t.tower)).toMatchObject({ missed_reads: 0, retired: false });
+  });
+
+  it('Q524: a project that feeds a Nexus project is walked every bim.source_linked_walk_hours, the others once a day', async () => {
+    const linked = smallTree();
+    const unlinked = tree.addProject('Not linked');
+    await run();
+    const nexusProject = (
+      await rows<{ id: string }>(
+        `INSERT INTO core.project (name) VALUES ('Q524 project') RETURNING id`,
+      )
+    )[0]!.id;
+    await admin.query(`UPDATE bim.source_project SET project_id = $1 WHERE external_id = $2`, [
+      nexusProject,
+      linked.projectId,
+    ]);
+    const added = tree.addFile(linked.models, 'Annex.pdf');
+    const elsewhere = tree.addFile(unlinked.topFolderId, 'Other.pdf');
+
+    // An hour later nothing is due.
+    clock += 60 * MINUTE;
+    expect((await run()).details.walks.due).toBe(0);
+    // Two hours after the walk: the linked project only. The project list is still daily.
+    clock += 61 * MINUTE;
+    const from = connector.calls.length;
+    const second = await run();
+    expect(second.details.projects.listed).toBe(false);
+    expect(second.details.walks).toMatchObject({ due: 1, done: 1, complete: 1, inserted: 1 });
+    expect(connector.calls.slice(from).some((c) => c.id === unlinked.projectId)).toBe(false);
+    expect(await item(added)).toMatchObject({ retired: false });
+    expect(await item(elsewhere)).toBeUndefined();
+    // With the setting at 6 hours, two more hours are not enough.
+    await setting('bim.source_linked_walk_hours', 6);
+    clock += 121 * MINUTE;
+    expect((await run()).details.walks.due).toBe(0);
+    await setting('bim.source_linked_walk_hours', 2);
+    // The next day both are walked.
+    nextDay();
+    const daily = await run();
+    expect(daily.details.walks).toMatchObject({ due: 2, done: 2, complete: 2 });
+    expect(await item(elsewhere)).toMatchObject({ retired: false });
   });
 
   it('grants: the API role cannot run the sync or write a catalogue row', async () => {

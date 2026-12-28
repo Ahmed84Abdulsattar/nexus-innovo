@@ -11,12 +11,17 @@
 --     key (CLAUDE.md rule 8). project_id is the Nexus project it feeds: NULL = seen, not linked; the worker sets it by
 --     a key of the source (P2-50, Q490), never by a similar name. walk_requested_at asks for a folder walk at the next
 --     tick; last_walk_at is the start of the last walk that ran to its end, last_walk_complete whether it read every
---     folder (both NULL before the first walk).
+--     folder (both NULL before the first walk). walk_started_at is the start of a walk that one run could not finish
+--     (NULL when none is in progress) and last_walk_attempt_at when a run last worked on the walk: a cut walk goes on
+--     at a later run from the folders it finished, behind the other projects that are due.
 --   * bim.source_item: one folder or file. external_id is the source's lineage id, unique per source project; it
 --     stays when a file is renamed or moved, so a move changes parent_id and path only. parent_id is the folder
 --     above, of the same source project (composite foreign key); NULL for a top folder. path is display text,
 --     absolute from the project's root. file_type, latest_version_no and tracked are for files only. tracked is set
 --     by the worker's own rule (P2-50, Q491): the versions of a tracked file are read every bim.source_poll_minutes.
+--     walk_seen_at and walk_listed_at are the marks of a walk that takes more than one run: the start of the walk
+--     that listed the item, and that read a folder's own contents to the end. Written only when a run is cut.
+--     A folder is never below itself (trigger source_item_cycle_guard, at most bim.source_max_depth folders up).
 --   * bim.source_version: one version of one file. has_derivative and derivative_state say what the source has
 --     ALREADY converted, as it reports it (derivative_state is the manifest's own word; P2-39 fills it). Never
 --     requested by Nexus.
@@ -26,7 +31,7 @@
 --     them (numeric, no scale, no conversion) and elevation_unit is the unit the source states, NULL when it states
 --     none: a unit is never guessed, and core.level.elevation_m is written only from a known unit (P2-50).
 --     level_guid is the level's unique id INSIDE the model, as the source gives it (AECModelData), NULL when it gives
---     none; unique among the live levels of a file (source_level_live_guid_uq), and so are names.
+--     none; unique among the live levels of a file (source_level_live_guid_uq). Names are NOT unique (Q460).
 --   * core.level.model_level_guid (new column): the same guid on the Nexus level made from it, written by the worker
 --     only. Unique only inside one model, so unique per building among live rows (level_live_model_guid_uq). The API
 --     reads it (its table SELECT) and has no write. For P2-50: a bim level's external_id is
@@ -47,33 +52,36 @@
 --     and a sync that finds nothing changed writes nothing.
 --   * A view or a level is tied to versions instead (first_seen_version_id, last_seen_version_id): one that is gone
 --     from a newer version is retired by the step that reads that version (P2-39).
---   * A retired project or file keeps its child rows as they are: a row is live only when it and the rows above it
---     are live.
+--   * Retirement goes DOWN in the same transaction (the worker does it; nothing is deleted): a retired project
+--     retires its items, versions, views, levels and floor plan links; a retired file retires its versions, views,
+--     levels and floor plan links. So retired_at IS NULL is true by itself for every reader. What is listed again is
+--     made live again by the read that lists it.
 --
 -- Also here
 --   * core.source_system gains ('autodesk_forma', 'Autodesk Forma'), NOT enabled: no connector is wired yet (P2-29).
 --   * Settings, all deploy-only (the API role may write none of them: core.guard_setting_write allows four other
 --     keys), read by the worker at the start of every run:
 --       bim.source_poll_minutes (15), bim.source_walk_hour_local (3), bim.source_file_types
---       (["rvt","ifc","nwd","dwg","pdf"]), bim.source_max_depth (12), bim.source_budget_share (0.5) and
---       job.bim-source-sync.max_run_seconds (3000; Q382).
+--       (["rvt","ifc","nwd","dwg","pdf"]), bim.source_max_depth (12), bim.source_budget_share (0.5),
+--       bim.source_linked_walk_hours (2; Q524) and job.bim-source-sync.max_run_seconds (3000; Q382).
 --   * NOT here (ADR 0026): no root_folder_item_id and no link_todo type 'bim_source_project' (no admin limits a walk
 --     or links a project), no title, page_no, format, plan_version, state, reject_reason, blob_path, size_bytes or
 --     sha256 on bim.floor_plan, and no created_by or retired_by. bim.model_version.source_version_id stays the text
 --     of migration 0029 (Q462).
 --
 -- Grants (db/roles.sql carries the same, re-applied after every `up`; the DO block keeps this migration self-contained).
---   * nexus_api: SELECT on bim.source_item, bim.source_version, bim.source_view and bim.floor_plan (a level's plan
---     needs the view, its file and that file's version). NOTHING on bim.source_project and bim.source_level: no route
---     reads them (levels reach the API through core.level).
+--   * nexus_api: SELECT on the view bim.api_source_item and on bim.source_version, bim.source_view and
+--     bim.floor_plan (a level's plan needs the view, its file and that file's version). NOTHING on bim.source_item,
+--     bim.source_project and bim.source_level (levels reach the API through core.level).
 --   * nexus_worker: SELECT on the six tables, and by column
 --       bim.source_project  INSERT (id, source_system, external_id, hub_external_id, hub_name, name, region)
 --                           UPDATE (hub_external_id, hub_name, name, region, project_id, walk_requested_at,
---                                   last_walk_at, last_walk_complete, missed_reads, retired_at)
+--                                   last_walk_at, last_walk_complete, walk_started_at, last_walk_attempt_at,
+--                                   missed_reads, retired_at)
 --       bim.source_item     INSERT (id, source_project_id, external_id, parent_id, kind, name, path, file_type,
 --                                   latest_version_no)
---                           UPDATE (parent_id, name, path, file_type, latest_version_no, tracked, missed_reads,
---                                   retired_at)
+--                           UPDATE (parent_id, name, path, file_type, latest_version_no, tracked, walk_seen_at,
+--                                   walk_listed_at, missed_reads, retired_at)
 --       bim.source_version  INSERT (id, source_item_id, external_id, version_no, source_created_at, size_bytes,
 --                                   authoring_version, has_derivative, derivative_state)
 --                           UPDATE (version_no, source_created_at, size_bytes, authoring_version, has_derivative,
@@ -95,11 +103,16 @@
 -- passes, so an administrator can still correct a row).
 --   * bim.source_catalogue_guard, on the five source_* tables: an API session writes none of them (SQLSTATE 42501).
 --     Defence in depth: the API has no write grant.
---   * bim.floor_plan_guard: for EVERY session, the level of a plan is a level of a building of the plan's project
---     (SQLSTATE 23514; checked on INSERT and when level_id or project_id changes); and an API session writes no plan
---     (42501).
+--   * bim.floor_plan_guard: for EVERY session (SQLSTATE 23514; on INSERT and when a link of the plan changes), the
+--     level is a level of a building of the plan's project AND a level of a model (source_system 'bim'); the view is
+--     a 2D view; and the view's file is in a source project whose project_id is the plan's project. And an API
+--     session writes no plan (42501).
+--   * bim.source_item_cycle_guard: for EVERY session, the folders above an item never lead back to it (23514).
+--   * The view bim.api_source_item is the API's only way to a file row: files named by a live floor plan link or a
+--     live model of the same Nexus project, with id, project_id, external_id, name, file_type, latest_version_no
+--     and retired_at. No folder and no path.
 --
--- Down: drops the six tables, core.level.model_level_guid, the two guard functions and the six settings, and the source system row unless
+-- Down: drops the view, the six tables, core.level.model_level_guid, the three guard functions and the seven settings, and the source system row unless
 -- something still refers to it. LOSSY: the whole catalogue is gone (the next sync reads it again, but first_seen_at,
 -- the tracked marks and every retired row are lost), so it REFUSES (SQLSTATE 55000) while bim.source_project has any
 -- row, unless the session sets nexus.allow_lossy_down = '0032' (the convention of 0021 and 0029).
@@ -125,6 +138,11 @@ CREATE TABLE bim.source_project (
   walk_requested_at   timestamptz,
   last_walk_at        timestamptz,
   last_walk_complete  boolean,
+  -- A walk that one run could not finish (H1): when it started, NULL when no walk is in progress. The next run goes
+  -- on from the folders it finished (bim.source_item.walk_listed_at). last_walk_attempt_at is when a run last worked
+  -- on this project's walk, finished or cut: the due list is ordered by it, so a cut project waits behind the others.
+  walk_started_at       timestamptz,
+  last_walk_attempt_at  timestamptz,
   missed_reads        int NOT NULL DEFAULT 0 CONSTRAINT source_project_missed_reads_chk CHECK (missed_reads >= 0),
   first_seen_at       timestamptz NOT NULL DEFAULT now(),
   retired_at          timestamptz,
@@ -150,6 +168,11 @@ CREATE TABLE bim.source_item (
   file_type          text CONSTRAINT source_item_file_type_len_chk CHECK (char_length(file_type) BETWEEN 1 AND 32),
   latest_version_no  int CONSTRAINT source_item_latest_version_no_chk CHECK (latest_version_no > 0),
   tracked            boolean NOT NULL DEFAULT false,
+  -- Marks of a walk that takes more than one run (H1), written only when a run is cut: the start of the walk
+  -- (bim.source_project.walk_started_at) that listed this item, and, for a folder, that read its own contents to the
+  -- end. A mark of an older walk means nothing. A walk that one run finishes writes neither.
+  walk_seen_at       timestamptz,
+  walk_listed_at     timestamptz,
   missed_reads       int NOT NULL DEFAULT 0 CONSTRAINT source_item_missed_reads_chk CHECK (missed_reads >= 0),
   first_seen_at      timestamptz NOT NULL DEFAULT now(),
   retired_at         timestamptz,
@@ -235,7 +258,9 @@ CREATE TABLE bim.source_level (
   CONSTRAINT source_level_last_version_fk FOREIGN KEY (last_seen_version_id, source_item_id)
     REFERENCES bim.source_version (id, source_item_id)
 );
-CREATE UNIQUE INDEX source_level_live_name_uq ON bim.source_level (source_item_id, name) WHERE retired_at IS NULL;
+-- Names are NOT unique (Q460: a sync never fails on a name; a model may hold two storeys with one name). The live
+-- levels of a file are found by this index; a level with no guid is matched by name in the worker's code.
+CREATE INDEX source_level_live_item_idx ON bim.source_level (source_item_id, name) WHERE retired_at IS NULL;
 CREATE UNIQUE INDEX source_level_live_guid_uq ON bim.source_level (source_item_id, level_guid)
   WHERE retired_at IS NULL AND level_guid IS NOT NULL;
 CREATE TRIGGER source_level_touch BEFORE UPDATE ON bim.source_level
@@ -299,19 +324,98 @@ CREATE TRIGGER source_view_guard BEFORE INSERT OR UPDATE ON bim.source_view
 CREATE TRIGGER source_level_guard BEFORE INSERT OR UPDATE ON bim.source_level
   FOR EACH ROW EXECUTE FUNCTION bim.source_catalogue_guard();
 
+-- A folder tree has no cycle: the folders above an item never lead back to it. Checked for EVERY session, on INSERT
+-- and when parent_id changes, by going up at most bim.source_max_depth folders (50 when the setting is missing or
+-- not a number from 1 to 50). A chain longer than that is refused too: the walk never lists one (SQLSTATE 23514).
+CREATE FUNCTION bim.source_item_cycle_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  bound int;
+  above uuid := NEW.parent_id;
+  steps int := 0;
+BEGIN
+  IF above IS NULL THEN
+    RETURN NEW;
+  END IF;
+  SELECT CASE WHEN jsonb_typeof(s.value) = 'number' AND (s.value #>> '{}')::numeric BETWEEN 1 AND 50
+              THEN floor((s.value #>> '{}')::numeric)::int END
+    INTO bound FROM core.setting s WHERE s.key = 'bim.source_max_depth';
+  bound := coalesce(bound, 50);
+  WHILE above IS NOT NULL LOOP
+    IF above = NEW.id THEN
+      RAISE EXCEPTION 'bim.source_item: a folder cannot be below itself (docs/06 section 3)'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    steps := steps + 1;
+    IF steps > bound THEN
+      RAISE EXCEPTION 'bim.source_item: more than % folders above an item (bim.source_max_depth; docs/06 section 3)', bound
+        USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT i.parent_id INTO above FROM bim.source_item i WHERE i.id = above;
+  END LOOP;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER source_item_cycle_guard BEFORE INSERT OR UPDATE OF parent_id ON bim.source_item
+  FOR EACH ROW EXECUTE FUNCTION bim.source_item_cycle_guard();
+
+-- What the API may read of the catalogue's files (M4): ONLY a file that something shown names, a live floor plan
+-- link or a live model of the same Nexus project, and only the columns a screen needs. No folder, no path, and no
+-- file of a project that is not linked: the API role has no SELECT on bim.source_item itself. The view runs with
+-- its owner's rights (not security_invoker), which is the point; security_barrier keeps a caller's function from
+-- seeing a row before the filter.
+CREATE VIEW bim.api_source_item WITH (security_barrier = true) AS
+  SELECT i.id, p.project_id, i.external_id, i.name, i.file_type, i.latest_version_no, i.retired_at
+    FROM bim.source_item i
+    JOIN bim.source_project p ON p.id = i.source_project_id
+   WHERE i.kind = 'file'
+     AND p.project_id IS NOT NULL
+     AND (EXISTS (SELECT 1 FROM bim.floor_plan f WHERE f.source_item_id = i.id AND f.retired_at IS NULL)
+          OR EXISTS (SELECT 1 FROM bim.model m
+                      WHERE m.source_system = p.source_system AND m.external_id = i.external_id
+                        AND m.project_id = p.project_id AND m.retired_at IS NULL));
+
 CREATE FUNCTION bim.floor_plan_guard() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+  view_dimension text;
+  view_project_id uuid;
 BEGIN
-  -- For EVERY session: the level of a plan is a level of a building of the plan's project.
-  IF TG_OP = 'INSERT' OR NEW.level_id IS DISTINCT FROM OLD.level_id OR NEW.project_id IS DISTINCT FROM OLD.project_id THEN
+  -- For EVERY session, on INSERT and when one of the four links changes:
+  IF TG_OP = 'INSERT' OR NEW.level_id IS DISTINCT FROM OLD.level_id OR NEW.project_id IS DISTINCT FROM OLD.project_id
+     OR NEW.source_view_id IS DISTINCT FROM OLD.source_view_id OR NEW.source_item_id IS DISTINCT FROM OLD.source_item_id THEN
+    -- 1. the level is a level of a building of the plan's project,
     IF NOT EXISTS (SELECT 1 FROM core.level l JOIN core.building b ON b.id = l.building_id
                     WHERE l.id = NEW.level_id AND b.project_id = NEW.project_id) THEN
       RAISE EXCEPTION 'bim.floor_plan: the level of a plan is a level of the plan''s project (docs/06 section 3)'
         USING ERRCODE = 'check_violation';
+    END IF;
+    -- 2. and a level that a model made (source_system ''bim''), never one typed by hand;
+    IF NOT EXISTS (SELECT 1 FROM core.level l WHERE l.id = NEW.level_id AND l.source_system = 'bim') THEN
+      RAISE EXCEPTION 'bim.floor_plan: the level of a plan is a level of a model (docs/06 section 3)'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- 3. the view is a 2D view, and 4. its file is in a source project that feeds the plan''s project. A view that
+    --    does not exist, or is not a view of source_item_id, is left to the foreign key (23503).
+    SELECT v.dimension, p.project_id INTO view_dimension, view_project_id
+      FROM bim.source_view v
+      JOIN bim.source_item i ON i.id = v.source_item_id
+      JOIN bim.source_project p ON p.id = i.source_project_id
+     WHERE v.id = NEW.source_view_id AND v.source_item_id = NEW.source_item_id;
+    IF FOUND THEN
+      IF view_dimension <> '2d' THEN
+        RAISE EXCEPTION 'bim.floor_plan: the view of a plan is a 2D view (docs/06 section 3)'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF view_project_id IS DISTINCT FROM NEW.project_id THEN
+        RAISE EXCEPTION 'bim.floor_plan: the view of a plan is in a file of a source project of the plan''s project (docs/06 section 3)'
+          USING ERRCODE = 'check_violation';
+      END IF;
     END IF;
   END IF;
 
@@ -337,13 +441,14 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('bim.source_file_types', '["rvt","ifc","nwd","dwg","pdf"]', 'The file types the folder walk of the model source keeps (lower case, no dot). Folders are always kept. Deploy-only.'),
   ('bim.source_max_depth', '12', 'How many folder levels below a project''s root the walk of the model source opens (1 to 50). A walk cut by it is not complete and retires nothing. Deploy-only.'),
   ('bim.source_budget_share', '0.5', 'The share of every request limit of the model source that Nexus may use (above 0, at most 1): the quota is for the whole organisation. Deploy-only.'),
+  ('bim.source_linked_walk_hours', '2', 'How often the folder tree of a model source project that feeds a Nexus project is read again, in hours (1 to 168). A project that feeds none is read once a day. Deploy-only (Q524).'),
   ('job.bim-source-sync.max_run_seconds', '3000', 'The longest one run of the worker job bim-source-sync may take, in seconds (60 to 86400). At the limit it keeps what is complete and goes on at the next run. Deploy-only (Q382).')
 ON CONFLICT (key) DO NOTHING;
 
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_api') THEN
-    GRANT SELECT ON bim.source_item, bim.source_version, bim.source_view, bim.floor_plan TO nexus_api;
+    GRANT SELECT ON bim.api_source_item, bim.source_version, bim.source_view, bim.floor_plan TO nexus_api;
   END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_worker') THEN
     GRANT SELECT ON bim.source_project, bim.source_item, bim.source_version, bim.source_view, bim.source_level,
@@ -351,11 +456,12 @@ BEGIN
     GRANT INSERT (id, source_system, external_id, hub_external_id, hub_name, name, region)
       ON bim.source_project TO nexus_worker;
     GRANT UPDATE (hub_external_id, hub_name, name, region, project_id, walk_requested_at, last_walk_at,
-                  last_walk_complete, missed_reads, retired_at)
+                  last_walk_complete, walk_started_at, last_walk_attempt_at, missed_reads, retired_at)
       ON bim.source_project TO nexus_worker;
     GRANT INSERT (id, source_project_id, external_id, parent_id, kind, name, path, file_type, latest_version_no)
       ON bim.source_item TO nexus_worker;
-    GRANT UPDATE (parent_id, name, path, file_type, latest_version_no, tracked, missed_reads, retired_at)
+    GRANT UPDATE (parent_id, name, path, file_type, latest_version_no, tracked, walk_seen_at, walk_listed_at, missed_reads,
+                  retired_at)
       ON bim.source_item TO nexus_worker;
     GRANT INSERT (id, source_item_id, external_id, version_no, source_created_at, size_bytes, authoring_version,
                   has_derivative, derivative_state)
@@ -385,17 +491,20 @@ SET LOCAL lock_timeout = DEFAULT;
 -- Down Migration
 SET LOCAL lock_timeout = '5s';
 
--- LOSSY: the whole source catalogue is dropped with its tables. Refused while it holds a project, unless the session
+-- LOSSY: the whole source catalogue is dropped with its tables, and core.level.model_level_guid with every guid in
+-- it. Refused while the catalogue holds a project or a level holds a guid, unless the session
 -- sets nexus.allow_lossy_down = '0032' (header).
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM bim.source_project)
+  IF (EXISTS (SELECT 1 FROM bim.source_project)
+      OR EXISTS (SELECT 1 FROM core.level WHERE model_level_guid IS NOT NULL))
      AND coalesce(current_setting('nexus.allow_lossy_down', true), '') <> '0032' THEN
     RAISE EXCEPTION 'the down of 0032 would drop the whole model source catalogue; set nexus.allow_lossy_down = ''0032'' to accept the loss'
       USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
 END $$;
 
+DROP VIEW bim.api_source_item;
 DROP TABLE bim.floor_plan;
 DROP TABLE bim.source_level;
 DROP TABLE bim.source_view;
@@ -404,12 +513,13 @@ DROP TABLE bim.source_item;
 DROP TABLE bim.source_project;
 DROP FUNCTION bim.floor_plan_guard();
 DROP FUNCTION bim.source_catalogue_guard();
+DROP FUNCTION bim.source_item_cycle_guard();
 DROP INDEX core.level_live_model_guid_uq;
 ALTER TABLE core.level DROP COLUMN model_level_guid;
 
 DELETE FROM core.setting
  WHERE key IN ('bim.source_poll_minutes', 'bim.source_walk_hour_local', 'bim.source_file_types', 'bim.source_max_depth',
-               'bim.source_budget_share', 'job.bim-source-sync.max_run_seconds');
+               'bim.source_budget_share', 'bim.source_linked_walk_hours', 'job.bim-source-sync.max_run_seconds');
 
 -- The source system row goes too, unless a row of another table still names it (a model, a module): then it stays.
 DO $$

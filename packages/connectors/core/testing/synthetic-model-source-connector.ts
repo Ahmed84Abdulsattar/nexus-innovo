@@ -52,6 +52,12 @@ export interface SyntheticModelSourceConnectorOptions {
    * not counted in `calls`.
    */
   budget?: SyntheticRequestBudget;
+  /**
+   * The wait for budget room, for a test with its own clock: called with the milliseconds until the budget has
+   * room again, it must move that clock on. Without it the synthetic source never waits, whatever
+   * `setMaxBudgetWaitMs` was given.
+   */
+  sleep?: (ms: number) => void | Promise<void>;
 }
 
 /** The file is larger than `maxBytes`. Recognised by `name`. */
@@ -85,6 +91,8 @@ export class SyntheticModelSourceConnector implements ModelSourceConnector {
   private readonly now: () => Date;
   /** The budget the source asks before every request, when one was given. */
   readonly budget: SyntheticRequestBudget | undefined;
+  private readonly sleep: ((ms: number) => void | Promise<void>) | undefined;
+  private maxBudgetWaitMs = 0;
 
   constructor(options: SyntheticModelSourceConnectorOptions) {
     this.fixture = options.fixture;
@@ -92,6 +100,7 @@ export class SyntheticModelSourceConnector implements ModelSourceConnector {
     this.healthAnswer = options.health ?? { ok: true };
     this.now = options.now ?? (() => new Date());
     this.budget = options.budget;
+    this.sleep = options.sleep;
   }
 
   /** The call about this id (a hub, a folder, an item or a version) throws this, every time, until cleared. */
@@ -295,7 +304,7 @@ export class SyntheticModelSourceConnector implements ModelSourceConnector {
         hasDerivative: row.relationships?.derivatives?.data !== undefined,
       });
     }
-    return { versions, skippedInvalid };
+    return { versions, skippedInvalid, attempts: 1 };
   }
 
   async downloadVersion(
@@ -343,6 +352,11 @@ export class SyntheticModelSourceConnector implements ModelSourceConnector {
     };
   }
 
+  /** How long a request may wait for room in the budget from now on (0: never). Needs the `sleep` option. */
+  setMaxBudgetWaitMs(ms: number): void {
+    this.maxBudgetWaitMs = Math.max(0, ms);
+  }
+
   private async request(
     endpointClass: SyntheticModelCallClass,
     id: string,
@@ -351,7 +365,27 @@ export class SyntheticModelSourceConnector implements ModelSourceConnector {
     signal?.throwIfAborted();
     await Promise.resolve();
     signal?.throwIfAborted();
-    if (this.budget) await this.budget.acquire(endpointClass, signal ? { signal } : {});
+    if (this.budget) {
+      for (;;) {
+        try {
+          await this.budget.acquire(endpointClass, signal ? { signal } : {});
+          break;
+        } catch (error) {
+          // As a real connector with `maxBudgetWaitMs`: wait when room comes within the allowed time, else refuse.
+          const retryAtMs = (error as { name?: string; retryAtMs?: number }).retryAtMs;
+          const waitMs = typeof retryAtMs === 'number' ? retryAtMs - this.now().getTime() : NaN;
+          if (
+            !(error instanceof Error && error.name === 'RequestBudgetExceededError') ||
+            !this.sleep ||
+            !(waitMs > 0 && waitMs <= this.maxBudgetWaitMs)
+          ) {
+            throw error;
+          }
+          await this.sleep(waitMs);
+          signal?.throwIfAborted();
+        }
+      }
+    }
     this.calls.push({ endpointClass, id });
     const failure = this.failures.get(id);
     if (failure) throw failure;

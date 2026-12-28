@@ -7,6 +7,7 @@ import {
   drain,
   modelItemPagesViolations,
   modelProjectPagesViolations,
+  modelVersionListViolations,
   type AutodeskShapedFixture,
 } from '@nexus/connectors-core/testing';
 import { describe, expect, it, vi } from 'vitest';
@@ -341,6 +342,32 @@ describe('rate limits go through the request budget of the endpoint class', () =
     expect(list.versions).toHaveLength(3);
     expect(Date.now() - started).toBeGreaterThanOrEqual(950);
     expect(fake.apiCalls().filter((c) => c.path.endsWith('/versions'))).toHaveLength(2);
+  });
+
+  it('the wait for budget room can be set after the connector is made, and a version list counts its requests', async () => {
+    const fake = fakeAutodesk();
+    const tooMany = () => new Response('', { status: 429, headers: { 'retry-after': '1' } });
+    const versionCalls = () => fake.apiCalls().filter((c) => c.path.endsWith('/versions')).length;
+    const connector = makeConnector(fake);
+    // Made without a wait: a paused budget refuses at once.
+    fake.respondOnce((c) => c.path.endsWith('/versions'), tooMany);
+    await expect(
+      connector.listVersions({ externalId: IDS.rvtItem, project }),
+    ).rejects.toMatchObject({ reason: 'retry_after' });
+    // A job sets the wait at the start of a part of its run (bim-source-sync, P2-28): now the same pause is waited
+    // for. The list says how many requests it took, every page and every retry.
+    connector.setMaxBudgetWaitMs(5_000);
+    const before = versionCalls();
+    const list = await connector.listVersions({ externalId: IDS.rvtItem, project });
+    expect(list.versions).toHaveLength(3);
+    expect(list.attempts).toBe(versionCalls() - before);
+    expect(modelVersionListViolations(list)).toEqual([]);
+    // And back to none.
+    connector.setMaxBudgetWaitMs(0);
+    fake.respondOnce((c) => c.path.endsWith('/versions'), tooMany);
+    await expect(
+      connector.listVersions({ externalId: IDS.rvtItem, project }),
+    ).rejects.toMatchObject({ reason: 'retry_after' });
   });
 
   it('refuses before sending when the share of the limit is used up, per endpoint class', async () => {

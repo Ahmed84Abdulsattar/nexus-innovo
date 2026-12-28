@@ -2216,7 +2216,7 @@ CREATE TRIGGER model_version_guard BEFORE INSERT OR UPDATE ON bim.model_version
   FOR EACH ROW EXECUTE FUNCTION bim.model_version_guard();
 
 -- The source catalogue (migration 0032; ADR 0025 and 0026): a read copy of what the model source (Autodesk Forma)
--- lists. The worker fills it (job bim-source-sync and its steps); the API reads four of the six tables and writes none.
+-- lists. The worker fills it (job bim-source-sync and its steps); the API reads three of the six tables and the view bim.api_source_item, and writes none.
 -- source_project: a project the service account can see; project_id is the Nexus project it feeds (NULL = not linked).
 -- source_item: a folder or a file; external_id is the lineage id, so a move changes parent_id and path only.
 -- source_version: a version of a file; has_derivative and derivative_state say what the source already converted.
@@ -2239,6 +2239,11 @@ CREATE TABLE bim.source_project (
   walk_requested_at   timestamptz,
   last_walk_at        timestamptz,
   last_walk_complete  boolean,
+  -- A walk that one run could not finish (H1): when it started, NULL when no walk is in progress. The next run goes
+  -- on from the folders it finished (bim.source_item.walk_listed_at). last_walk_attempt_at is when a run last worked
+  -- on this project's walk, finished or cut: the due list is ordered by it, so a cut project waits behind the others.
+  walk_started_at       timestamptz,
+  last_walk_attempt_at  timestamptz,
   missed_reads        int NOT NULL DEFAULT 0 CONSTRAINT source_project_missed_reads_chk CHECK (missed_reads >= 0),
   first_seen_at       timestamptz NOT NULL DEFAULT now(),
   retired_at          timestamptz,
@@ -2264,6 +2269,11 @@ CREATE TABLE bim.source_item (
   file_type          text CONSTRAINT source_item_file_type_len_chk CHECK (char_length(file_type) BETWEEN 1 AND 32),
   latest_version_no  int CONSTRAINT source_item_latest_version_no_chk CHECK (latest_version_no > 0),
   tracked            boolean NOT NULL DEFAULT false,
+  -- Marks of a walk that takes more than one run (H1), written only when a run is cut: the start of the walk
+  -- (bim.source_project.walk_started_at) that listed this item, and, for a folder, that read its own contents to the
+  -- end. A mark of an older walk means nothing. A walk that one run finishes writes neither.
+  walk_seen_at       timestamptz,
+  walk_listed_at     timestamptz,
   missed_reads       int NOT NULL DEFAULT 0 CONSTRAINT source_item_missed_reads_chk CHECK (missed_reads >= 0),
   first_seen_at      timestamptz NOT NULL DEFAULT now(),
   retired_at         timestamptz,
@@ -2349,7 +2359,9 @@ CREATE TABLE bim.source_level (
   CONSTRAINT source_level_last_version_fk FOREIGN KEY (last_seen_version_id, source_item_id)
     REFERENCES bim.source_version (id, source_item_id)
 );
-CREATE UNIQUE INDEX source_level_live_name_uq ON bim.source_level (source_item_id, name) WHERE retired_at IS NULL;
+-- Names are NOT unique (Q460: a sync never fails on a name; a model may hold two storeys with one name). The live
+-- levels of a file are found by this index; a level with no guid is matched by name in the worker's code.
+CREATE INDEX source_level_live_item_idx ON bim.source_level (source_item_id, name) WHERE retired_at IS NULL;
 CREATE UNIQUE INDEX source_level_live_guid_uq ON bim.source_level (source_item_id, level_guid)
   WHERE retired_at IS NULL AND level_guid IS NOT NULL;
 CREATE TRIGGER source_level_touch BEFORE UPDATE ON bim.source_level
@@ -2405,19 +2417,98 @@ CREATE TRIGGER source_view_guard BEFORE INSERT OR UPDATE ON bim.source_view
 CREATE TRIGGER source_level_guard BEFORE INSERT OR UPDATE ON bim.source_level
   FOR EACH ROW EXECUTE FUNCTION bim.source_catalogue_guard();
 
+-- A folder tree has no cycle: the folders above an item never lead back to it. Checked for EVERY session, on INSERT
+-- and when parent_id changes, by going up at most bim.source_max_depth folders (50 when the setting is missing or
+-- not a number from 1 to 50). A chain longer than that is refused too: the walk never lists one (SQLSTATE 23514).
+CREATE FUNCTION bim.source_item_cycle_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  bound int;
+  above uuid := NEW.parent_id;
+  steps int := 0;
+BEGIN
+  IF above IS NULL THEN
+    RETURN NEW;
+  END IF;
+  SELECT CASE WHEN jsonb_typeof(s.value) = 'number' AND (s.value #>> '{}')::numeric BETWEEN 1 AND 50
+              THEN floor((s.value #>> '{}')::numeric)::int END
+    INTO bound FROM core.setting s WHERE s.key = 'bim.source_max_depth';
+  bound := coalesce(bound, 50);
+  WHILE above IS NOT NULL LOOP
+    IF above = NEW.id THEN
+      RAISE EXCEPTION 'bim.source_item: a folder cannot be below itself (docs/06 section 3)'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    steps := steps + 1;
+    IF steps > bound THEN
+      RAISE EXCEPTION 'bim.source_item: more than % folders above an item (bim.source_max_depth; docs/06 section 3)', bound
+        USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT i.parent_id INTO above FROM bim.source_item i WHERE i.id = above;
+  END LOOP;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER source_item_cycle_guard BEFORE INSERT OR UPDATE OF parent_id ON bim.source_item
+  FOR EACH ROW EXECUTE FUNCTION bim.source_item_cycle_guard();
+
+-- What the API may read of the catalogue's files (M4): ONLY a file that something shown names, a live floor plan
+-- link or a live model of the same Nexus project, and only the columns a screen needs. No folder, no path, and no
+-- file of a project that is not linked: the API role has no SELECT on bim.source_item itself. The view runs with
+-- its owner's rights (not security_invoker), which is the point; security_barrier keeps a caller's function from
+-- seeing a row before the filter.
+CREATE VIEW bim.api_source_item WITH (security_barrier = true) AS
+  SELECT i.id, p.project_id, i.external_id, i.name, i.file_type, i.latest_version_no, i.retired_at
+    FROM bim.source_item i
+    JOIN bim.source_project p ON p.id = i.source_project_id
+   WHERE i.kind = 'file'
+     AND p.project_id IS NOT NULL
+     AND (EXISTS (SELECT 1 FROM bim.floor_plan f WHERE f.source_item_id = i.id AND f.retired_at IS NULL)
+          OR EXISTS (SELECT 1 FROM bim.model m
+                      WHERE m.source_system = p.source_system AND m.external_id = i.external_id
+                        AND m.project_id = p.project_id AND m.retired_at IS NULL));
+
 CREATE FUNCTION bim.floor_plan_guard() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+  view_dimension text;
+  view_project_id uuid;
 BEGIN
-  -- For EVERY session: the level of a plan is a level of a building of the plan's project.
-  IF TG_OP = 'INSERT' OR NEW.level_id IS DISTINCT FROM OLD.level_id OR NEW.project_id IS DISTINCT FROM OLD.project_id THEN
+  -- For EVERY session, on INSERT and when one of the four links changes:
+  IF TG_OP = 'INSERT' OR NEW.level_id IS DISTINCT FROM OLD.level_id OR NEW.project_id IS DISTINCT FROM OLD.project_id
+     OR NEW.source_view_id IS DISTINCT FROM OLD.source_view_id OR NEW.source_item_id IS DISTINCT FROM OLD.source_item_id THEN
+    -- 1. the level is a level of a building of the plan's project,
     IF NOT EXISTS (SELECT 1 FROM core.level l JOIN core.building b ON b.id = l.building_id
                     WHERE l.id = NEW.level_id AND b.project_id = NEW.project_id) THEN
       RAISE EXCEPTION 'bim.floor_plan: the level of a plan is a level of the plan''s project (docs/06 section 3)'
         USING ERRCODE = 'check_violation';
+    END IF;
+    -- 2. and a level that a model made (source_system ''bim''), never one typed by hand;
+    IF NOT EXISTS (SELECT 1 FROM core.level l WHERE l.id = NEW.level_id AND l.source_system = 'bim') THEN
+      RAISE EXCEPTION 'bim.floor_plan: the level of a plan is a level of a model (docs/06 section 3)'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- 3. the view is a 2D view, and 4. its file is in a source project that feeds the plan''s project. A view that
+    --    does not exist, or is not a view of source_item_id, is left to the foreign key (23503).
+    SELECT v.dimension, p.project_id INTO view_dimension, view_project_id
+      FROM bim.source_view v
+      JOIN bim.source_item i ON i.id = v.source_item_id
+      JOIN bim.source_project p ON p.id = i.source_project_id
+     WHERE v.id = NEW.source_view_id AND v.source_item_id = NEW.source_item_id;
+    IF FOUND THEN
+      IF view_dimension <> '2d' THEN
+        RAISE EXCEPTION 'bim.floor_plan: the view of a plan is a 2D view (docs/06 section 3)'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF view_project_id IS DISTINCT FROM NEW.project_id THEN
+        RAISE EXCEPTION 'bim.floor_plan: the view of a plan is in a file of a source project of the plan''s project (docs/06 section 3)'
+          USING ERRCODE = 'check_violation';
+      END IF;
     END IF;
   END IF;
 
@@ -2512,6 +2603,7 @@ INSERT INTO core.setting (key, value, description) VALUES
   ('bim.source_file_types', '["rvt","ifc","nwd","dwg","pdf"]', 'The file types the folder walk of the model source keeps (lower case, no dot). Folders are always kept. Deploy-only.'),
   ('bim.source_max_depth', '12', 'How many folder levels below a project''s root the walk of the model source opens (1 to 50). A walk cut by it is not complete and retires nothing. Deploy-only.'),
   ('bim.source_budget_share', '0.5', 'The share of every request limit of the model source that Nexus may use (above 0, at most 1): the quota is for the whole organisation. Deploy-only.'),
+  ('bim.source_linked_walk_hours', '2', 'How often the folder tree of a model source project that feeds a Nexus project is read again, in hours (1 to 168). A project that feeds none is read once a day. Deploy-only (Q524).'),
   ('job.bim-source-sync.max_run_seconds', '3000', 'The longest one run of the worker job bim-source-sync may take, in seconds (60 to 86400). At the limit it keeps what is complete and goes on at the next run. Deploy-only (Q382).');
 
 INSERT INTO core.feature_flag (key, enabled, description) VALUES

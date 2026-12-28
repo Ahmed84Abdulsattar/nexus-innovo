@@ -38,6 +38,7 @@ export class AutodeskShapedTree {
   private readonly projects: AutodeskResource[] = [];
   private readonly children = new Map<string, AutodeskResource[]>();
   private readonly parentOf = new Map<string, string>();
+  private readonly removedProjects = new Map<string, AutodeskResource>();
 
   constructor(options: AutodeskShapedTreeOptions = {}) {
     this.pageSize = options.pageSize ?? 200;
@@ -109,7 +110,16 @@ export class AutodeskShapedTree {
   removeProject(projectId: string): void {
     const at = this.projects.findIndex((p) => p.id === projectId);
     if (at < 0) throw new Error('synthetic tree: unknown project');
-    this.projects.splice(at, 1);
+    this.removedProjects.set(projectId, this.projects.splice(at, 1)[0]!);
+    this.publishProjects();
+  }
+
+  /** A removed project is in the project list again, with the folders it had. */
+  restoreProject(projectId: string): void {
+    const row = this.removedProjects.get(projectId);
+    if (!row) throw new Error('synthetic tree: unknown project');
+    this.removedProjects.delete(projectId);
+    this.projects.push(row);
     this.publishProjects();
   }
 

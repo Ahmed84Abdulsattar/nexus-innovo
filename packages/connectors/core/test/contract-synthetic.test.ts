@@ -721,6 +721,10 @@ describe('the synthetic, Autodesk-shaped model source', () => {
     expect(list.skippedInvalid).toBe(2);
     expect(modelVersionListViolations(list)).toEqual([]);
     expect(modelVersionListViolations({ ...list, skippedInvalid: -1 })).toHaveLength(1);
+    // The requests a list took: absent means one; given, it is a count of 1 or more.
+    expect(list.attempts).toBe(1);
+    expect(modelVersionListViolations({ versions: list.versions, skippedInvalid: 2 })).toEqual([]);
+    expect(modelVersionListViolations({ ...list, attempts: 0 })).toHaveLength(1);
     expect(
       modelVersionListViolations({ ...list, dropped: [{}] } as unknown as typeof list),
     ).toHaveLength(1);

@@ -17,6 +17,12 @@ export interface ModelSource {
    * `RequestBudgetExceededError`: the job stops that part and goes on at a later run.
    */
   budget?: Pick<RequestBudget, 'setShare' | 'snapshot' | 'restore'>;
+  /**
+   * Tells the connector how long a request may wait for room in the budget from now on (the Autodesk connector's
+   * `setMaxBudgetWaitMs`). The job calls it before every read: about a minute, and never more than the run has
+   * left. Without it the connector never waits, and a refused request cuts that part of the run.
+   */
+  setBudgetWait?: (maxWaitMs: number) => void;
 }
 
 /** Injection token of the model source. Not provided (or null): `bim-source-sync` does not start. */
@@ -27,7 +33,7 @@ export const MODEL_SOURCE = Symbol('MODEL_SOURCE');
  * source lists (projects, folders, files, versions). The order of one run is fixed:
  *
  *   1. the project list            (daily)                         this job
- *   2. the folder walks            (daily, or when asked)          this job
+ *   2. the folder walks            (daily; every few hours for a linked project; when asked)   this job
  *   3. `markTracked`               (every run)                     P2-50: which files are shown (the rule of Q491)
  *   4. the version lists           (every run, tracked files)      this job
  *   5. `afterVersions`, in order   (every run)                     P2-39: manifest state, sheets, views and levels

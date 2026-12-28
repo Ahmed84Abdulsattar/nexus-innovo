@@ -101,6 +101,8 @@ export interface SourceModelVersionList {
    * version: the caller does not move "the newest version" on from such a list.
    */
   skippedInvalid: number;
+  /** HTTP requests the list took, retries and further pages included. Absent: one. */
+  attempts?: number;
 }
 
 /** One version of one file. Who saved it is not carried. */

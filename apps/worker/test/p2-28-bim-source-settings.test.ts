@@ -16,6 +16,7 @@ const SEEDED = {
   'bim.source_file_types': ['rvt', 'ifc', 'nwd', 'dwg', 'pdf'],
   'bim.source_max_depth': 12,
   'bim.source_budget_share': 0.5,
+  'bim.source_linked_walk_hours': 2,
   'job.bim-source-sync.max_run_seconds': 3000,
   'catalogue.retire_after_misses': 3,
 };
@@ -37,11 +38,12 @@ describe('P2-28 bim-source-sync settings', () => {
       'bim.source_file_types': ['RVT'],
       'bim.source_max_depth': '12',
       'bim.source_budget_share': 1.5,
+      'bim.source_linked_walk_hours': 0,
       'job.bim-source-sync.max_run_seconds': 5,
       'catalogue.retire_after_misses': 0,
     });
     expect(parsed).toMatchObject({ ...BIM_SOURCE_DEFAULTS, retireAfterMisses: null });
-    expect(parsed.invalid).toHaveLength(7);
+    expect(parsed.invalid).toHaveLength(8);
     expect(parseBimSourceSettings({}).retireAfterMisses).toBeNull();
     expect(parseBimSourceSettings({}).invalid).toContain('catalogue.retire_after_misses');
   });

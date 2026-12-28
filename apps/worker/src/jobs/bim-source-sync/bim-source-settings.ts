@@ -22,6 +22,7 @@ export const BIM_SOURCE_SETTING_KEYS = {
   fileTypes: 'bim.source_file_types',
   maxDepth: 'bim.source_max_depth',
   budgetShare: 'bim.source_budget_share',
+  linkedWalkHours: 'bim.source_linked_walk_hours',
   maxRunSeconds: 'job.bim-source-sync.max_run_seconds',
   retireAfterMisses: 'catalogue.retire_after_misses',
 } as const;
@@ -33,6 +34,7 @@ export const BIM_SOURCE_DEFAULTS = {
   fileTypes: ['rvt', 'ifc', 'nwd', 'dwg', 'pdf'] as readonly string[],
   maxDepth: 12,
   budgetShare: 0.5,
+  linkedWalkHours: 2,
   maxRunSeconds: 3000,
 } as const;
 
@@ -45,6 +47,7 @@ const schemas = {
     .max(50),
   maxDepth: z.number().int().min(1).max(50),
   budgetShare: z.number().gt(0).max(1),
+  linkedWalkHours: z.number().int().min(1).max(168),
   maxRunSeconds: z.number().int().min(60).max(86_400),
   retireAfterMisses: z.number().int().min(1).max(1000),
 };
@@ -57,6 +60,8 @@ export interface BimSourceSettings {
   fileTypes: readonly string[];
   maxDepth: number;
   budgetShare: number;
+  /** How often the folder tree of a project that feeds a Nexus project is read again, in hours (Q524). */
+  linkedWalkHours: number;
   maxRunSeconds: number;
   /** Null: the setting is missing or invalid, so this run counts no miss and retires nothing. */
   retireAfterMisses: number | null;
@@ -84,6 +89,7 @@ export function parseBimSourceSettings(
     fileTypes: read('fileTypes', [...BIM_SOURCE_DEFAULTS.fileTypes])!,
     maxDepth: read('maxDepth', BIM_SOURCE_DEFAULTS.maxDepth)!,
     budgetShare: read('budgetShare', BIM_SOURCE_DEFAULTS.budgetShare)!,
+    linkedWalkHours: read('linkedWalkHours', BIM_SOURCE_DEFAULTS.linkedWalkHours)!,
     maxRunSeconds: read('maxRunSeconds', BIM_SOURCE_DEFAULTS.maxRunSeconds)!,
     retireAfterMisses: read('retireAfterMisses', null),
     invalid,

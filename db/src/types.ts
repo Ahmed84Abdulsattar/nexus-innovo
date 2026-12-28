@@ -96,6 +96,16 @@ export interface AuditLog {
   user_id: string | null;
 }
 
+export interface BimApiSourceItem {
+  external_id: string | null;
+  file_type: string | null;
+  id: string | null;
+  latest_version_no: number | null;
+  name: string | null;
+  project_id: string | null;
+  retired_at: Timestamp | null;
+}
+
 export interface BimFloorPlan {
   created_at: Generated<Timestamp>;
   id: Generated<string>;
@@ -151,6 +161,8 @@ export interface BimSourceItem {
   source_project_id: string;
   tracked: Generated<boolean>;
   updated_at: Generated<Timestamp>;
+  walk_listed_at: Timestamp | null;
+  walk_seen_at: Timestamp | null;
 }
 
 export interface BimSourceLevel {
@@ -176,6 +188,7 @@ export interface BimSourceProject {
   hub_name: string | null;
   id: Generated<string>;
   last_walk_at: Timestamp | null;
+  last_walk_attempt_at: Timestamp | null;
   last_walk_complete: boolean | null;
   missed_reads: Generated<number>;
   name: string;
@@ -185,6 +198,7 @@ export interface BimSourceProject {
   source_system: string;
   updated_at: Generated<Timestamp>;
   walk_requested_at: Timestamp | null;
+  walk_started_at: Timestamp | null;
 }
 
 export interface BimSourceVersion {
@@ -684,6 +698,7 @@ export interface DB {
   "access.role_permission": AccessRolePermission;
   "access.user_role": AccessUserRole;
   "audit.log": AuditLog;
+  "bim.api_source_item": BimApiSourceItem;
   "bim.floor_plan": BimFloorPlan;
   "bim.model": BimModel;
   "bim.model_version": BimModelVersion;

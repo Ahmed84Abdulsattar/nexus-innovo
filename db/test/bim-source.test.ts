@@ -8,8 +8,9 @@ import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '../
 
 /**
  * Migration 0032_bim_source (P2-28; docs/proposals/phase2/05-architecture.md section 8.6a; ADR 0025 and 0026): the
- * six tables of the source catalogue, their keys and checks, worker-only writes by column (the API reads four tables
- * and writes none), the two guards, "retire, never delete", the settings, and the down.
+ * six tables of the source catalogue, their keys and checks, worker-only writes by column (the API reads three tables
+ * and the view bim.api_source_item, and writes none), the three guards, "retire, never delete", the settings, and
+ * the down.
  * In Azure a service logs in as a MEMBER of its role, so member logins are tried too.
  */
 
@@ -28,9 +29,12 @@ const TABLES = [
   'bim.source_level',
   'bim.floor_plan',
 ] as const;
+/** The API's only way to a file row (review M4). */
+const API_VIEW = 'bim.api_source_item';
 const SETTINGS = [
   'bim.source_budget_share',
   'bim.source_file_types',
+  'bim.source_linked_walk_hours',
   'bim.source_max_depth',
   'bim.source_poll_minutes',
   'bim.source_walk_hour_local',
@@ -59,27 +63,28 @@ const grants = async (c: pg.Client) =>
                            AND has_column_privilege(r, attrelid, attname, 'UPDATE')), '') AS update_cols
          FROM unnest(ARRAY['nexus_api', 'nexus_worker']) AS r, unnest($1::text[]) WITH ORDINALITY AS x(t, n)
         ORDER BY r, n`,
-      [TABLES],
+      [[...TABLES, API_VIEW]],
     )
   ).rows;
 
 const none = { whole_table: false, del: false, insert_cols: '', update_cols: '' };
 const EXPECTED_GRANTS = [
   { who: 'nexus_api bim.source_project', sel: false, ...none },
-  { who: 'nexus_api bim.source_item', sel: true, ...none },
+  { who: 'nexus_api bim.source_item', sel: false, ...none },
   { who: 'nexus_api bim.source_version', sel: true, ...none },
   { who: 'nexus_api bim.source_view', sel: true, ...none },
   { who: 'nexus_api bim.source_level', sel: false, ...none },
   { who: 'nexus_api bim.floor_plan', sel: true, ...none },
+  { who: `nexus_api ${API_VIEW}`, sel: true, ...none },
   {
     who: 'nexus_worker bim.source_project', sel: true, whole_table: false, del: false,
     insert_cols: 'id source_system external_id hub_external_id hub_name name region',
-    update_cols: 'hub_external_id hub_name name region project_id walk_requested_at last_walk_at last_walk_complete missed_reads retired_at',
+    update_cols: 'hub_external_id hub_name name region project_id walk_requested_at last_walk_at last_walk_complete walk_started_at last_walk_attempt_at missed_reads retired_at',
   },
   {
     who: 'nexus_worker bim.source_item', sel: true, whole_table: false, del: false,
     insert_cols: 'id source_project_id external_id parent_id kind name path file_type latest_version_no',
-    update_cols: 'parent_id name path file_type latest_version_no tracked missed_reads retired_at',
+    update_cols: 'parent_id name path file_type latest_version_no tracked walk_seen_at walk_listed_at missed_reads retired_at',
   },
   {
     who: 'nexus_worker bim.source_version', sel: true, whole_table: false, del: false,
@@ -101,6 +106,7 @@ const EXPECTED_GRANTS = [
     insert_cols: 'id project_id level_id source_view_id source_item_id',
     update_cols: 'retired_at',
   },
+  { who: `nexus_worker ${API_VIEW}`, sel: false, ...none },
 ];
 
 describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL)', () => {
@@ -168,6 +174,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
     return { sp, file, v, view: await view(c, file, v) };
   };
 
+  /** A file with a 2D view in a source project that feeds a Nexus project, and a level of a model in that project. */
+  const linkedPlan = async () => {
+    const f = await fileWithView();
+    const l = await level();
+    await worker.query(`UPDATE bim.source_project SET project_id = $2 WHERE id = $1`, [f.sp, l.projectId]);
+    return { ...f, ...l, plan: { project_id: l.projectId, level_id: l.levelId, source_view_id: f.view, source_item_id: f.file } };
+  };
+
   beforeAll(async () => {
     db = await createTestDatabase();
     admin = new pg.Client({ connectionString: db.adminUrl });
@@ -190,11 +204,60 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
     await db?.drop();
   });
 
-  it('gives the worker its columns and the API SELECT on four tables only; nobody deletes', async () => {
+  it('gives the worker its columns and the API SELECT on three tables and one view only; nobody deletes', async () => {
     expect(await grants(admin)).toEqual(EXPECTED_GRANTS);
   });
 
-  it('adds the source system (not enabled) and the six deploy-only settings', async () => {
+  it('the bim schema holds exactly these tables and this view; no row-level security; no person column', async () => {
+    const relations = (
+      await admin.query<{ r: string }>(
+        `SELECT c.relkind::text || ' ' || c.relname AS r FROM pg_class c
+          WHERE c.relnamespace = 'bim'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f') ORDER BY 1`,
+      )
+    ).rows.map((r) => r.r);
+    // bim.model and bim.model_version are the registry of 0029 (db/test/bim.test.ts); the rest is this migration.
+    expect(relations).toEqual([
+      'r floor_plan',
+      'r model',
+      'r model_version',
+      'r source_item',
+      'r source_level',
+      'r source_project',
+      'r source_version',
+      'r source_view',
+      'v api_source_item',
+    ]);
+    // No row-level security and no policy (the "No RLS" decision): the grants and the view are the whole rule.
+    const rls = (
+      await admin.query<{ t: string; rls: boolean; forced: boolean; policies: number }>(
+        `SELECT c.oid::regclass::text AS t, c.relrowsecurity AS rls, c.relforcerowsecurity AS forced,
+                (SELECT count(*)::int FROM pg_policy p WHERE p.polrelid = c.oid) AS policies
+           FROM pg_class c WHERE c.oid = ANY($1::regclass[]) ORDER BY 1`,
+        [[...TABLES]],
+      )
+    ).rows;
+    expect(rls).toEqual([...TABLES].sort().map((t) => ({ t, rls: false, forced: false, policies: 0 })));
+    // No person: no foreign key to a user, and no column that could name one (who uploaded, who changed).
+    expect(
+      (await admin.query(`SELECT 1 FROM pg_constraint WHERE conrelid = ANY($1::regclass[]) AND confrelid = 'access.app_user'::regclass`, [[...TABLES]])).rowCount,
+    ).toBe(0);
+    const personLike = (
+      await admin.query<{ c: string }>(
+        `SELECT attrelid::regclass::text || '.' || attname AS c FROM pg_attribute
+          WHERE attrelid = ANY($1::regclass[]) AND attnum > 0 AND NOT attisdropped
+            AND attname ~* '((^|_)(user|person|author|owner|email|uploader|creator|modifier)(_|$)|_by$)'`,
+        [[...TABLES, API_VIEW]],
+      )
+    ).rows;
+    expect(personLike).toEqual([]);
+    // The view shows a file's key, name, type and newest version, and the Nexus project: no path, no folder.
+    const viewColumns = (
+      await admin.query<{ c: string }>(`SELECT attname::text AS c FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0 ORDER BY attnum`, [API_VIEW])
+    ).rows.map((r) => r.c);
+    expect(viewColumns).toEqual(['id', 'project_id', 'external_id', 'name', 'file_type', 'latest_version_no', 'retired_at']);
+  });
+
+  it('adds the source system (not enabled) and the seven deploy-only settings', async () => {
     expect((await admin.query(`SELECT name, enabled FROM core.source_system WHERE code = 'autodesk_forma'`)).rows).toEqual([
       { name: 'Autodesk Forma', enabled: false },
     ]);
@@ -253,15 +316,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
     }
   });
 
-  it('the API reads four tables and writes none (grants)', async () => {
-    const { sp, file, v, view: g } = await fileWithView();
-    const { projectId, levelId } = await level();
+  it('the API reads three tables and the view, and writes none (grants)', async () => {
+    const { sp, file, v, view: g, projectId, levelId } = await linkedPlan();
     for (const c of [api, entraApi]) {
-      for (const table of ['bim.source_item', 'bim.source_version', 'bim.source_view', 'bim.floor_plan']) {
+      for (const table of [API_VIEW, 'bim.source_version', 'bim.source_view', 'bim.floor_plan']) {
         expect(await sqlState(c.query(`SELECT 1 FROM ${table} LIMIT 1`))).toBeUndefined();
       }
       expect(await sqlState(c.query(`SELECT 1 FROM bim.source_project LIMIT 1`))).toBe('42501');
       expect(await sqlState(c.query(`SELECT 1 FROM bim.source_level LIMIT 1`))).toBe('42501');
+      expect(await sqlState(c.query(`SELECT 1 FROM bim.source_item LIMIT 1`))).toBe('42501');
+      expect(await sqlState(c.query(`SELECT name FROM bim.source_item LIMIT 1`))).toBe('42501');
       for (const table of TABLES) expect(await sqlState(c.query(`DELETE FROM ${table}`))).toBe('42501');
       expect(await sqlState(sourceProject(c))).toBe('42501');
       expect(await sqlState(item(c, sp, 'folder'))).toBe('42501');
@@ -276,12 +340,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
   });
 
   it('the guards refuse an API session even with a grant made by hand; an administrator passes', async () => {
-    const { sp, file, v, view: g } = await fileWithView();
-    const { projectId, levelId } = await level();
+    const { sp, file, v, view: g, projectId, levelId } = await linkedPlan();
     await admin.query(`BEGIN`);
     try {
       await admin.query(`GRANT INSERT, UPDATE ON ${TABLES.join(', ')} TO nexus_api`);
-      await admin.query(`GRANT SELECT ON bim.source_project, bim.source_level TO nexus_api`);
+      await admin.query(`GRANT SELECT ON bim.source_project, bim.source_item, bim.source_level TO nexus_api`);
       await admin.query(`SET LOCAL ROLE nexus_api`);
       const refused = async (work: () => Promise<unknown>): Promise<string | undefined> => {
         await admin.query('SAVEPOINT s');
@@ -308,6 +371,74 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
     }
     // The administrator (no service role) can still correct a row.
     expect(await sqlState(admin.query(`UPDATE bim.source_item SET name = 'fixed' WHERE id = $1`, [file]))).toBeUndefined();
+  });
+
+  it('M4: the API sees a file only when a live floor plan or a live model names it, never the rest of the catalogue', async () => {
+    const { sp, file, projectId, plan } = await linkedPlan();
+    await worker.query(`UPDATE bim.source_item SET name = 'Tower.rvt' WHERE id = $1`, [file]);
+    // In the same source project: a file nothing names. In a source project that feeds no Nexus project: a file.
+    const beside = await item(worker, sp, 'file', { name: 'Tender prices.pdf', file_type: 'pdf' });
+    const folder = await item(worker, sp, 'folder', { name: 'Commercial' });
+    const unlinked = await sourceProject(worker);
+    const secret = await item(worker, unlinked, 'file', { name: 'Other client.rvt', file_type: 'rvt', external_id: 'urn:other-client' });
+    const seen = async (c: pg.Client) =>
+      (await c.query<{ id: string; name: string }>(`SELECT id, name FROM ${API_VIEW} WHERE id = ANY($1) ORDER BY name`, [[file, beside, folder, secret]])).rows;
+
+    for (const c of [api, entraApi]) {
+      // Nothing names a file yet: the view is empty for all four, and the table itself is closed.
+      expect(await seen(c)).toEqual([]);
+      expect(await sqlState(c.query(`SELECT name FROM bim.source_item WHERE id = $1`, [secret]))).toBe('42501');
+      expect(await sqlState(c.query(`SELECT name FROM bim.source_project WHERE id = $1`, [unlinked]))).toBe('42501');
+    }
+    // 1. A live floor plan names the file.
+    const planId = await insert(worker, 'bim.floor_plan', plan);
+    for (const c of [api, entraApi]) expect(await seen(c)).toEqual([{ id: file, name: 'Tower.rvt' }]);
+    expect((await api.query(`SELECT * FROM ${API_VIEW} WHERE id = $1`, [file])).rows).toEqual([
+      { id: file, project_id: projectId, external_id: expect.any(String), name: 'Tower.rvt', file_type: 'rvt', latest_version_no: null, retired_at: null },
+    ]);
+    // A retired plan names nothing.
+    await worker.query(`UPDATE bim.floor_plan SET retired_at = now() WHERE id = $1`, [planId]);
+    expect(await seen(api)).toEqual([]);
+
+    // 2. A live model of the same Nexus project with the file's source key names it.
+    const key = (await admin.query<{ external_id: string }>(`SELECT external_id FROM bim.source_item WHERE id = $1`, [beside])).rows[0]!.external_id;
+    const model = await insert(admin, 'bim.model', { project_id: projectId, kind: 'site', name: 'M', source_system: 'autodesk_forma', external_id: key });
+    expect(await seen(api)).toEqual([{ id: beside, name: 'Tender prices.pdf' }]);
+    await admin.query(`UPDATE bim.model SET retired_at = now() WHERE id = $1`, [model]);
+    expect(await seen(api)).toEqual([]);
+    // A model of ANOTHER Nexus project with the unlinked file's key does not open it: its source project feeds none.
+    await insert(admin, 'bim.model', { project_id: projectId, kind: 'site', name: 'M2', source_system: 'autodesk_forma', external_id: 'urn:other-client' });
+    expect(await seen(api)).toEqual([]);
+    // The API cannot look behind the view with a function of its own (security_barrier).
+    expect((await admin.query<{ o: string[] | null }>(`SELECT reloptions AS o FROM pg_class WHERE oid = $1::regclass`, [API_VIEW])).rows[0]!.o).toEqual([
+      'security_barrier=true',
+    ]);
+  });
+
+  it('a folder tree has no cycle, and no chain longer than bim.source_max_depth', async () => {
+    const sp = await sourceProject(worker);
+    const a = await item(worker, sp, 'folder');
+    const b = await item(worker, sp, 'folder', { parent_id: a });
+    const c = await item(worker, sp, 'folder', { parent_id: b });
+    // a -> b -> c: none of them may go below itself, by the worker or by an administrator.
+    expect(await sqlState(worker.query(`UPDATE bim.source_item SET parent_id = $2 WHERE id = $1`, [a, c]))).toBe('23514');
+    expect(await sqlState(worker.query(`UPDATE bim.source_item SET parent_id = $2 WHERE id = $1`, [a, b]))).toBe('23514');
+    expect(await sqlState(admin.query(`UPDATE bim.source_item SET parent_id = $2 WHERE id = $1`, [a, c]))).toBe('23514');
+    // A move that makes no cycle passes, and so does an update that leaves the parent alone.
+    expect(await sqlState(worker.query(`UPDATE bim.source_item SET parent_id = $2 WHERE id = $1`, [c, a]))).toBeUndefined();
+    expect(await sqlState(worker.query(`UPDATE bim.source_item SET name = 'renamed' WHERE id = $1`, [a]))).toBeUndefined();
+    // Bounded: with the depth at 2, an item may have two folders above it and not three.
+    await admin.query('BEGIN');
+    try {
+      await admin.query(`UPDATE core.setting SET value = '2' WHERE key = 'bim.source_max_depth'`);
+      const d = await item(admin, sp, 'folder', { parent_id: b });
+      expect(await sqlState(item(admin, sp, 'file', { parent_id: b }))).toBeUndefined();
+      await admin.query('SAVEPOINT s');
+      expect(await sqlState(item(admin, sp, 'file', { parent_id: d }))).toBe('23514');
+      await admin.query('ROLLBACK TO SAVEPOINT s');
+    } finally {
+      await admin.query('ROLLBACK');
+    }
   });
 
   it('keys and checks of the catalogue', async () => {
@@ -349,10 +480,28 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
     expect(await sqlState(view(worker, file, v, { kind: 'sheet' }))).toBeUndefined();
     const levelRow = { source_item_id: file, name: 'Level 01', first_seen_version_id: v, last_seen_version_id: v };
     const first = await insert(worker, 'bim.source_level', levelRow);
-    // Names are unique among the live levels of a file; a retired level frees its name.
-    expect(await sqlState(insert(worker, 'bim.source_level', levelRow))).toBe('23505');
-    await worker.query(`UPDATE bim.source_level SET retired_at = now() WHERE id = $1`, [first]);
+    // A NAME is not a key (review M3, Q460): a model may hold two storeys with one name, and a sync never fails on
+    // it. Two "Ground Floor" without a guid are two rows; with different guids too. Only a guid is unique.
     expect(await sqlState(insert(worker, 'bim.source_level', levelRow))).toBeUndefined();
+    const ground = { ...levelRow, name: 'Ground Floor' };
+    const g1 = await insert(worker, 'bim.source_level', ground);
+    const g2 = await insert(worker, 'bim.source_level', ground);
+    expect(g1).not.toBe(g2);
+    expect(await sqlState(insert(worker, 'bim.source_level', { ...ground, level_guid: 'gf-east' }))).toBeUndefined();
+    expect(await sqlState(insert(worker, 'bim.source_level', { ...ground, level_guid: 'gf-west' }))).toBeUndefined();
+    expect(await sqlState(insert(worker, 'bim.source_level', { ...ground, level_guid: 'gf-west' }))).toBe('23505');
+    expect(
+      (await admin.query(`SELECT count(*)::int AS n FROM bim.source_level WHERE source_item_id = $1 AND name = 'Ground Floor' AND retired_at IS NULL`, [file])).rows,
+    ).toEqual([{ n: 4 }]);
+    // The name is still found fast: a plain index on the live rows, not a unique one.
+    expect(
+      (await admin.query(`SELECT indexname::text AS i, indexdef LIKE 'CREATE UNIQUE%' AS uq FROM pg_indexes WHERE schemaname = 'bim' AND tablename = 'source_level' ORDER BY 1`)).rows,
+    ).toEqual([
+      { i: 'source_level_live_guid_uq', uq: true },
+      { i: 'source_level_live_item_idx', uq: false },
+      { i: 'source_level_pkey', uq: true },
+    ]);
+    expect(first).toBeTruthy();
   });
 
   it('a level carries its guid inside the model: unique per file and per building among live rows, written by the worker only', async () => {
@@ -422,11 +571,26 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
   });
 
   it('a floor plan is a link: one live link per level, a level of its own project, a view of its own file', async () => {
-    const { file, v, view: g } = await fileWithView();
+    const { sp, file, v, projectId, levelId, plan } = await linkedPlan();
     const g2 = await view(worker, file, v);
-    const { projectId, levelId } = await level();
     const elsewhere = await level();
-    const plan = { project_id: projectId, level_id: levelId, source_view_id: g, source_item_id: file };
+
+    // M1, each refused for every session (the worker and the administrator):
+    // (a) the view's file is in a source project that feeds ANOTHER Nexus project, or none;
+    await worker.query(`UPDATE bim.source_project SET project_id = $2 WHERE id = $1`, [sp, elsewhere.projectId]);
+    for (const c of [worker, admin]) expect(await sqlState(insert(c, 'bim.floor_plan', plan))).toBe('23514');
+    await worker.query(`UPDATE bim.source_project SET project_id = NULL WHERE id = $1`, [sp]);
+    for (const c of [worker, admin]) expect(await sqlState(insert(c, 'bim.floor_plan', plan))).toBe('23514');
+    await worker.query(`UPDATE bim.source_project SET project_id = $2 WHERE id = $1`, [sp, projectId]);
+    // (b) the view is not a 2D view;
+    const g3d = await view(worker, file, v, { dimension: '3d', name: '{3D}' });
+    for (const c of [worker, admin]) expect(await sqlState(insert(c, 'bim.floor_plan', { ...plan, source_view_id: g3d }))).toBe('23514');
+    // (c) the level is not a level of a model (it came from another source).
+    const building = (await admin.query<{ building_id: string }>(`SELECT building_id FROM core.level WHERE id = $1`, [levelId])).rows[0]!.building_id;
+    const manual = (
+      await admin.query<{ id: string }>(`INSERT INTO core.level (building_id, name, source_system, external_id) VALUES ($1, 'Not of a model', 'datoms', $2) RETURNING id`, [building, `m-${tag()}`])
+    ).rows[0]!.id;
+    for (const c of [worker, admin]) expect(await sqlState(insert(c, 'bim.floor_plan', { ...plan, level_id: manual }))).toBe('23514');
 
     // The level belongs to the plan's project (every session, the administrator included).
     expect(await sqlState(insert(worker, 'bim.floor_plan', { ...plan, project_id: elsewhere.projectId }))).toBe('23514');
@@ -455,7 +619,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
     expect(columns).toEqual(['id', 'project_id', 'level_id', 'kind', 'source_view_id', 'source_item_id', 'retired_at', 'created_at', 'updated_at']);
   });
 
-  it('down refuses while the catalogue holds a project, unless nexus.allow_lossy_down = 0032; up brings it back', async () => {
+  it('down refuses while the catalogue holds a project, or a level holds a guid, unless nexus.allow_lossy_down = 0032; up brings it back', async () => {
     const fresh = await createTestDatabase();
     const c = new pg.Client({ connectionString: fresh.adminUrl });
     await c.connect();
@@ -465,7 +629,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
         await c.query(
           `SELECT (SELECT count(*)::int FROM pg_class k JOIN pg_namespace n ON n.oid = k.relnamespace
                     WHERE n.nspname = 'bim' AND k.relkind = 'r' AND (k.relname LIKE 'source\\_%' OR k.relname = 'floor_plan')) AS tables,
-                  (SELECT count(*)::int FROM pg_proc WHERE proname IN ('source_catalogue_guard', 'floor_plan_guard')) AS functions,
+                  (SELECT count(*)::int FROM pg_proc WHERE proname IN ('source_catalogue_guard', 'floor_plan_guard', 'source_item_cycle_guard')) AS functions,
+                  (SELECT count(*)::int FROM pg_class WHERE relnamespace = 'bim'::regnamespace AND relkind = 'v') AS views,
                   (SELECT count(*)::int FROM core.setting WHERE key = ANY($1)) AS settings,
                   (SELECT count(*)::int FROM core.source_system WHERE code = 'autodesk_forma') AS source,
                   (SELECT count(*)::int FROM pg_class k JOIN pg_namespace n ON n.oid = k.relnamespace
@@ -480,27 +645,42 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
       await expect(down()).rejects.toThrow(/would drop the whole model source catalogue/);
       await c.query(`ALTER DATABASE "${fresh.name}" SET nexus.allow_lossy_down = '0029'`);
       await expect(down()).rejects.toThrow(/would drop the whole model source catalogue/);
-      expect(await state()).toEqual([{ tables: 6, functions: 2, settings: 6, source: 1, registry: 2, guid: 1 }]);
+      expect(await state()).toEqual([{ tables: 6, functions: 3, views: 1, settings: 7, source: 1, registry: 2, guid: 1 }]);
       await c.query(`ALTER DATABASE "${fresh.name}" SET nexus.allow_lossy_down = '0032'`);
       expect((await down()).applied).toEqual(FROM_0032);
       await c.query(`ALTER DATABASE "${fresh.name}" RESET nexus.allow_lossy_down`);
       // The registry of 0029 stays.
-      expect(await state()).toEqual([{ tables: 0, functions: 0, settings: 0, source: 0, registry: 2, guid: 0 }]);
+      expect(await state()).toEqual([{ tables: 0, functions: 0, views: 0, settings: 0, source: 0, registry: 2, guid: 0 }]);
 
       expect((await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' })).applied).toEqual(FROM_0032);
-      expect(await state()).toEqual([{ tables: 6, functions: 2, settings: 6, source: 1, registry: 2, guid: 1 }]);
+      expect(await state()).toEqual([{ tables: 6, functions: 3, views: 1, settings: 7, source: 1, registry: 2, guid: 1 }]);
       expect(await grants(c)).toEqual(EXPECTED_GRANTS);
 
       // An empty catalogue loses nothing: the down needs no setting. A source system row that a model still names stays.
       const p = (await c.query<{ id: string }>(`INSERT INTO core.project (name) VALUES ('P') RETURNING id`)).rows[0]!.id;
       await c.query(`INSERT INTO bim.model (project_id, kind, name, source_system, external_id) VALUES ($1, 'site', 'M', 'autodesk_forma', 'f1')`, [p]);
       expect((await down()).applied).toEqual(FROM_0032);
-      expect(await state()).toEqual([{ tables: 0, functions: 0, settings: 0, source: 1, registry: 2, guid: 0 }]);
+      expect(await state()).toEqual([{ tables: 0, functions: 0, views: 0, settings: 0, source: 1, registry: 2, guid: 0 }]);
+      expect((await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' })).applied).toEqual(FROM_0032);
+
+      // An empty catalogue, but a level that holds a guid: the down would lose the guid, so it is refused too.
+      const b = (await c.query<{ id: string }>(`INSERT INTO core.building (project_id, name, source_system, external_id) VALUES ($1, 'B', 'bim', 'b1') RETURNING id`, [p])).rows[0]!.id;
+      const guidLevel = (
+        await c.query<{ id: string }>(
+          `INSERT INTO core.level (building_id, name, source_system, external_id, model_level_guid) VALUES ($1, 'L1', 'bim', 'l1', 'guid-1') RETURNING id`,
+          [b],
+        )
+      ).rows[0]!.id;
+      expect((await c.query(`SELECT 1 FROM bim.source_project`)).rowCount).toBe(0);
+      await expect(down()).rejects.toThrow(/would drop the whole model source catalogue/);
+      await c.query(`UPDATE core.level SET model_level_guid = NULL WHERE id = $1`, [guidLevel]);
+      expect((await down()).applied).toEqual(FROM_0032);
       expect((await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' })).applied).toEqual(FROM_0032);
 
       // Idempotent: roles.sql twice more leaves the same grants, and wider grants made by hand are taken back.
       await c.query(`GRANT INSERT, UPDATE, DELETE ON bim.source_item TO nexus_worker`);
-      await c.query(`GRANT SELECT, INSERT, UPDATE ON bim.source_project, bim.floor_plan TO nexus_api`);
+      await c.query(`GRANT SELECT, INSERT, UPDATE ON bim.source_project, bim.source_item, bim.floor_plan TO nexus_api`);
+      await c.query(`GRANT SELECT, INSERT, UPDATE ON ${API_VIEW} TO nexus_worker`);
       await c.query('SET ROLE nexus_migrator');
       await applyRoles(c);
       await applyRoles(c);

@@ -21,6 +21,8 @@ import { shortTx } from '../../db/tx.js';
  * - `signal` is checked before every transaction: after the leader lock is lost no further write starts.
  * - Nothing is deleted. A row the source no longer lists gets `missed_reads + 1` after a COMPLETE read, and
  *   `retired_at` when the count reaches `retireAfter`. A row that is listed again is live again, with 0.
+ * - Retirement goes DOWN in the same transaction: a retired project retires its items, versions, views, levels and
+ *   floor plan links; a retired folder or file retires what is below it. So `retired_at IS NULL` is true by itself.
  * - A row that did not change is not written: the caller compares in memory and sends only the differences.
  */
 
@@ -46,6 +48,10 @@ export interface StoredSourceItem {
   latest_version_no: number | null;
   missed_reads: number;
   retired_at: Date | null;
+  /** The start of the walk (one that takes more than one run) that listed this item. */
+  walk_seen_at: Date | null;
+  /** Folders: the start of the walk that read this folder's own contents to the end. */
+  walk_listed_at: Date | null;
 }
 
 export interface StoredSourceVersion {
@@ -67,6 +73,8 @@ export interface DueSourceProject {
   external_id: string;
   hub_external_id: string;
   region: string | null;
+  /** The start of a walk an earlier run could not finish; null when this run starts a new walk. */
+  walk_started_at: Date | null;
 }
 
 /** A live, tracked file of a live project, with what the connector needs to ask for its versions. */
@@ -112,6 +120,27 @@ function chunks<T>(rows: readonly T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < rows.length; i += size) out.push(rows.slice(i, i + size));
   return out;
+}
+
+/**
+ * Retires what hangs on the given files and folders, in the caller's transaction: the versions, views and levels of
+ * the files, and the floor plan links that name them. Nothing is deleted.
+ */
+async function retireBelowItems(
+  trx: Transaction<DB>,
+  itemIds: readonly string[],
+  at: Date,
+): Promise<void> {
+  if (itemIds.length === 0) return;
+  const ids = [...itemIds];
+  await sql`UPDATE bim.source_version SET retired_at = ${at}::timestamptz
+              WHERE source_item_id = ANY(${ids}::uuid[]) AND retired_at IS NULL`.execute(trx);
+  await sql`UPDATE bim.source_view SET retired_at = ${at}::timestamptz
+              WHERE source_item_id = ANY(${ids}::uuid[]) AND retired_at IS NULL`.execute(trx);
+  await sql`UPDATE bim.source_level SET retired_at = ${at}::timestamptz
+              WHERE source_item_id = ANY(${ids}::uuid[]) AND retired_at IS NULL`.execute(trx);
+  await sql`UPDATE bim.floor_plan SET retired_at = ${at}::timestamptz
+              WHERE source_item_id = ANY(${ids}::uuid[]) AND retired_at IS NULL`.execute(trx);
 }
 
 export class BimSourceStore {
@@ -245,61 +274,125 @@ export class BimSourceStore {
 
   /**
    * After a COMPLETE, non-empty project list: every live project that was not in it missed one more read, and is
-   * retired when that makes `retireAfter` in a row. Returns how many were retired.
+   * retired when that makes `retireAfter` in a row. A project that is retired takes its items, versions, views,
+   * levels and floor plan links with it, in the same transaction. Returns how many projects were retired.
    */
   async missProjects(seenIds: readonly string[], retireAfter: number, at: Date): Promise<number> {
-    const result = await this.tx((trx) =>
-      sql<{ retired: boolean }>`
+    return this.tx(async (trx) => {
+      const result = await sql<{ id: string; retired: boolean }>`
         UPDATE bim.source_project
            SET missed_reads = missed_reads + 1,
-               retired_at = CASE WHEN missed_reads + 1 >= ${retireAfter} THEN ${at}::timestamptz END
+               retired_at = CASE WHEN missed_reads + 1 >= ${retireAfter} THEN ${at}::timestamptz END,
+               walk_started_at = CASE WHEN missed_reads + 1 >= ${retireAfter} THEN NULL ELSE walk_started_at END
          WHERE source_system = ${this.sourceSystem}
            AND retired_at IS NULL
            AND NOT (id = ANY(${[...seenIds]}::uuid[]))
-        RETURNING retired_at IS NOT NULL AS retired`.execute(trx),
-    );
-    return result.rows.filter((r) => r.retired).length;
+        RETURNING id, retired_at IS NOT NULL AS retired`.execute(trx);
+      const retired = result.rows.filter((r) => r.retired).map((r) => r.id);
+      if (retired.length > 0) {
+        const items = await sql<{ id: string }>`
+          SELECT id FROM bim.source_item WHERE source_project_id = ANY(${retired}::uuid[])`.execute(
+          trx,
+        );
+        await sql`UPDATE bim.source_item SET retired_at = ${at}::timestamptz
+                    WHERE source_project_id = ANY(${retired}::uuid[]) AND retired_at IS NULL`.execute(
+          trx,
+        );
+        // Every item of the project, not only the ones retired now: nothing below a retired project stays live.
+        await retireBelowItems(
+          trx,
+          items.rows.map((r) => r.id),
+          at,
+        );
+      }
+      return retired.length;
+    });
   }
 
   /**
    * The live projects whose folder walk is due: one was asked for (`walk_requested_at`), none ran to its end yet,
-   * or the last one started before the current daily slot. Asked-for walks first, then the longest waiting.
+   * one is in progress (an earlier run was cut), the last one started before the current daily slot, or, for a
+   * project that feeds a Nexus project, before `linkedBefore` (Q524).
+   *
+   * ORDER (fairness, H1): the project a run worked on longest ago comes first, one never worked on before all.
+   * A walk that was cut has just been worked on, so it goes behind every other project that is due: one large
+   * project cannot keep the others waiting.
    */
-  dueProjects(slot: Date): Promise<DueSourceProject[]> {
+  dueProjects(slot: Date, linkedBefore: Date): Promise<DueSourceProject[]> {
     return this.tx((trx) =>
       trx
         .selectFrom('bim.source_project')
-        .select(['id', 'external_id', 'hub_external_id', 'region'])
+        .select(['id', 'external_id', 'hub_external_id', 'region', 'walk_started_at'])
         .where('source_system', '=', this.sourceSystem)
         .where('retired_at', 'is', null)
         .where((eb) =>
           eb.or([
             eb('walk_requested_at', 'is not', null),
+            eb('walk_started_at', 'is not', null),
             eb('last_walk_at', 'is', null),
             eb('last_walk_at', '<', slot),
+            eb.and([eb('project_id', 'is not', null), eb('last_walk_at', '<', linkedBefore)]),
           ]),
         )
+        .orderBy(sql`last_walk_attempt_at ASC NULLS FIRST`)
         .orderBy(sql`walk_requested_at ASC NULLS LAST`)
-        .orderBy(sql`last_walk_at ASC NULLS FIRST`)
         .orderBy('id')
         .execute(),
     );
   }
 
   /**
-   * A walk ran to its end (complete or not). A request made before the walk started is answered by it; one made
-   * while it ran stays, so the next run walks again.
+   * A walk ran to its end (complete or not): no walk is in progress any more. A request made before the walk
+   * started is answered by it; one made while it ran stays, so the next run walks again.
    */
-  async finishWalk(projectId: string, startedAt: Date, complete: boolean): Promise<void> {
+  async finishWalk(
+    projectId: string,
+    walkStartedAt: Date,
+    complete: boolean,
+    at: Date,
+  ): Promise<void> {
     await this.tx((trx) =>
       sql`
         UPDATE bim.source_project
-           SET last_walk_at = ${startedAt}::timestamptz,
+           SET last_walk_at = ${walkStartedAt}::timestamptz,
                last_walk_complete = ${complete},
-               walk_requested_at = CASE WHEN walk_requested_at <= ${startedAt}::timestamptz THEN NULL
+               walk_started_at = NULL,
+               last_walk_attempt_at = ${at}::timestamptz,
+               walk_requested_at = CASE WHEN walk_requested_at <= ${walkStartedAt}::timestamptz THEN NULL
                                         ELSE walk_requested_at END
          WHERE id = ${projectId}`.execute(trx),
     );
+  }
+
+  /**
+   * A walk was CUT (the budget or the run's time): what this run did is kept for the next one, in one transaction.
+   * The items it listed and the folders it read to the end get the walk's start as their mark, and the project
+   * says a walk is in progress and when it was last worked on. Rows that already carry the mark are not written.
+   */
+  async saveWalkProgress(
+    projectId: string,
+    walkStartedAt: Date,
+    seenIds: readonly string[],
+    listedIds: readonly string[],
+    at: Date,
+  ): Promise<void> {
+    await this.tx(async (trx) => {
+      if (seenIds.length > 0) {
+        await sql`UPDATE bim.source_item SET walk_seen_at = ${walkStartedAt}::timestamptz
+                    WHERE id = ANY(${[...seenIds]}::uuid[])
+                      AND walk_seen_at IS DISTINCT FROM ${walkStartedAt}::timestamptz`.execute(trx);
+      }
+      if (listedIds.length > 0) {
+        await sql`UPDATE bim.source_item SET walk_listed_at = ${walkStartedAt}::timestamptz
+                    WHERE id = ANY(${[...listedIds]}::uuid[])
+                      AND walk_listed_at IS DISTINCT FROM ${walkStartedAt}::timestamptz`.execute(
+          trx,
+        );
+      }
+      await sql`UPDATE bim.source_project
+                    SET walk_started_at = ${walkStartedAt}::timestamptz, last_walk_attempt_at = ${at}::timestamptz
+                  WHERE id = ${projectId}`.execute(trx);
+    });
   }
 
   // ---- folders and files -------------------------------------------------------------------------------------
@@ -320,6 +413,8 @@ export class BimSourceStore {
           'latest_version_no',
           'missed_reads',
           'retired_at',
+          'walk_seen_at',
+          'walk_listed_at',
         ])
         .where('source_project_id', '=', sourceProjectId)
         .execute(),
@@ -343,29 +438,50 @@ export class BimSourceStore {
   }
 
   /**
-   * After a COMPLETE, non-empty walk of the whole project: every live item that was not in it missed one more read.
-   * A file counts only among the file types the walk asked for (a walk says nothing about files of other types);
-   * folders always count. Returns how many were retired.
+   * After a COMPLETE, non-empty walk of the whole project: every live item that the walk did not list missed one
+   * more read, a folder or a file of ANY type (a file whose type is unknown, or no longer among the types the walk
+   * keeps, is not listed either). "Listed" is: by this run (`seenIds`), or by an earlier run of the same walk (the
+   * mark `walk_seen_at` equals `resumedWalk`). An item that is retired takes everything below it with it in the
+   * same transaction: the folders and files below a folder, and the versions, views, levels and floor plan links
+   * of the files. Returns how many items the miss count itself retired.
    */
   async missItems(
     sourceProjectId: string,
     seenIds: readonly string[],
-    fileTypes: readonly string[],
+    resumedWalk: Date | null,
     retireAfter: number,
     at: Date,
   ): Promise<number> {
-    const result = await this.tx((trx) =>
-      sql<{ retired: boolean }>`
+    return this.tx(async (trx) => {
+      const result = await sql<{ id: string; retired: boolean }>`
         UPDATE bim.source_item
            SET missed_reads = missed_reads + 1,
                retired_at = CASE WHEN missed_reads + 1 >= ${retireAfter} THEN ${at}::timestamptz END
          WHERE source_project_id = ${sourceProjectId}
            AND retired_at IS NULL
            AND NOT (id = ANY(${[...seenIds]}::uuid[]))
-           AND (kind = 'folder' OR file_type = ANY(${[...fileTypes]}::text[]))
-        RETURNING retired_at IS NOT NULL AS retired`.execute(trx),
-    );
-    return result.rows.filter((r) => r.retired).length;
+           AND (${resumedWalk}::timestamptz IS NULL OR walk_seen_at IS DISTINCT FROM ${resumedWalk}::timestamptz)
+        RETURNING id, retired_at IS NOT NULL AS retired`.execute(trx);
+      const retired = result.rows.filter((r) => r.retired).map((r) => r.id);
+      if (retired.length > 0) {
+        // Everything below the retired folders, however deep. UNION (not ALL) ends even on bad data.
+        const below = await sql<{ id: string }>`
+          WITH RECURSIVE below(id) AS (
+            SELECT i.id FROM bim.source_item i
+             WHERE i.source_project_id = ${sourceProjectId} AND i.parent_id = ANY(${retired}::uuid[])
+            UNION
+            SELECT i.id FROM bim.source_item i JOIN below b ON i.parent_id = b.id
+             WHERE i.source_project_id = ${sourceProjectId})
+          SELECT id FROM below`.execute(trx);
+        const belowIds = below.rows.map((r) => r.id);
+        if (belowIds.length > 0) {
+          await sql`UPDATE bim.source_item SET retired_at = ${at}::timestamptz
+                      WHERE id = ANY(${belowIds}::uuid[]) AND retired_at IS NULL`.execute(trx);
+        }
+        await retireBelowItems(trx, [...retired, ...belowIds], at);
+      }
+      return retired.length;
+    });
   }
 
   /** The live, tracked files of the live projects, in a fixed order (the version poll goes round in it). */

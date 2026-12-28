@@ -4,6 +4,7 @@ import type {
   SourceModelItem,
   SourceModelItemPage,
   SourceModelProject,
+  SourceModelProjectPage,
   SourceModelProjectRef,
   SourceModelVersion,
   SourceModelVersionList,
@@ -48,7 +49,8 @@ import {
  *
  * TWO RHYTHMS in one job. The job runs every `bim.source_poll_minutes`; each run does what is due:
  *   - once a day, from `bim.source_walk_hour_local` (Asia/Dubai): the project list, then the folder walk of every
- *     live project. A walk is also due at once when `walk_requested_at` is set, and for a project never walked;
+ *     live project. A project that feeds a Nexus project is walked again every `bim.source_linked_walk_hours`
+ *     (Q524). A walk is also due at once when `walk_requested_at` is set, and for a project never walked;
  *   - every run: the version list of every tracked file.
  * Between them run the steps of other tasks (`bim-source-steps.ts`).
  *
@@ -64,9 +66,13 @@ import {
  *   - A row that did not change is not written: the same run twice changes nothing.
  *
  * WHEN A RUN STOPS EARLY
- *   - The connector's request budget refused a call (`RequestBudgetExceededError`): that PART stops (the walks, or
- *     the version lists). The other parts still run, and the part goes on at the next run: a walk that was cut is
- *     not recorded as done, and the version poll remembers where it stopped.
+ *   - The connector WAITS for room in its request budget, up to about a minute and never longer than the run has
+ *     left (`setBudgetWait`). Only when room is further away does it refuse (`RequestBudgetExceededError`): that
+ *     PART stops (the walks, or the version lists). The other parts still run, and the part goes on at the next run.
+ *   - A WALK THAT IS CUT GOES ON, it does not start again (H1). The run keeps which items the walk listed and
+ *     which folders it read to the end (`saveWalkProgress`); the next run reads only the folders that are left. The
+ *     walk is complete when every folder was read over all its runs, and only then are misses counted. A cut
+ *     project goes behind the other due projects, so one large project never keeps the others from being walked.
  *   - The maximum run time was reached: every part stops, the run is recorded as `partial`.
  *   - The leader lock was lost or the worker shuts down: the run stops at once and writes nothing more.
  *   - One project's walk or one file's version list failed: it is counted, and the run goes on with the next one.
@@ -98,6 +104,13 @@ export interface BimSourceSyncOutcome {
   status: 'ok' | 'partial';
   details: BimSourceSyncDetails;
 }
+
+/** How long a request may wait for room in the budget: about a minute, and never more than the run has left. */
+const BUDGET_WAIT_MS = 60_000;
+/** Kept back from the run's time for the last writes of a run. */
+const RUN_RESERVE_MS = 5_000;
+/** One read of the source without the wait for budget room (a page with its retries). */
+const CALL_TIMEOUT_MS = 30_000;
 
 type Part = 'projects' | 'walks' | 'versions' | 'steps';
 type Stop = 'budget' | 'time_limit' | 'cancelled';
@@ -133,11 +146,12 @@ async function readPages<T extends { last: boolean }>(
   pages: AsyncIterable<T>,
   ctx: JobRunContext,
   onPage: (page: T) => Promise<void>,
+  callOptions: () => { timeoutMs: number },
 ): Promise<void> {
   const iterator = pages[Symbol.asyncIterator]();
   try {
     for (;;) {
-      const next = await ctx.call(() => iterator.next());
+      const next = await ctx.call(() => iterator.next(), callOptions());
       if (next.done) return;
       await onPage(next.value);
       if (next.value.last) return;
@@ -185,6 +199,17 @@ export async function runBimSourceSync(
     }
     budget.setShare(settings.budgetShare);
   }
+  /**
+   * Before every read of the source: the connector may wait for budget room for about a minute, bounded by what
+   * the run has left; the call's own timeout is that wait plus one read.
+   */
+  const callOptions = (): { timeoutMs: number } => {
+    const setWait = deps.source.setBudgetWait;
+    if (!setWait) return { timeoutMs: CALL_TIMEOUT_MS };
+    const wait = Math.max(0, Math.min(BUDGET_WAIT_MS, ctx.remainingMs() - RUN_RESERVE_MS));
+    setWait(wait);
+    return { timeoutMs: CALL_TIMEOUT_MS + wait };
+  };
   const cursorBefore = await store.loadCursor();
   const cursor: BimSourceCursor = { ...cursorBefore };
 
@@ -238,7 +263,7 @@ export async function runBimSourceSync(
     let reachedLast = false;
     let complete = false;
     let invalid = 0;
-    await readPages(connector.listProjects({ signal: ctx.signal }), ctx, async (page) => {
+    const onProjectPage = async (page: SourceModelProjectPage): Promise<void> => {
       details.calls += page.attempts;
       invalid += page.invalidRows;
       const inserts: BimSourceProjectWorkerInsert[] = [];
@@ -284,7 +309,11 @@ export async function runBimSourceSync(
         if (known.name !== want.name) set.name = want.name;
         if (known.region !== want.region) set.region = want.region;
         const revived = known.retired_at !== null;
-        if (revived) set.retired_at = null;
+        if (revived) {
+          // Listed again: live again, and its tree (retired with it) is read at once, which revives what is there.
+          set.retired_at = null;
+          set.walk_requested_at = startedAt;
+        }
         if (known.missed_reads !== 0) set.missed_reads = 0;
         if (Object.keys(set).length === 0) continue;
         updates.push({ id: known.id, set });
@@ -297,7 +326,13 @@ export async function runBimSourceSync(
         reachedLast = true;
         complete = page.complete;
       }
-    });
+    };
+    await readPages(
+      connector.listProjects({ signal: ctx.signal }),
+      ctx,
+      onProjectPage,
+      callOptions,
+    );
     counts.invalidRows += invalid;
     if (!reachedLast) {
       warnings.push({ code: 'projects_incomplete' });
@@ -329,137 +364,235 @@ export async function runBimSourceSync(
     }
   }
 
-  // ---- 2. the folder walks (daily, or when asked) ----------------------------------------------------------
+  // ---- 2. the folder walks (daily; linked projects every few hours; when asked; a cut walk goes on) ----------
 
+  /**
+   * One project's walk, or the next part of it. The walk is made of small walks of the connector: first the list of
+   * top folders (a walk one level deep), then one walk from each folder that this walk has not read to the end
+   * yet. A run that is cut keeps what it finished (`saveWalkProgress`), and the next run starts here again with
+   * `project.walk_started_at` set: folders an earlier run read to the end are not asked again, only the folders
+   * in them that are still open. Throws when the run must stop (budget, time, cancelled).
+   */
   const walkProject = async (
     project: DueSourceProject,
   ): Promise<'complete' | 'incomplete' | 'failed'> => {
-    const walkStartedAt = now();
-    const stored = new Map<string, StoredSourceItem>(
-      (await store.loadItems(project.id)).map((i) => [i.external_id, i]),
+    const resumed = project.walk_started_at !== null;
+    const walkStartedAt = project.walk_started_at ?? now();
+    const items = await store.loadItems(project.id);
+    const stored = new Map<string, StoredSourceItem>(items.map((i) => [i.external_id, i]));
+    const byId = new Map<string, StoredSourceItem>(items.map((i) => [i.id, i]));
+    const liveBefore = items.filter((i) => i.retired_at === null).length;
+    /** What earlier runs of THIS walk did: the mark is the walk's start. A mark of another walk means nothing. */
+    const marked = (mark: Date | null): boolean =>
+      resumed && mark !== null && mark.getTime() === walkStartedAt.getTime();
+    const seenBefore = new Set(items.filter((i) => marked(i.walk_seen_at)).map((i) => i.id));
+    const listedBefore = new Set(
+      items.filter((i) => i.kind === 'folder' && marked(i.walk_listed_at)).map((i) => i.id),
     );
-    const liveBefore = [...stored.values()].filter((i) => i.retired_at === null).length;
+    /** The folders an earlier run listed in a folder it read to the end: where this run goes on. */
+    const openBelow = new Map<string, StoredSourceItem[]>();
+    for (const item of items) {
+      if (item.kind !== 'folder' || item.parent_id === null || !seenBefore.has(item.id)) continue;
+      const list = openBelow.get(item.parent_id) ?? [];
+      list.push(item);
+      openBelow.set(item.parent_id, list);
+    }
+    /** This run: the items it listed, and the folders it read to the end. */
     const seen = new Set<string>();
-    let last: SourceModelItemPage | undefined;
+    const listed = new Set<string>();
     let invalid = 0;
+    let incomplete = false;
     const ref: SourceModelProjectRef = {
       externalId: project.external_id,
       hubExternalId: project.hub_external_id,
       ...(project.region !== null ? { region: project.region } : {}),
     };
-    try {
+
+    const onPage = async (page: SourceModelItemPage): Promise<void> => {
+      details.calls += page.attempts;
+      invalid += page.invalidRows;
+      const inserts: BimSourceItemWorkerInsert[] = [];
+      const updates: UpdateOf<BimSourceItemWorkerUpdate>[] = [];
+      for (const item of page.items) {
+        // A parent comes before its children, so it is known by now. A top folder has none.
+        const parent =
+          item.parentExternalId === undefined ? null : stored.get(item.parentExternalId);
+        const known = stored.get(item.externalId);
+        if (
+          !validItem(item) ||
+          parent === undefined ||
+          (parent !== null && parent.kind !== 'folder') ||
+          (known !== undefined && known.kind !== item.kind)
+        ) {
+          invalid += 1;
+          continue;
+        }
+        const isFile = item.kind === 'file';
+        const latest =
+          isFile && versionNumber(item.latestVersionNo) ? item.latestVersionNo : undefined;
+        const want = {
+          parent_id: parent?.id ?? null,
+          name: item.name,
+          path: item.path,
+          file_type: isFile ? optionalText(item.fileType, MAX_FILE_TYPE) : null,
+        };
+        if (!known) {
+          const id = randomUUID();
+          inserts.push({
+            id,
+            source_project_id: project.id,
+            external_id: item.externalId,
+            kind: item.kind,
+            ...want,
+            latest_version_no: latest ?? null,
+          });
+          const row: StoredSourceItem = {
+            id,
+            external_id: item.externalId,
+            kind: item.kind,
+            ...want,
+            latest_version_no: latest ?? null,
+            missed_reads: 0,
+            retired_at: null,
+            walk_seen_at: null,
+            walk_listed_at: null,
+          };
+          stored.set(item.externalId, row);
+          byId.set(id, row);
+          seen.add(id);
+          details.walks.seen += 1;
+          details.walks.inserted += 1;
+          continue;
+        }
+        if (!seen.has(known.id)) details.walks.seen += 1;
+        seen.add(known.id);
+        const set: BimSourceItemWorkerUpdate = {};
+        // A moved file keeps its id: only the folder above and the path change.
+        if (known.parent_id !== want.parent_id) set.parent_id = want.parent_id;
+        if (known.name !== want.name) set.name = want.name;
+        if (known.path !== want.path) set.path = want.path;
+        if (known.file_type !== want.file_type) set.file_type = want.file_type;
+        // The newest version is moved on only by a listing that carries it.
+        if (latest !== undefined && known.latest_version_no !== latest)
+          set.latest_version_no = latest;
+        const revived = known.retired_at !== null;
+        if (revived) set.retired_at = null;
+        if (known.missed_reads !== 0) set.missed_reads = 0;
+        if (Object.keys(set).length === 0) continue;
+        updates.push({ id: known.id, set });
+        Object.assign(known, want, { missed_reads: 0, retired_at: null });
+        if (latest !== undefined) known.latest_version_no = latest;
+        if (revived) details.walks.revived += 1;
+        else details.walks.updated += 1;
+      }
+      await store.writeItems(inserts, updates);
+      for (const externalId of page.completedFolders) {
+        const folder = stored.get(externalId);
+        if (folder?.kind === 'folder') listed.add(folder.id);
+      }
+    };
+    /** One walk of the connector, to its last page. Returns that page. */
+    const read = async (
+      from: StoredSourceItem | undefined,
+      maxDepth: number,
+    ): Promise<SourceModelItemPage | undefined> => {
+      let last: SourceModelItemPage | undefined;
       await readPages(
-        connector.walkFolders(ref, undefined, {
-          signal: ctx.signal,
-          maxDepth: settings.maxDepth,
-          fileTypes: settings.fileTypes,
-        }),
+        connector.walkFolders(
+          ref,
+          from ? { folderExternalId: from.external_id, path: from.path } : undefined,
+          { signal: ctx.signal, maxDepth, fileTypes: settings.fileTypes },
+        ),
         ctx,
         async (page) => {
-          details.calls += page.attempts;
-          invalid += page.invalidRows;
-          const inserts: BimSourceItemWorkerInsert[] = [];
-          const updates: UpdateOf<BimSourceItemWorkerUpdate>[] = [];
-          for (const item of page.items) {
-            // A parent comes before its children, so it is known by now. A top folder has none.
-            const parent =
-              item.parentExternalId === undefined ? null : stored.get(item.parentExternalId);
-            const known = stored.get(item.externalId);
-            if (
-              !validItem(item) ||
-              parent === undefined ||
-              (parent !== null && parent.kind !== 'folder') ||
-              (known !== undefined && known.kind !== item.kind)
-            ) {
-              invalid += 1;
-              continue;
-            }
-            const isFile = item.kind === 'file';
-            const latest =
-              isFile && versionNumber(item.latestVersionNo) ? item.latestVersionNo : undefined;
-            const want = {
-              parent_id: parent?.id ?? null,
-              name: item.name,
-              path: item.path,
-              file_type: isFile ? optionalText(item.fileType, MAX_FILE_TYPE) : null,
-            };
-            if (!known) {
-              const id = randomUUID();
-              inserts.push({
-                id,
-                source_project_id: project.id,
-                external_id: item.externalId,
-                kind: item.kind,
-                ...want,
-                latest_version_no: latest ?? null,
-              });
-              stored.set(item.externalId, {
-                id,
-                external_id: item.externalId,
-                kind: item.kind,
-                ...want,
-                latest_version_no: latest ?? null,
-                missed_reads: 0,
-                retired_at: null,
-              });
-              seen.add(id);
-              details.walks.seen += 1;
-              details.walks.inserted += 1;
-              continue;
-            }
-            if (!seen.has(known.id)) details.walks.seen += 1;
-            seen.add(known.id);
-            const set: BimSourceItemWorkerUpdate = {};
-            // A moved file keeps its id: only the folder above and the path change.
-            if (known.parent_id !== want.parent_id) set.parent_id = want.parent_id;
-            if (known.name !== want.name) set.name = want.name;
-            if (known.path !== want.path) set.path = want.path;
-            if (known.file_type !== want.file_type) set.file_type = want.file_type;
-            // The newest version is moved on only by a listing that carries it.
-            if (latest !== undefined && known.latest_version_no !== latest)
-              set.latest_version_no = latest;
-            const revived = known.retired_at !== null;
-            if (revived) set.retired_at = null;
-            if (known.missed_reads !== 0) set.missed_reads = 0;
-            if (Object.keys(set).length === 0) continue;
-            updates.push({ id: known.id, set });
-            Object.assign(known, want, { missed_reads: 0, retired_at: null });
-            if (latest !== undefined) known.latest_version_no = latest;
-            if (revived) details.walks.revived += 1;
-            else details.walks.updated += 1;
-          }
-          await store.writeItems(inserts, updates);
+          await onPage(page);
           if (page.last) last = page;
         },
+        callOptions,
       );
+      return last;
+    };
+    /** How deep a folder is: a top folder is 1. */
+    const depthOf = (folder: StoredSourceItem): number => {
+      let depth = 1;
+      let above = folder.parent_id === null ? undefined : byId.get(folder.parent_id);
+      while (above !== undefined && depth <= settings.maxDepth) {
+        depth += 1;
+        above = above.parent_id === null ? undefined : byId.get(above.parent_id);
+      }
+      return depth;
+    };
+
+    try {
+      // The list of top folders, one level deep. It is whole when it reached its last page with no row dropped and
+      // nothing but the depth limit cut it (the connector says `max_depth` because the folders are not opened).
+      const before = seen.size;
+      const top = await read(undefined, 1);
+      const topWhole =
+        top !== undefined &&
+        invalid === 0 &&
+        (top.complete || top.incompleteReason === 'max_depth');
+      if (!topWhole) incomplete = true;
+      const queue: StoredSourceItem[] = [];
+      if (seen.size > before) {
+        for (const id of seen) {
+          const item = byId.get(id);
+          if (item?.kind === 'folder' && item.parent_id === null) queue.push(item);
+        }
+      }
+      for (let folder = queue.shift(); folder !== undefined; folder = queue.shift()) {
+        if (listed.has(folder.id)) continue;
+        if (listedBefore.has(folder.id)) {
+          // An earlier run read this folder to the end: go on with the folders in it.
+          queue.push(...(openBelow.get(folder.id) ?? []));
+          continue;
+        }
+        const depth = depthOf(folder);
+        if (depth >= settings.maxDepth) {
+          // A folder on the last level is listed and not opened: the walk is not complete.
+          incomplete = true;
+          continue;
+        }
+        if (ctx.signal.aborted) throw ctx.signal.reason;
+        const last = await read(folder, settings.maxDepth - depth);
+        if (last?.complete !== true) incomplete = true;
+      }
     } catch (error) {
       counts.invalidRows += invalid;
-      if (stopOf(error, ctx)) throw error;
+      const stop = stopOf(error, ctx);
+      if (stop) {
+        // Cut: what this run finished is kept, and the walk goes on at a later run. A cancelled run writes nothing.
+        if (stop !== 'cancelled') {
+          await closing.saveWalkProgress(project.id, walkStartedAt, [...seen], [...listed], now());
+        }
+        throw error;
+      }
       deps.onError?.('walk', error);
-      await store.finishWalk(project.id, walkStartedAt, false);
+      await store.finishWalk(project.id, walkStartedAt, false, now());
       return 'failed';
     }
     counts.invalidRows += invalid;
-    const complete = last?.complete === true && invalid === 0;
+    const complete = !incomplete && invalid === 0;
     if (complete) {
-      if (seen.size === 0) {
+      if (seen.size + seenBefore.size === 0) {
         if (liveBefore > 0) emptyReads.walks += 1;
       } else if (retireAfter !== null) {
         details.walks.retired += await store.missItems(
           project.id,
           [...seen],
-          settings.fileTypes,
+          resumed ? walkStartedAt : null,
           retireAfter,
           startedAt,
         );
       }
     }
-    await store.finishWalk(project.id, walkStartedAt, complete);
+    await store.finishWalk(project.id, walkStartedAt, complete, now());
     return complete ? 'complete' : 'incomplete';
   };
 
   if (!mustStop('walks')) {
-    const due = await store.dueProjects(slot);
+    const linkedBefore = new Date(startedAt.getTime() - settings.linkedWalkHours * 3_600_000);
+    const due = await store.dueProjects(slot, linkedBefore);
     details.walks.due = due.length;
     let ended = 0;
     for (const project of due) {
@@ -473,7 +606,7 @@ export async function runBimSourceSync(
       } catch (error) {
         const stop = stopOf(error, ctx);
         if (!stop) throw error;
-        // Cut: the walk is not recorded, so this project is first in line at the next run.
+        // Cut: the walk's progress is kept, and this project goes behind the others that are due.
         stopped(stop, 'walks', error);
         break;
       }
@@ -636,18 +769,20 @@ export async function runBimSourceSync(
       }
       let list: SourceModelVersionList;
       try {
-        list = await ctx.call((signal) =>
-          connector.listVersions(
-            {
-              externalId: file.external_id,
-              project: {
-                externalId: file.project_external_id,
-                hubExternalId: file.hub_external_id,
-                ...(file.region !== null ? { region: file.region } : {}),
+        list = await ctx.call(
+          (signal) =>
+            connector.listVersions(
+              {
+                externalId: file.external_id,
+                project: {
+                  externalId: file.project_external_id,
+                  hubExternalId: file.hub_external_id,
+                  ...(file.region !== null ? { region: file.region } : {}),
+                },
               },
-            },
-            { signal },
-          ),
+              { signal },
+            ),
+          callOptions(),
         );
       } catch (error) {
         const stop = stopOf(error, ctx);
@@ -662,7 +797,7 @@ export async function runBimSourceSync(
         lastDone = file.id;
         continue;
       }
-      details.calls += 1;
+      details.calls += list.attempts ?? 1;
       await applyVersions(file, list);
       details.versions.read += 1;
       ended += 1;

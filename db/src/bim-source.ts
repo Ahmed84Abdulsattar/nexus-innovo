@@ -27,7 +27,8 @@ export type BimSourceProjectWorkerInsert = Pick<
 >;
 /**
  * What the source can change, the link to a Nexus project (by a key of the source, never by a similar name), the walk
- * bookkeeping (`last_walk_at` and `last_walk_complete` are set together), the miss count and `retired_at`.
+ * bookkeeping (`last_walk_at` and `last_walk_complete` are set together; `walk_started_at` and `last_walk_attempt_at`
+ * belong to a walk that takes more than one run), the miss count and `retired_at`.
  */
 export type BimSourceProjectWorkerUpdate = Pick<
   Updateable<BimSourceProject>,
@@ -39,6 +40,8 @@ export type BimSourceProjectWorkerUpdate = Pick<
   | 'walk_requested_at'
   | 'last_walk_at'
   | 'last_walk_complete'
+  | 'walk_started_at'
+  | 'last_walk_attempt_at'
   | 'missed_reads'
   | 'retired_at'
 >;
@@ -50,10 +53,22 @@ export type BimSourceItemWorkerInsert = Pick<
 > & {
   kind: 'folder' | 'file';
 };
-/** A move changes `parent_id` and `path`. `tracked` is set by the worker's own rule (files only). */
+/**
+ * A move changes `parent_id` and `path`. `tracked` is set by the worker's own rule (files only). `walk_seen_at` and
+ * `walk_listed_at` are the marks of a walk that takes more than one run.
+ */
 export type BimSourceItemWorkerUpdate = Pick<
   Updateable<BimSourceItem>,
-  'parent_id' | 'name' | 'path' | 'file_type' | 'latest_version_no' | 'tracked' | 'missed_reads' | 'retired_at'
+  | 'parent_id'
+  | 'name'
+  | 'path'
+  | 'file_type'
+  | 'latest_version_no'
+  | 'tracked'
+  | 'walk_seen_at'
+  | 'walk_listed_at'
+  | 'missed_reads'
+  | 'retired_at'
 >;
 
 /** A version of a file. `has_derivative` and `derivative_state` are read from the source, never requested. */
