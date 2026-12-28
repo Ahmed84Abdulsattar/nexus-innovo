@@ -46,15 +46,19 @@ describe('plan checks', () => {
         scan(2),
       ]),
     ).toEqual([]);
-    // A SubPlan that is not hashed runs once per row: counted.
-    expect(
-      repeatedProjectScans([
-        '  ->  Seq Scan on asset_project_period pp  (actual time=0.1..9.0 rows=20000 loops=1)',
-        '        Filter: ((SubPlan 2) IS TRUE)',
-        '        SubPlan 2',
-        scan(20040),
-      ]),
-    ).toHaveLength(1);
+    // A SubPlan that is not hashed (written here in the shape PostgreSQL 16 prints it): the projects are scanned
+    // once into a Materialize, and that copy is walked once per period. The Materialize is what is counted.
+    const notHashed = [
+      '  ->  Seq Scan on asset_project_period pp  (cost=0.00..178117.00 rows=10000 width=48) (actual time=0.031..412.118 rows=20000 loops=1)',
+      '        Filter: ((project_id IS NOT NULL) AND ((SubPlan 1) IS TRUE))',
+      '        Rows Removed by Filter: 40',
+      '        SubPlan 1',
+      '          ->  Materialize  (cost=0.00..17.65 rows=510 width=16) (actual time=0.000..0.009 rows=255 loops=20040)',
+      '                ->  Seq Scan on project lp  (cost=0.00..15.10 rows=510 width=16) (actual time=0.004..0.060 rows=510 loops=1)',
+    ];
+    const found2 = repeatedProjectScans(notHashed);
+    expect(found2).toHaveLength(1);
+    expect(found2[0]).toMatch(/^-> {2}Materialize .* loops=20040\)$/);
   });
 
   it('reads the shared buffers of the whole statement: hit, read, or both', () => {

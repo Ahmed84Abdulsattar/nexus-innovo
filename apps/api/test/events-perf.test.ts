@@ -227,6 +227,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
     expect(buffers, `${name}: shared buffers`).toBeLessThan(MAX_UNREAD_COUNT_BUFFERS);
     expect(repeatedPeriodScans(plan), `${name}: the periods are read once per event`).toEqual([]);
     expect(repeatedProjectScans(plan), `${name}: the projects are read once per event`).toEqual([]);
+    // The live projects are a hash read once (event-scope.ts, `inLiveProject`), never a join.
+    expect(plan.join('\n'), `${name}: the live projects are a hashed SubPlan`).toContain(
+      'hashed SubPlan',
+    );
   }
 
   /**
@@ -421,9 +425,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
          SELECT e.id FROM events.event e
            JOIN core.asset_project_period pp ON pp.asset_id = e.asset_id
                 AND e.occurred_at >= pp.valid_from AND (pp.valid_to IS NULL OR e.occurred_at < pp.valid_to)
-           JOIN core.project pr ON pr.id = pp.project_id
           WHERE e.occurred_at >= $1::timestamptz AND e.occurred_at < $2::timestamptz
-            AND e.category = ANY($3::text[]) AND pr.retired_at IS NULL
+            AND e.category = ANY($3::text[])
+            AND (pp.project_id IN (SELECT lp.id FROM core.project lp WHERE lp.retired_at IS NULL)) IS TRUE
           ORDER BY e.occurred_at DESC, e.id DESC LIMIT 51`,
         [from, to, ['no-such-category']],
       )
@@ -638,6 +642,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(`event APIs on ${EVENTS} eve
     const plan = await explain(name, statement);
     expect(repeatedPeriodScans(plan), name).toEqual([]);
     expect(repeatedProjectScans(plan), name).toEqual([]);
+    expect(plan.join('\n'), name).toContain('hashed SubPlan');
     await checkUnreadCountPlan(
       'unread count, leadership, 3,000 unread events of a retired project in 7 days',
       'leadership',
