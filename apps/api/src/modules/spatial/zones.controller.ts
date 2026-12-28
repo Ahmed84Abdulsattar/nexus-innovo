@@ -24,7 +24,9 @@ export class ZonesController {
   /**
    * Zones with their boundaries as stored; `boundary` null = no outline. 404 when the project is not in scope, is
    * retired or does not exist, and while the feature flag `project.bim` is off. 422 for `scope=level` without
-   * `levelId`, `scope=site` with one, or an unknown query key.
+   * `levelId`, `scope=site` with one, or an unknown query key. The order is Nest's: the guards first (401, and
+   * 404 for a project out of scope), then the query (422), then this handler's check of the project and its flag
+   * (404). So a bad query on a project in the caller's scope whose flag is off is 422, not 404.
    */
   @RequirePermission('project.read')
   @Get('zones')

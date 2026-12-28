@@ -10,6 +10,7 @@ import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
 import { projectModuleIsOpen } from '../../common/db/project-gate.js';
+import { clipOrNull } from '../../common/text/clip-text.js';
 
 export const ZONES_REPOSITORY = Symbol('ZONES_REPOSITORY');
 
@@ -30,9 +31,6 @@ export interface ZonesRepository {
    */
   zones(access: AccessContext, projectId: string, filter: ZoneListQuery): Promise<Zone[] | null>;
 }
-
-/** Longest `kind` the answer takes (the schema bound), so one over-long stored word cannot fail the whole list. */
-const KIND_MAX = 600;
 
 /**
  * The stored boundary when it is what the contract names: a GeoJSON object of type Polygon or MultiPolygon. The
@@ -93,7 +91,8 @@ export class PostgresZonesRepository implements ZonesRepository {
     return rows.map((r): Zone => ({
       id: r.id,
       name: r.name,
-      kind: r.kind === null ? null : r.kind.slice(0, KIND_MAX),
+      // Cut to the schema's bound, so one over-long stored word cannot fail the whole list.
+      kind: clipOrNull(r.kind),
       levelId: r.level_id,
       buildingId: r.building_id,
       boundary: boundaryOf(r.boundary),

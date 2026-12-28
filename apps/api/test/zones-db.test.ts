@@ -202,6 +202,22 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('zones read on PostgreSQL (P
     }
   });
 
+  it('checks the query before the project and its flag, and after the scope: 422 with the flag off, 404 out of scope', async () => {
+    // Out of scope: the guard answers first, whatever the query is.
+    const outOfScope = await t.get(url(B, '?scope=building'), 'project_manager');
+    expect(outOfScope.statusCode).toBe(404);
+    // In scope with the module off: the query is checked before the handler looks at the project and the flag.
+    await setSiteLayoutFlag(admin, false);
+    try {
+      const bad = await t.get(url(A, '?scope=building'), 'project_manager');
+      expect(bad.statusCode).toBe(422);
+      expect(bad.headers['cache-control']).toBe('no-store');
+      expect((await t.get(url(A), 'project_manager')).statusCode).toBe(404);
+    } finally {
+      await setSiteLayoutFlag(admin, true);
+    }
+  });
+
   it('never shows a zone of another project', async () => {
     const text = (await t.get(url(A))).body;
     for (const key of ['bZone', 'bLevel', 'retired', 'onGoneLevel', 'inGoneBuilding'] as const) {
