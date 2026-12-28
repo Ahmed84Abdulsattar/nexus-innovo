@@ -3,6 +3,8 @@ packages:
   - packages/*
   - packages/connectors/*
   - db
+  # P2-60: developer tools that are never deployed (docs/05)
+  - tools/*
 
 # One place for shared dependency versions. Renovate proposes upgrades.
 catalog:

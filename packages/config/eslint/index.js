@@ -34,9 +34,13 @@ export default tseslint.config(
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
     },
   },
-  { files: ['apps/web/**'], languageOptions: { globals: { ...globals.browser } } },
+  // Browser code: the web app, and the page of the model bench (P2-60, a developer tool).
   {
-    ignores: ['apps/web/**'],
+    files: ['apps/web/**', 'tools/model-bench/web/**'],
+    languageOptions: { globals: { ...globals.browser } },
+  },
+  {
+    ignores: ['apps/web/**', 'tools/model-bench/web/**'],
     languageOptions: { globals: { ...globals.node } },
   },
   {

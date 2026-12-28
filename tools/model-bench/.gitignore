@@ -1,0 +1,5 @@
+# P2-60: model files are never committed (they are downloaded or given by path), nor is anything made from them.
+models/
+out/
+.cli-build/
+dist/
