@@ -291,8 +291,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await admin.connect();
       adminPool = new pg.Pool({ connectionString: testDb.adminUrl, max: 4 });
       // DROP DATABASE ... WITH (FORCE) ends every session of the test database. An idle client of this pool that is
-      // still closing then gets 57P01, and a pool without an 'error' listener throws it as an uncaught error.
-      adminPool.on('error', () => undefined);
+      // still closing then gets 57P01, and a pool without an 'error' listener throws it as an uncaught error. The
+      // listener logs, so any other error of an idle client is still seen.
+      adminPool.on('error', (error) => {
+        console.warn(`adminPool: idle client error: ${error.message}`);
+      });
       db = createDatabase({
         url: testDb.adminUrl,
         applicationName: 'd21-06f-worker',
