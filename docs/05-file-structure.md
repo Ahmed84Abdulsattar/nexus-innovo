@@ -157,7 +157,9 @@ nexus/
 │   │   │   │   │                     # project-gate.ts: the first read of a phase 2 module route (project in scope and feature flag on, else 404)
 │   │   │   │   ├── http/             # problem+json filter (problem-json.filter.ts), field-error.ts (a 422 that names its field, Q114), ProblemDetails DTO,
 │   │   │   │   │                     # configure-app.ts (the /v1 prefix, shared by main, generator and tests),
-│   │   │   │   │                     # conditional-get.ts (@ConditionalGet: ETag, 304, private no-cache; P2-09)
+│   │   │   │   │                     # conditional-get.ts (@ConditionalGet: ETag, 304, private no-cache; P2-09),
+│   │   │   │   │                     # compression.ts (Brotli or gzip on answers of 1 kB or more; @NoCompression for a route that answers a secret; P2-COMPRESS),
+│   │   │   │   │                     # route-marker.ts (the route config keys of those two decorators; refuses both on one handler)
 │   │   │   │   ├── audit/            # AuditWriter (the one writer of audit.log, used by auth and modules), typed events, secret redaction; the read endpoint is modules/audit/
 │   │   │   │   ├── paging/           # cursor paging helpers
 │   │   │   │   ├── text/             # clip-text.ts (P2-03): cut stored text to an answer's bound, never half a surrogate pair

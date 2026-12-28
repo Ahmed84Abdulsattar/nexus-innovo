@@ -1,7 +1,15 @@
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
 import { buildingListSchema, modelListSchema, type Building } from '@nexus/shared';
+import {
+  brotliCompressSync,
+  brotliDecompressSync,
+  constants,
+  gunzipSync,
+  gzipSync,
+} from 'node:zlib';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { BROTLI_QUALITY, GZIP_LEVEL } from '../src/common/http/compression.js';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
 import { sharedBuffers } from './helpers/plan-checks.js';
 import {
@@ -250,6 +258,105 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(bytes, `${label}: the size of the answer`).toBeLessThan(MAX_ANSWER_BYTES);
     });
 
+    // P2-COMPRESS: what compression saves on the wire and what it costs. Three figures for each encoding: the bytes
+    // sent, the whole request (the three are taken in turn, so a slow moment of the machine falls on all of them),
+    // and the compression alone on the same bytes, which is the processor time it adds.
+    const measureEncodings = async (
+      route: string,
+      label: string,
+      fraction: number,
+    ): Promise<void> => {
+      const url = `/v1/projects/${target}/${route}`;
+      const send = (encoding: string) =>
+        t.app.inject({
+          method: 'GET',
+          url,
+          headers: {
+            authorization: `Bearer ${t.tokens['admin']}`,
+            ...(encoding === 'identity' ? {} : { 'accept-encoding': encoding }),
+          },
+        });
+      const encodings = ['identity', 'gzip', 'br'] as const;
+      const decode = { identity: (b: Buffer) => b, gzip: gunzipSync, br: brotliDecompressSync };
+      const plain = (await send('identity')).rawPayload;
+      const bytes: Record<string, number> = {};
+      const samples: Record<string, number[]> = { identity: [], gzip: [], br: [] };
+      for (const encoding of encodings) for (let i = 0; i < 5; i++) await send(encoding); // warm up
+      for (let i = 0; i < RUNS; i++) {
+        for (const encoding of encodings) {
+          const start = performance.now();
+          const res = await send(encoding);
+          samples[encoding]!.push(performance.now() - start);
+          expect(res.statusCode).toBe(200);
+          if (i > 0) continue;
+          expect(res.headers['content-encoding']).toBe(
+            encoding === 'identity' ? undefined : encoding,
+          );
+          expect(decode[encoding](res.rawPayload).equals(plain)).toBe(true);
+          bytes[encoding] = res.rawPayload.length;
+        }
+      }
+
+      const brotli = (quality: number) => (): Buffer =>
+        brotliCompressSync(plain, { params: { [constants.BROTLI_PARAM_QUALITY]: quality } });
+      const alone = (work: () => Buffer): { p95: number; bytes: number } => {
+        const times: number[] = [];
+        let size = 0;
+        for (let i = 0; i < RUNS; i++) {
+          const start = performance.now();
+          size = work().length;
+          times.push(performance.now() - start);
+        }
+        return { p95: p95(times), bytes: size };
+      };
+      const cpu = {
+        gzip: alone(() => gzipSync(plain, { level: GZIP_LEVEL })),
+        br: alone(brotli(BROTLI_QUALITY)),
+      };
+      const other = [4, 5, 6, 11]
+        .map((q) => {
+          const r = alone(brotli(q));
+          return `q${q} ${r.bytes} B / ${r.p95.toFixed(1)} ms`;
+        })
+        .join(', ');
+
+      const base = p95(samples['identity']!);
+      report.push(`  ${label}, bytes on the wire and time (ms) by encoding:`);
+      for (const encoding of encodings) {
+        const s = samples[encoding]!;
+        const share = ((100 * bytes[encoding]!) / plain.length).toFixed(1);
+        const added =
+          encoding === 'identity'
+            ? ''
+            : `  request p95 ${(p95(s) - base >= 0 ? '+' : '') + (p95(s) - base).toFixed(1)}` +
+              `  compression alone p95 ${cpu[encoding].p95.toFixed(1)}`;
+        report.push(
+          `    ${encoding.padEnd(9)} ${String(bytes[encoding]).padStart(7)} B (${share.padStart(5)}%)  p50 ${[...s].sort((a, b) => a - b)[RUNS / 2]?.toFixed(1)}  p95 ${p95(s).toFixed(1)}${added}`,
+        );
+      }
+      report.push(`    brotli by quality, compression alone (bytes / p95): ${other}`);
+
+      for (const encoding of ['gzip', 'br'] as const) {
+        expect(bytes[encoding], encoding).toBeLessThan(plain.length / fraction);
+        expect(p95(samples[encoding]!), encoding).toBeLessThan(P95_LIMIT_MS);
+      }
+      expect(bytes['br']).toBeLessThanOrEqual(bytes['gzip']!);
+    };
+
+    it.each([
+      ['buildings', 3],
+      ['models', 2],
+    ] as const)(
+      '%s: br and gzip send less than 1/%i of the bytes, still within the limit',
+      (route, fraction) =>
+        measureEncodings(
+          route,
+          route === 'buildings' ? `buildings, ${OUTLINE_POINTS} points` : route,
+          fraction,
+        ),
+      120_000,
+    );
+
     it.each([
       ['buildings', 2],
       ['models', 1],
@@ -278,6 +385,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(p95Ms).toBeLessThan(P95_LIMIT_MS);
         expect(bytes, `${label}: the size of the answer`).toBeLessThan(MAX_WORST_ANSWER_BYTES);
       });
+
+      it(
+        'buildings: br and gzip send less than 1/3 of the bytes, still within the limit',
+        () => measureEncodings('buildings', `buildings, ${WORST_OUTLINE_POINTS} points`, 3),
+        120_000,
+      );
 
       it('buildings: still 2 statements, each by index and within the page budget', () =>
         checkPlans('buildings', 2, `buildings, ${WORST_OUTLINE_POINTS} points`));

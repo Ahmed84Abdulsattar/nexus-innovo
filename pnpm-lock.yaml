@@ -179,6 +179,9 @@ catalogs:
     '@eslint/js':
       specifier: ^9.39.5
       version: 9.39.5
+    '@fastify/compress':
+      specifier: ^9.4.2
+      version: 9.4.2
     '@fastify/cors':
       specifier: ^11.3.0
       version: 11.3.0
@@ -452,6 +455,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@fastify/compress':
+        specifier: 'catalog:'
+        version: 9.4.2
       '@fastify/cors':
         specifier: 'catalog:'
         version: 11.3.0
@@ -1396,6 +1402,9 @@ packages:
 
   '@fastify/ajv-compiler@4.0.6':
     resolution: {integrity: sha512-NtuzM0SfaMJbGlnjr9LWQUN5LzgSrbB8tf/wRZNas+4E1O/Nmzl53e7ruT61HDZyRCJGC6FxIogmNZO1c5ETBA==}
+
+  '@fastify/compress@9.4.2':
+    resolution: {integrity: sha512-jPL7ibSB/DUAnGvO0yf7QjZsp4Z1hWus2+RirQC2qTYtzfJouUslaDzjUgFwRJbDOBEPfpgdDjOZ+uAjnk41qg==}
 
   '@fastify/cors@11.3.0':
     resolution: {integrity: sha512-ggQGua+xHv1MvePbPr0v//xLYEsCXbWspquXCJS9Ot5YoRXq8J8ZWzHnxDBVnbtXosvistXo6LtNzOJswf64Fw==}
@@ -6722,6 +6731,12 @@ snapshots:
       ajv: 8.20.0
       ajv-formats: 3.0.1(ajv@8.20.0)
       fast-uri: 4.2.3
+
+  '@fastify/compress@9.4.2':
+    dependencies:
+      '@fastify/accept-negotiator': 2.1.1
+      fastify-plugin: 6.0.0
+      mime-db: 1.52.0
 
   '@fastify/cors@11.3.0':
     dependencies:

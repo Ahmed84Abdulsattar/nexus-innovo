@@ -137,6 +137,11 @@ const envSchema = z
       blankToUndefined,
       z.coerce.number().int().min(1024).max(50_000_000).default(1_048_576),
     ),
+    /**
+     * Whether the API compresses its answers (compression.ts). `off` only when something in front of the API
+     * is set to compress them instead (Q580): one place compresses, never both.
+     */
+    RESPONSE_COMPRESSION: z.preprocess(blankToUndefined, z.enum(['on', 'off']).default('on')),
     // Whitespace-only counts as unset, so it cannot satisfy the required-outside-local check.
     TRUST_PROXY: z.preprocess(
       (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
@@ -280,6 +285,8 @@ export interface AppConfig {
     /** Exact origins CORS answers for. Empty means no cross-origin browser access. */
     corsOrigins: string[];
     bodyLimitBytes: number;
+    /** Brotli or gzip on answers of 1 kB or more (`RESPONSE_COMPRESSION`, default on). */
+    compression: boolean;
     /** Fastify trustProxy: how the client address is read from X-Forwarded-For. */
     trustProxy: TrustProxy;
     rateLimit: { userPerMinute: number; ipPerMinute: number };
@@ -346,6 +353,7 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
             : []
           : parseOrigins(e.CORS_ALLOWED_ORIGINS, e.APP_ENV).origins,
       bodyLimitBytes: e.BODY_LIMIT_BYTES,
+      compression: e.RESPONSE_COMPRESSION === 'on',
       trustProxy: parseTrustProxy(e.TRUST_PROXY).value,
       rateLimit: {
         userPerMinute: e.RATE_LIMIT_USER_PER_MINUTE,

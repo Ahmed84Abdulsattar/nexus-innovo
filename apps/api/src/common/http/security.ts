@@ -5,6 +5,7 @@ import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fa
 import type { AppConfig } from '../../config/env.js';
 import { IpRateLimiter, sanitizeClientIp } from '../rate-limit/rate-limit.js';
 import { DOCS_PATH } from '../../openapi/setup.js';
+import { applyCompression } from './compression.js';
 import { applyConditionalGet } from './conditional-get.js';
 
 /**
@@ -95,6 +96,10 @@ export async function applySecurity(app: NestFastifyApplication, config: AppConf
   // The ETag and the 304 of the reads marked @ConditionalGet (conditional-get.ts). Here, so that main.ts and every
   // test app get it with the same call.
   applyConditionalGet(app);
+
+  // Brotli or gzip for answers of 1 kB or more (compression.ts), unless RESPONSE_COMPRESSION=off. Its hook runs after the one above whatever the
+  // order here, so the ETag is that of the bytes before compression.
+  if (config.http.compression) await applyCompression(app);
 
   // Per-address flood guard, before routing, body parsing and any guard, so it also covers unknown
   // paths, oversized bodies and bad tokens. The thrown 429 goes through ProblemJsonFilter.

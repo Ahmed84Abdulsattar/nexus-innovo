@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
 import { buildingListSchema, modelListSchema, type Building, type Model } from '@nexus/shared';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
@@ -951,6 +952,82 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       } finally {
         await admin.query(`UPDATE core.level SET name = 'L02' WHERE id = $1`, [id['alphaL2']]);
       }
+    });
+
+    // P2-COMPRESS (docs/10 "Compression"). The rules themselves are in compression.test.ts; this is the real route.
+    it('the buildings are compressed with br or gzip on request, with one ETag for all three', async () => {
+      const project = await addProject(admin, 'P2-COMPRESS four buildings');
+      for (let b = 0; b < 4; b += 1) {
+        const building = await addBuilding(admin, project, `Tower ${b}`);
+        for (let l = 0; l < 12; l += 1) {
+          await addLevel(admin, building, { name: `L${l}`, sortOrder: l, elevationM: l * 3.6 });
+        }
+      }
+      const url = `/v1/projects/${project}/buildings`;
+      const send = (headers: Record<string, string>) =>
+        t.app.inject({
+          method: 'GET',
+          url,
+          headers: { authorization: `Bearer ${t.tokens['admin']}`, ...headers },
+        });
+
+      const plain = await send({});
+      expect(plain.statusCode).toBe(200);
+      expect(plain.headers['content-encoding']).toBeUndefined();
+      expect(plain.rawPayload.length).toBeGreaterThan(1024);
+      expect(String(plain.headers['vary']).toLowerCase()).toContain('accept-encoding');
+      const etag = plain.headers['etag'] as string;
+      expect(etag).toMatch(/^"[A-Za-z0-9_-]{43}"$/);
+
+      for (const [encoding, decode] of [
+        ['br', brotliDecompressSync],
+        ['gzip', gunzipSync],
+      ] as const) {
+        const res = await send({ 'accept-encoding': encoding });
+        expect(res.statusCode, encoding).toBe(200);
+        expect(res.headers['content-encoding'], encoding).toBe(encoding);
+        expect(res.headers['etag'], encoding).toBe(etag);
+        expect(res.headers['cache-control'], encoding).toBe('private, no-cache');
+        expect(String(res.headers['vary']).toLowerCase(), encoding).toContain('accept-encoding');
+        expect(res.rawPayload.length, encoding).toBeLessThan(plain.rawPayload.length / 3);
+        const body = decode(res.rawPayload);
+        expect(body.equals(plain.rawPayload), encoding).toBe(true);
+        expect(buildingListSchema.parse(JSON.parse(body.toString('utf8'))).items).toHaveLength(4);
+
+        // The tag a compressed answer carried names the same answer: 304, no body, no encoding.
+        for (const sent of [etag, `W/${etag}`]) {
+          const again = await send({ 'accept-encoding': encoding, 'if-none-match': sent });
+          expect(again.statusCode, `${encoding} ${sent}`).toBe(304);
+          expect(again.rawPayload.length, `${encoding} ${sent}`).toBe(0);
+          expect(again.headers['content-encoding'], `${encoding} ${sent}`).toBeUndefined();
+          expect(again.headers['etag'], `${encoding} ${sent}`).toBe(etag);
+        }
+      }
+
+      // A 404 of the route is small: sent as it is, with no tag.
+      const unknown = await t.app.inject({
+        method: 'GET',
+        url: `/v1/projects/${NO_SUCH}/buildings`,
+        headers: { authorization: `Bearer ${t.tokens['admin']}`, 'accept-encoding': 'br' },
+      });
+      expect(unknown.statusCode).toBe(404);
+      expect(unknown.headers['content-encoding']).toBeUndefined();
+      expect(unknown.headers['etag']).toBeUndefined();
+      expect(unknown.headers['cache-control']).toBe('no-store');
+    });
+
+    it('the sign-in token of local development is never compressed (@NoCompression)', async () => {
+      const res = await t.app.inject({
+        method: 'POST',
+        url: '/v1/dev/token',
+        headers: { 'accept-encoding': 'br, gzip' },
+        payload: { user: 'admin' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['content-encoding']).toBeUndefined();
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(String(res.headers['vary'] ?? '').toLowerCase()).not.toContain('accept-encoding');
+      expect(res.json<{ accessToken: string }>().accessToken.length).toBeGreaterThan(100);
     });
 
     it('reads 12 buildings with the same statements as 1: never one per building', async () => {

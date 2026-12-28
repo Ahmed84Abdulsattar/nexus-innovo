@@ -1,5 +1,6 @@
 import { request, type ClientRequest, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { testDatabaseAdminUrl } from '@nexus/db/testing';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ExportLimiter } from '../src/modules/explorer/export-limiter.js';
@@ -118,6 +119,82 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('CSV export: client abort (S
     );
     expect(again.statusCode).toBe(200);
   });
+
+  // P2-COMPRESS: the export is a stream, and the compressor is put into its pipeline (docs/10 "Compression").
+  it.each([
+    ['br', brotliDecompressSync],
+    ['gzip', gunzipSync],
+  ] as const)(
+    'the whole export through %s is the same file, and the slot is freed',
+    async (encoding, decode) => {
+      const body = JSON.stringify({
+        series: Array.from({ length: 8 }, (_, i) => ({ assetId: asset, parameter: `p${i}` })),
+        from: new Date(Date.now() - 7 * DAY + 60_000).toISOString(),
+        to: new Date().toISOString(),
+        resolution: '5m',
+        compare: 'previous_period',
+      });
+      const download = (
+        accept?: string,
+      ): Promise<{ status: number; headers: IncomingMessage['headers']; bytes: Buffer }> =>
+        new Promise((resolve, reject) => {
+          const req = request(
+            {
+              host: '127.0.0.1',
+              port,
+              method: 'POST',
+              path: '/v1/explorer/export',
+              headers: {
+                authorization: `Bearer ${token}`,
+                'content-type': 'application/json',
+                'content-length': Buffer.byteLength(body),
+                ...(accept ? { 'accept-encoding': accept } : {}),
+              },
+            },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on('data', (chunk: Buffer) => chunks.push(chunk));
+              res.on('end', () =>
+                resolve({
+                  status: res.statusCode ?? 0,
+                  headers: res.headers,
+                  bytes: Buffer.concat(chunks),
+                }),
+              );
+              res.on('error', reject);
+            },
+          );
+          req.on('error', reject);
+          req.end(body);
+        });
+      const freed = async (): Promise<boolean> => {
+        const deadline = Date.now() + 10_000;
+        while (slotTaken() && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        return !slotTaken();
+      };
+
+      const plain = await download();
+      expect(plain.status).toBe(200);
+      expect(plain.headers['content-encoding']).toBeUndefined();
+      // Several MB, and the byte order mark first.
+      expect(plain.bytes.length).toBeGreaterThan(1_000_000);
+      expect([...plain.bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+      expect(await freed()).toBe(true);
+
+      const res = await download(encoding);
+      expect(res.status).toBe(200);
+      expect(res.headers['content-encoding']).toBe(encoding);
+      expect(res.headers['content-type']).toContain('text/csv');
+      expect(res.headers['content-disposition']).toContain('attachment; filename="nexus-explorer-');
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.bytes.length).toBeLessThan(plain.bytes.length / 3);
+      expect(decode(res.bytes).equals(plain.bytes)).toBe(true);
+      expect(await freed()).toBe(true);
+    },
+    60_000,
+  );
 
   it('frees the export slot when the client leaves before the response headers are sent (L8)', async () => {
     // Hold the export between "slot taken" and "first byte" until the client has gone: the service call is
