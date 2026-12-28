@@ -2029,7 +2029,7 @@ WHERE a.retired_at IS NULL
 -- Rows are retired, never deleted.
 -- status: syncing -> ready | failed | retired;  failed -> syncing | retired;  ready -> superseded | retired;
 -- superseded -> ready | retired. 'ready' is the current version of its model (at most one).
--- delivery: 'aps_viewable' only, the Autodesk viewer (ADR 0025; migration 0032_bim_delivery). The kinds of 0029 are
+-- delivery: 'aps_viewable' only, the Autodesk viewer (ADR 0025; migration 0031_bim_delivery). The kinds of 0029 are
 -- gone: 'blob_glb' and 'none' by ADR 0026, 'arcgis_scene_layer' until route A1 is built (P2-21).
 -- provider_ref is required: where Autodesk keeps the viewable, exactly {"urn", "region"} (apsProviderRefSchema of
 -- @nexus/shared). Never a token or a secret: no other key is accepted.

@@ -1020,7 +1020,7 @@ describe('bim: models and their delivery to the viewer', () => {
       refuses(shared.apsProviderRefSchema, { ...providerRef, urn });
       refuses(shared.modelAccessApsSchema, { ...aps, urn });
     }
-    // The provider_ref values of the database test (db/test/bim.test.ts, migration 0032_bim_delivery): one file,
+    // The provider_ref values of the database test (db/test/bim.test.ts, migration 0031_bim_delivery): one file,
     // read by both, so the CHECK model_version_provider_ref_chk and this schema take and refuse the same values.
     const cases = JSON.parse(
       readFileSync(

@@ -7,7 +7,7 @@ import { applyRoles, migrate } from '../src/admin/migrate.js';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '../src/testing.js';
 
 /**
- * Migration 0029_bim, with the delivery and provider_ref checks and the settings of 0032_bim_delivery (P2-37) (P2-05; docs/proposals/phase2/05-architecture.md sections 8.5a and 8.6; ADR 0026): the two
+ * Migration 0029_bim, with the delivery and provider_ref checks and the settings of 0031_bim_delivery (P2-37) (P2-05; docs/proposals/phase2/05-architecture.md sections 8.5a and 8.6; ADR 0026): the two
  * tables of the model registry, their checks and indexes, worker-only writes (the API reads), the guard of the sync
  * life cycle, core.building.shape_source_version_id, "retire, never delete", and the down.
  * In Azure a service logs in as a MEMBER of its role, so member logins are tried too.
@@ -42,8 +42,8 @@ const PROVIDER_REF_CASES = ((): { accepted: unknown[]; refused: unknown[] } => {
   return { accepted: file.accepted.map(expandCase), refused: file.refused.map(expandCase) };
 })();
 
-/** 0032 and every migration after it. */
-const FROM_0032 = FROM_0029.filter((name) => name >= '0032_bim_delivery');
+/** 0031 and every migration after it. */
+const FROM_0031 = FROM_0029.filter((name) => name >= '0031_bim_delivery');
 
 const sqlState = (p: Promise<unknown>): Promise<string | undefined> =>
   p.then(
@@ -212,7 +212,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
         `retired_at ${ts}`,
       ],
     });
-    // No person column anywhere in the registry. 0029 seeds no setting; 0032 adds exactly two (their test is below).
+    // No person column anywhere in the registry. 0029 seeds no setting; 0031 adds exactly two (their test is below).
     expect(
       (await admin.query(`SELECT 1 FROM pg_constraint WHERE connamespace = 'bim'::regnamespace AND confrelid = 'access.app_user'::regclass`)).rowCount,
     ).toBe(0);
@@ -304,7 +304,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
     const m2 = await model(admin, p);
     expect(await sqlState(version(admin, m, p, { status: 'draft' }))).toBe('23514');
     expect(await sqlState(version(admin, m, p, { status: 'published' }))).toBe('23514');
-    // The Autodesk viewer is the only delivery (0032): the kinds of 0029 are refused.
+    // The Autodesk viewer is the only delivery (0031): the kinds of 0029 are refused.
     for (const delivery of ['none', 'blob_glb', 'arcgis_scene_layer']) {
       expect(await sqlState(version(admin, m, p, { delivery }))).toBe('23514');
       expect(await sqlState(version(admin, m, p, { delivery, provider_ref: null }))).toBe('23514');
@@ -319,7 +319,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
     await version(admin, m2, p, { source_version_id: 'urn:v1' }); // per model
     expect(await statusOf(v)).toBe('syncing');
 
-    // provider_ref (0032): required, exactly {"urn", "region"}: the shape of apsProviderRefSchema of @nexus/shared.
+    // provider_ref (0031): required, exactly {"urn", "region"}: the shape of apsProviderRefSchema of @nexus/shared.
     // The values are db/test/fixtures/provider-ref-cases.json, which packages/shared/test/phase2-contract.test.ts
     // runs through that schema: one list, so the CHECK and the schema cannot drift apart.
     expect(PROVIDER_REF_CASES.accepted.length).toBeGreaterThan(3);
@@ -648,7 +648,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
     }
   });
 
-  it('0032: the two settings are seeded and deploy-only', async () => {
+  it('0031: the two settings are seeded and deploy-only', async () => {
     const rows = (await admin.query(`SELECT key, value FROM core.setting WHERE key LIKE 'bim.%' ORDER BY key`)).rows;
     expect(rows).toEqual([
       { key: 'bim.autodesk_token_timeout_ms', value: 5000 },
@@ -661,7 +661,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
     expect((await admin.query(`SELECT value FROM core.setting WHERE key = 'bim.delivery_allowed'`)).rows).toEqual([{ value: ['aps_viewable'] }]);
   });
 
-  it('0032: with no aps_viewable version, down leaves the checks of 0029 validated; up validates the new ones', async () => {
+  it('0031: with no aps_viewable version, down leaves the checks of 0029 validated; up validates the new ones', async () => {
     const fresh = await createTestDatabase();
     const c = new pg.Client({ connectionString: fresh.adminUrl });
     await c.connect();
@@ -678,7 +678,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
       { conname: 'model_version_provider_ref_chk', convalidated: true },
     ];
     try {
-      expect((await migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0032.length, confirmDatabase: fresh.name })).applied).toEqual(FROM_0032);
+      expect((await migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0031.length, confirmDatabase: fresh.name })).applied).toEqual(FROM_0031);
       expect(await checks()).toEqual(validated);
       const p = await project(c);
       const m = await insert(c, 'bim.model', { project_id: p, kind: 'site', name: 'Site', source_system: 'bim', external_id: 'f1' });
@@ -691,7 +691,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
       await c.query(`ALTER TABLE bim.model_version DROP CONSTRAINT model_version_delivery_chk, DROP CONSTRAINT model_version_provider_ref_chk`);
       await c.query(`UPDATE bim.model_version SET delivery = 'aps_viewable', provider_ref = $2 WHERE id = $1`, [old, APS_JSON]);
       await c.query(`ALTER TABLE bim.model_version ADD CONSTRAINT model_version_delivery_chk CHECK (true), ADD CONSTRAINT model_version_provider_ref_chk CHECK (true)`);
-      expect((await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' })).applied).toEqual(FROM_0032);
+      expect((await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' })).applied).toEqual(FROM_0031);
       expect(await checks()).toEqual(validated);
     } finally {
       await c.end();
@@ -699,11 +699,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
     }
   });
 
-  it('0032: down keeps a version that exists and puts the old checks back for new rows; up refuses a version of another delivery, and changes no row', async () => {
+  it('0031: down keeps a version that exists and puts the old checks back for new rows; up refuses a version of another delivery, and changes no row', async () => {
     const fresh = await createTestDatabase();
     const c = new pg.Client({ connectionString: fresh.adminUrl });
     await c.connect();
-    const down = () => migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0032.length, confirmDatabase: fresh.name });
+    const down = () => migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0031.length, confirmDatabase: fresh.name });
     const up = () => migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
     const checks = async () =>
       (
@@ -723,7 +723,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
         { conname: 'model_version_provider_ref_chk', convalidated: true },
       ]);
 
-      expect((await down()).applied).toEqual(FROM_0032);
+      expect((await down()).applied).toEqual(FROM_0031);
       expect(await settings()).toBe(0);
       // The version is still there, unchanged, and the old checks hold for new rows only.
       expect((await c.query(`SELECT delivery, provider_ref FROM bim.model_version WHERE id = $1`, [kept])).rows).toEqual([{ delivery: 'aps_viewable', provider_ref: APS }]);
@@ -748,7 +748,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
       await c.query(`UPDATE bim.model_version SET delivery = 'aps_viewable', provider_ref = $2 WHERE id = $1`, [old, APS_JSON]);
       await c.query(`ALTER TABLE bim.model_version ADD CONSTRAINT model_version_delivery_chk CHECK (true), ADD CONSTRAINT model_version_provider_ref_chk CHECK (true)`);
       await c.query(`INSERT INTO core.setting (key, value, description) VALUES ('bim.autodesk_token_timeout_ms', '8000', 'set by an operator'), ('bim.delivery_allowed', '["blob_glb"]', 'old')`);
-      expect((await up()).applied).toEqual(FROM_0032);
+      expect((await up()).applied).toEqual(FROM_0031);
       expect(await checks()).toEqual([
         { conname: 'model_version_delivery_chk', convalidated: true },
         { conname: 'model_version_provider_ref_chk', convalidated: true },

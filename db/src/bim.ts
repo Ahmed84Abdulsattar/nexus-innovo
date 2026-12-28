@@ -2,7 +2,7 @@ import type { Insertable, Updateable } from 'kysely';
 import type { BimModel, BimModelVersion, CoreBuilding, CoreLevel, CoreZone } from './types.js';
 
 /**
- * What the worker may write to the model registry (schema `bim`, migrations 0029 and 0032) and to the spatial tables
+ * What the worker may write to the model registry (schema `bim`, migrations 0029 and 0031) and to the spatial tables
  * (migration 0028); docs/06 section 3 items 21 and 22. ADR 0026: these are read copies that the worker fills from the
  * model. The API has SELECT only on all of them, so there is no API write type. The column grants and the triggers
  * `model_guard`, `model_version_guard` and `spatial_source_guard` refuse anything else at run time (42501); these
@@ -28,7 +28,7 @@ export type BimModelWorkerUpdate = Pick<Updateable<BimModel>, 'building_id' | 'n
 
 /**
  * `provider_ref` of a version: where Autodesk keeps the viewable (`apsProviderRefSchema` of @nexus/shared, and the
- * CHECK `model_version_provider_ref_chk` of migration 0032). Never a token.
+ * CHECK `model_version_provider_ref_chk` of migration 0031). Never a token.
  */
 export interface BimProviderRef {
   urn: string;

@@ -1,7 +1,7 @@
 -- bim_delivery (P2-37 part 2; ADR 0025, ADR 0026; docs/06 section 3 item 23).
 --
--- The number is provisional: a migration takes its number when it merges (db:migrate runs with checkOrder). It was
--- written as 0031 and renamed to 0032 (P2-52 holds 0030, P2-28 takes 0031). It depends on 0029_bim only.
+-- Number 0031: the next free one after 0030_worker_only (db:migrate runs with checkOrder, so no gap is left). P2-28
+-- takes 0032. It depends on 0029_bim only.
 --
 -- The Autodesk route in the database: a model version is delivered by the Autodesk viewer, and by nothing else.
 --

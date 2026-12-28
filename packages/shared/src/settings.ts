@@ -99,14 +99,14 @@ export const DEPLOY_ONLY_SETTING_KEYS = [
   'data_issue.max_per_user_per_hour',
   'data_issue.max_per_user_per_day',
   'data_issue.unread_window_days',
-  // The Autodesk route (P2-37, migration 0032_bim_delivery; ADR 0025). Deploy-only: which delivery kinds the model
+  // The Autodesk route (P2-37, migration 0031_bim_delivery; ADR 0025). Deploy-only: which delivery kinds the model
   // sync may make, and how long the API waits for a viewer token. The 0011 guard refuses both to the API role.
   'bim.delivery_allowed',
   'bim.autodesk_token_timeout_ms',
 ] as const;
 
 /**
- * `bim.autodesk_token_timeout_ms` (migration 0032_bim_delivery, P2-38): how long the API waits for a viewer token
+ * `bim.autodesk_token_timeout_ms` (migration 0031_bim_delivery, P2-38): how long the API waits for a viewer token
  * from Autodesk. A whole number of milliseconds inside the bounds; anything else (missing, not a number, outside the
  * bounds) is ignored and the fallback is used, so a wrong value can never make a request hang or fail at once.
  */
