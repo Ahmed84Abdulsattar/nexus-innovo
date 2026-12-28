@@ -434,7 +434,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
     const hidden = await fileWithView();
     await worker.query(`UPDATE bim.source_view SET name = 'Other client - tender plan' WHERE id = $1`, [hidden.view]);
     const seen = async (c: pg.Client) =>
-      (await c.query<{ id: string; name: string }>(`SELECT id, name FROM ${API_VIEW_OF_VIEWS} WHERE id = ANY($1) ORDER BY name`, [[g, g3d, hidden.view]])).rows;
+      (await c.query<{ id: string; name: string }>(`SELECT id, name FROM ${API_VIEW_OF_VIEWS} WHERE id = ANY($1) ORDER BY name COLLATE "C"`, [[g, g3d, hidden.view]])).rows;
 
     for (const c of [api, entraApi]) {
       // Nothing shows the file yet: none of its views is seen, and the table itself is closed.
