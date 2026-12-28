@@ -284,7 +284,12 @@ const emptyMetrics = (): RunMetrics => ({
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** The longest side of a recorded frame, in pixels. Small frames cost little to make and to read. */
-const FRAME_MAX = 640;
+const FRAME_MAX = 480;
+/**
+ * Every second frame of the browser is recorded: about 30 a second, so a moment read from the screen is known
+ * to about 33 ms. Every frame would cost the browser and this process twice the work for 17 ms.
+ */
+const EVERY_NTH_FRAME = 2;
 
 /**
  * Waits until the viewer area has not changed for `quietMs`. Returns false when it never settled in `maxMs`.
@@ -334,7 +339,7 @@ async function measureOne(
       format: 'png',
       maxWidth: FRAME_MAX,
       maxHeight: FRAME_MAX,
-      everyNthFrame: 1,
+      everyNthFrame: EVERY_NTH_FRAME,
     });
     recording = true;
   } catch {
@@ -355,7 +360,12 @@ async function measureOne(
   const quietMs = 1000 * Math.max(1, profile.cpuSlowdown / 2);
 
   try {
-    const query = new URLSearchParams({ model: benchCase.modelId, route: benchCase.route });
+    // `beat`: two pixels of the page change all the time, so the browser always has a next frame to give.
+    const query = new URLSearchParams({
+      model: benchCase.modelId,
+      route: benchCase.route,
+      beat: '1',
+    });
     if (benchCase.urn) query.set('urn', benchCase.urn);
     where.proxy.resetUsage();
     await page.goto(`${options.baseUrl}/?${query.toString()}`, { waitUntil: 'commit' });

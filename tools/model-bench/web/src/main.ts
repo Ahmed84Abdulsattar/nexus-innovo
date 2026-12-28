@@ -16,7 +16,7 @@ import {
  * for an element's properties.
  *
  * The address chooses what is shown: `?model=<id>&route=a|b`, and optionally `&anim=<ms>` (how long the lift
- * takes when a person clicks a floor; 0 turns it off) and `&urn=<urn>` (route A on a URN that is not in the bench's own list, such as a real
+ * takes when a person clicks a floor; 0 turns it off), `&beat=1` (the runner's heartbeat, see style.css) and `&urn=<urn>` (route A on a URN that is not in the bench's own list, such as a real
  * Forma model). Changing the model or the route loads the page again, so every load starts from nothing.
  *
  * `window.__bench` is what the measurement runner drives. It does only what a person can do with the controls.
@@ -61,6 +61,12 @@ const routeParam = params.get('route');
 const route: RouteId | null = routeParam === 'a' || routeParam === 'b' ? routeParam : null;
 const modelId = params.get('model');
 const animationMs = Math.max(0, Number(params.get('anim') ?? 600) || 0);
+// A measurement run asks for the heartbeat (style.css): the browser then always has a next frame to give.
+if (params.has('beat')) {
+  const beat = document.createElement('div');
+  beat.id = 'beat';
+  document.body.append(beat);
+}
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const statusEl = $('status');

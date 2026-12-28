@@ -195,3 +195,31 @@ h2 {
     max-height: 26vh;
   }
 }
+
+/*
+ * THE HEARTBEAT OF A MEASUREMENT RUN (`&beat=1`, set by the runner, never for a person). The runner reads the
+ * browser's frames, and the browser only makes a new frame when something on the page changed. A viewer that
+ * draws once and then rests would leave the runner without a frame of the final picture when the frame before
+ * was still on its way. Two pixels in the corner of the header, outside the viewer area, change all the time,
+ * so there is always a next frame. The animation runs in the browser's compositor: it costs the page's own
+ * thread nothing and keeps going while that thread is busy.
+ */
+#beat {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 2px;
+  height: 2px;
+  background: var(--aqua);
+  pointer-events: none;
+  will-change: opacity;
+  animation: beat 0.1s linear infinite alternate;
+}
+@keyframes beat {
+  from {
+    opacity: 0.3;
+  }
+  to {
+    opacity: 0.7;
+  }
+}
