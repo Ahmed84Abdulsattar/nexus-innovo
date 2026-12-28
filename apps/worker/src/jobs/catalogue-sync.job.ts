@@ -15,6 +15,7 @@ import { WorkerConnector } from './worker-connector.js';
 import { WORKER_CONFIG, type WorkerConfig } from '../config/env.js';
 import { assertLiveScope, loadSubset } from '../poll/poll-settings.js';
 import { DatomsAuthGate } from './datoms-auth-gate.js';
+import { ModuleFreshnessStep } from './module-freshness.step.js';
 import { isSharedAuthFailure } from '../poll/live-poller.js';
 import { scopeConnector } from './scoped-connector.js';
 import { SchedulerService } from '../scheduler/scheduler.service.js';
@@ -48,6 +49,7 @@ export class CatalogueSyncJob implements OnModuleInit {
     @Optional() @Inject(SOURCE_MODE) private readonly mode: DatomsMode = datomsMode(process.env),
     @Optional() @Inject(WORKER_CONFIG) private readonly config?: WorkerConfig,
     @Optional() private readonly authGate?: DatomsAuthGate,
+    @Optional() private readonly freshness?: ModuleFreshnessStep,
   ) {
     this.repo = new KyselyCatalogueRepository(db);
   }
@@ -78,6 +80,20 @@ export class CatalogueSyncJob implements OnModuleInit {
   }
 
   async run(signal?: AbortSignal): Promise<CatalogueSyncDetails> {
+    try {
+      return await this.sync(signal);
+    } finally {
+      // The module-freshness step (P2-03), after every run, also a refused or failed one: assets were added, moved
+      // or retired, so a project may gain or lose a module. The sync reads no telemetry, so no source counts as
+      // checked and `last_checked_at` is left alone. The step never throws.
+      await this.freshness?.runAfter('catalogue_sync', {
+        checkedSource: null,
+        ...(signal ? { signal } : {}),
+      });
+    }
+  }
+
+  private async sync(signal?: AbortSignal): Promise<CatalogueSyncDetails> {
     // budget.max_share is re-read at the start of EVERY job (ADR 0005).
     if (this.authGate?.paused) {
       this.logger.warn(
