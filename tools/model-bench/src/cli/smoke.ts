@@ -54,6 +54,10 @@ async function main(): Promise<void> {
     const runs = await runCase(session, { modelId, route: 'b' }, profile, options);
     for (const run of runs) {
       const where = `${run.cache} run`;
+      console.log(
+        `  ${where}: heap page ${run.heapPageBytes ?? '—'} bytes, workers ${run.heapWorkersBytes ?? '—'} bytes; ` +
+          `marks: ${JSON.stringify(run.detail)}`,
+      );
       if (run.error) problems.push(`${where}: ${run.error}`);
       if (run.firstVisibleMs === null) problems.push(`${where}: no geometry-first-visible mark`);
       if (run.modelLoadedMs === null) problems.push(`${where}: no model-loaded mark`);

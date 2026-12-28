@@ -1,10 +1,4 @@
-import {
-  chromium,
-  type Browser,
-  type BrowserContext,
-  type CDPSession,
-  type Page,
-} from '@playwright/test';
+import { chromium, type Browser, type BrowserContext, type CDPSession } from '@playwright/test';
 import { startThrottlingProxy, type NetworkProfile, type ThrottlingProxy } from './proxy.js';
 
 /**
@@ -193,6 +187,7 @@ async function measureOne(
   const session = await context.newCDPSession(page);
   await session.send('Network.enable');
   const meter = new NetworkMeter(session, options.baseUrl);
+  const workerHeaps = await WorkerHeaps.attach(session);
   if (profile.cpuSlowdown > 1) {
     await session.send('Emulation.setCPUThrottlingRate', { rate: profile.cpuSlowdown });
   }
@@ -259,7 +254,7 @@ async function measureOne(
     metrics.bytesOther = meter.other;
     metrics.requests = meter.requests;
 
-    await readHeap(page, session, metrics);
+    await readHeap(session, workerHeaps, metrics);
 
     if (state.benchFloor >= 0) {
       const cutMs = await page.evaluate(
@@ -287,8 +282,91 @@ async function measureOne(
   return { metrics, engine, error };
 }
 
-/** The heap of the page (DevTools, after a collection) and of its workers (what each worker reports itself). */
-async function readHeap(page: Page, session: CDPSession, metrics: RunMetrics): Promise<void> {
+/**
+ * The page's dedicated workers, reached through the DevTools protocol. Both viewers keep most of a model in
+ * workers, so the page's heap alone would say little. Each worker is a DevTools target of its own: the page's
+ * session attaches to them as they start and passes messages to them.
+ */
+class WorkerHeaps {
+  readonly #sessions = new Set<string>();
+  readonly #waiting = new Map<string, (result: Record<string, unknown> | null) => void>();
+  #nextId = 1;
+
+  private constructor(readonly session: CDPSession) {}
+
+  static async attach(session: CDPSession): Promise<WorkerHeaps> {
+    const heaps = new WorkerHeaps(session);
+    session.on('Target.attachedToTarget', (event) => {
+      if (event.targetInfo.type === 'worker') heaps.#sessions.add(event.sessionId);
+    });
+    session.on('Target.detachedFromTarget', (event) => {
+      heaps.#sessions.delete(event.sessionId);
+    });
+    session.on('Target.receivedMessageFromTarget', (event) => {
+      try {
+        const message = JSON.parse(event.message) as {
+          id?: number;
+          result?: Record<string, unknown>;
+        };
+        const key = `${event.sessionId}:${message.id}`;
+        heaps.#waiting.get(key)?.(message.result ?? null);
+        heaps.#waiting.delete(key);
+      } catch {
+        // Not an answer to one of our calls.
+      }
+    });
+    try {
+      await session.send('Target.setAutoAttach', {
+        autoAttach: true,
+        waitForDebuggerOnStart: false,
+        flatten: false,
+      });
+    } catch {
+      // A browser without this call: the workers' heap stays "not measured".
+    }
+    return heaps;
+  }
+
+  #call(sessionId: string, method: string): Promise<Record<string, unknown> | null> {
+    const id = this.#nextId++;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.#waiting.delete(`${sessionId}:${id}`);
+        resolve(null);
+      }, 5000);
+      this.#waiting.set(`${sessionId}:${id}`, (result) => {
+        clearTimeout(timer);
+        resolve(result);
+      });
+      this.session
+        .send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id, method }) })
+        .catch(() => undefined);
+    });
+  }
+
+  /** The sum of the workers' used heap after a collection in each; `null` when no worker answered. */
+  async usedBytes(): Promise<number | null> {
+    let total = 0;
+    let answered = false;
+    for (const sessionId of [...this.#sessions]) {
+      await this.#call(sessionId, 'HeapProfiler.collectGarbage');
+      const usage = await this.#call(sessionId, 'Runtime.getHeapUsage');
+      const used = usage?.['usedSize'];
+      if (typeof used === 'number') {
+        total += used;
+        answered = true;
+      }
+    }
+    return answered ? total : null;
+  }
+}
+
+/** The heap of the page and of its workers, each after a forced garbage collection. */
+async function readHeap(
+  session: CDPSession,
+  workers: WorkerHeaps,
+  metrics: RunMetrics,
+): Promise<void> {
   try {
     await session.send('HeapProfiler.collectGarbage');
     const usage = await session.send('Runtime.getHeapUsage');
@@ -296,23 +374,7 @@ async function readHeap(page: Page, session: CDPSession, metrics: RunMetrics): P
   } catch {
     metrics.heapPageBytes = null;
   }
-  let workers = 0;
-  let any = false;
-  for (const worker of page.workers()) {
-    try {
-      const used = await worker.evaluate(() => {
-        const memory = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory;
-        return memory?.usedJSHeapSize ?? null;
-      });
-      if (typeof used === 'number') {
-        workers += used;
-        any = true;
-      }
-    } catch {
-      // A worker that ended between the list and the call: nothing to add.
-    }
-  }
-  metrics.heapWorkersBytes = any ? workers : null;
+  metrics.heapWorkersBytes = await workers.usedBytes();
 }
 
 export interface ProfileSession {
