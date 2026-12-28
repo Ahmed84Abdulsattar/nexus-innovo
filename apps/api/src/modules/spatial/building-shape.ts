@@ -1,65 +1,166 @@
-import type { BuildingShape, LevelSlice, LevelSliceMissingReason } from '@nexus/shared';
+import {
+  BASE_ELEVATION_M_MAX,
+  BASE_ELEVATION_M_MIN,
+  BUILDING_HEIGHT_M_MAX,
+  buildingFootprintSchema,
+  FOOTPRINT_KINDS,
+  FOOTPRINT_MISSING_REASONS,
+  FOOTPRINT_SOURCES,
+  workOutBuildingShape,
+  type BuildingFootprint,
+  type BuildingShape,
+  type FootprintKind,
+  type FootprintMissingReason,
+  type FootprintSource,
+  type LevelSliceAnswer,
+  type ShapeLevelInput,
+} from '@nexus/shared';
 
 /**
- * The building shape and the floor slices of the buildings answer.
+ * The building shape and the floor slices of the buildings answer (P2-48a; `05` sections 7.2a and 8.5a).
  *
- * THE SEAM FOR P2-48a. The contract makes `shape` on a building and `slice` and `sliceMissing` on a level
- * required, so this task (P2-09) must send them, but working them out is P2-48a: the slice rule (a pure function
- * in `@nexus/shared`), `display` and `missing[]`, from the shape columns of `core.building` that the worker fills
- * in P2-48b. Until then no stored shape column is read (Q530), and every building answers:
- * - the shape as `not_read_yet`: no outline, no heights, `display: none`, `sourceVersionId` and `updatedAt` null;
- * - `groundLevelElevationM` and `drawOffsetM` by the contract's own rule, because the stored levels give them
- *   today: the smallest level elevation at or above 0, and (no base is known) minus that, or 0 when there is none;
- * - no slice on any level, and `sliceMissing` null: the slice was not worked out, so no reason is claimed. The
- *   contract says "null exactly when there is a slice"; both null means "not worked out yet" until P2-48a.
- * P2-48a replaces the two functions below; their callers and the answer's form stay. It must be merged before
- * anything writes a shape: this code would answer `not_read_yet` for a building whose shape is stored.
+ * The shape is what is STORED on `core.building`, as the worker wrote it from a source (ADR 0026: nobody draws an
+ * outline or types a height, and no route changes one), plus what the contract says the API works out from the
+ * stored levels: the ground level, the draw offset, each level's slice, `display` and `missing[]`. The working out
+ * is `workOutBuildingShape` of `@nexus/shared`, a pure function.
+ *
+ * Nothing is made up (hard rule 1). A building with no stored outline has none in the answer, with the reason:
+ * the stored one, or `not_read_yet` when none is stored. There is never a box, a default height or a place taken
+ * from a pin or a name.
+ *
+ * Source-neutral: this file reads columns, not a source. It is the same whether the outline came from the Autodesk
+ * model or from another reader of the model file.
  */
-export function shapeNotWorkedOut(levelElevations: readonly (number | null)[]): BuildingShape {
-  const ground = groundLevelElevationOf(levelElevations);
+
+/** The shape columns of one `core.building` row, as the driver gives them. */
+export interface StoredBuildingShape {
+  /** jsonb: a GeoJSON Polygon or MultiPolygon, or null. */
+  footprint: unknown;
+  footprint_source: string | null;
+  footprint_kind: string | null;
+  footprint_missing_reason: string | null;
+  /** numeric as text. */
+  base_elevation_m: string | null;
+  height_m: string | null;
+  shape_updated_at: Date | null;
+  shape_source_version_id: string | null;
+}
+
+export interface BuildingShapeAnswer {
+  shape: BuildingShape;
+  /** One per level, in the order the levels were given. */
+  slices: LevelSliceAnswer[];
+}
+
+/** A stored numeric inside its contract bounds, or null: a value outside them is answered as "not known". */
+function bounded(stored: string | null, min: number, max: number): number | null {
+  if (stored === null) return null;
+  const value = Number(stored);
+  return Number.isFinite(value) && value >= min && value <= max ? value : null;
+}
+
+const isFootprintSource = (value: string | null): value is FootprintSource =>
+  (FOOTPRINT_SOURCES as readonly (string | null)[]).includes(value);
+
+const isFootprintKind = (value: string | null): value is FootprintKind =>
+  (FOOTPRINT_KINDS as readonly (string | null)[]).includes(value);
+
+/** The reasons the worker stores. `not_read_yet` is never stored: the API works it out. */
+const isStoredReason = (
+  value: string | null,
+): value is Exclude<FootprintMissingReason, 'not_read_yet'> =>
+  value !== 'not_read_yet' &&
+  (FOOTPRINT_MISSING_REASONS as readonly (string | null)[]).includes(value);
+
+interface Outline {
+  footprint: BuildingFootprint | null;
+  footprintSource: FootprintSource | null;
+  footprintKind: FootprintKind | null;
+  footprintMissingReason: FootprintMissingReason | null;
+}
+
+/**
+ * The outline of the answer, from the stored columns.
+ * - A stored outline that has the contract's form, with its source and its kind: given as stored.
+ * - A stored outline that does NOT have the contract's form (the database checks only its type and its size), or
+ *   one whose source or kind the contract does not know: it cannot be drawn, so it is answered as no outline with `geometry_invalid`, the
+ *   contract's reason for an outline that failed a geometry check. One bad row must not fail the whole list.
+ * - No stored outline: the stored reason, or `not_read_yet` when none is stored.
+ */
+function outlineOf(stored: StoredBuildingShape): Outline {
+  if (stored.footprint !== null && stored.footprint !== undefined) {
+    const parsed = buildingFootprintSchema.safeParse(stored.footprint);
+    if (
+      parsed.success &&
+      isFootprintSource(stored.footprint_source) &&
+      isFootprintKind(stored.footprint_kind)
+    ) {
+      return {
+        footprint: parsed.data,
+        footprintSource: stored.footprint_source,
+        footprintKind: stored.footprint_kind,
+        footprintMissingReason: null,
+      };
+    }
+    return {
+      footprint: null,
+      footprintSource: null,
+      footprintKind: null,
+      footprintMissingReason: 'geometry_invalid',
+    };
+  }
   return {
     footprint: null,
     footprintSource: null,
     footprintKind: null,
-    footprintMissingReason: 'not_read_yet',
-    sourceVersionId: null,
-    baseElevationM: null,
-    heightM: null,
-    groundLevelElevationM: ground,
-    // No base elevation is known: the ground level stands on the ground. Never -0.
-    drawOffsetM: ground === null || ground === 0 ? 0 : -ground,
-    display: 'none',
-    // Each value by its exact condition in the contract: no outline, no base, no height and no slice, and
-    // `level_elevation` when a live level has no elevation.
-    missing: [
-      'footprint',
-      'base_elevation',
-      'height',
-      ...(levelElevations.includes(null) ? (['level_elevation'] as const) : []),
-    ],
-    updatedAt: null,
+    footprintMissingReason: isStoredReason(stored.footprint_missing_reason)
+      ? stored.footprint_missing_reason
+      : 'not_read_yet',
   };
 }
 
 /**
- * The smallest elevation at or above 0 among the levels that have one, in whole centimetres: the level that
- * stands on the ground. By elevation, not by order. Null when no level is at or above 0.
+ * The shape of one building and the slices of its levels.
+ *
+ * @param stored the shape columns of the building.
+ * @param levels its live levels, in the order of the answer (`sortOrder`, then id), with the elevation and the
+ *   height the answer gives them.
  */
-export function groundLevelElevationOf(levelElevations: readonly (number | null)[]): number | null {
-  let ground: number | null = null;
-  for (const elevation of levelElevations) {
-    if (elevation === null || elevation < 0) continue;
-    if (ground === null || elevation < ground) ground = elevation;
-  }
-  return ground === null ? null : Math.round(ground * 100) / 100;
-}
-
-export interface LevelSliceAnswer {
-  slice: LevelSlice | null;
-  sliceMissing: LevelSliceMissingReason | null;
-}
-
-/** See {@link shapeNotWorkedOut}: no slice, and no reason, until P2-48a works the slices out. */
-export function sliceNotWorkedOut(): LevelSliceAnswer {
-  return { slice: null, sliceMissing: null };
+export function buildingShapeOf(
+  stored: StoredBuildingShape,
+  levels: readonly ShapeLevelInput[],
+): BuildingShapeAnswer {
+  const outline = outlineOf(stored);
+  const baseElevationM = bounded(
+    stored.base_elevation_m,
+    BASE_ELEVATION_M_MIN,
+    BASE_ELEVATION_M_MAX,
+  );
+  const heightM = bounded(stored.height_m, 0.01, BUILDING_HEIGHT_M_MAX);
+  const worked = workOutBuildingShape(levels, {
+    hasFootprint: outline.footprint !== null,
+    noGeoreference: outline.footprintMissingReason === 'no_georeference',
+    baseElevationM,
+    heightM,
+  });
+  // The contract: the version and the time are null exactly when the reason is `not_read_yet`, which means that
+  // the worker has written no result for this building. Otherwise they are given as stored.
+  const written = outline.footprintMissingReason !== 'not_read_yet';
+  return {
+    shape: {
+      footprint: outline.footprint,
+      footprintSource: outline.footprintSource,
+      footprintKind: outline.footprintKind,
+      footprintMissingReason: outline.footprintMissingReason,
+      sourceVersionId: written ? stored.shape_source_version_id : null,
+      baseElevationM,
+      heightM,
+      groundLevelElevationM: worked.groundLevelElevationM,
+      drawOffsetM: worked.drawOffsetM,
+      display: worked.display,
+      missing: worked.missing,
+      updatedAt: written ? (stored.shape_updated_at?.toISOString() ?? null) : null,
+    },
+    slices: worked.levels,
+  };
 }

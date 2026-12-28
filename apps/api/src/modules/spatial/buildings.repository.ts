@@ -14,7 +14,7 @@ import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
 import { projectModuleIsOpen } from '../../common/db/project-gate.js';
 import { CURRENT_VERSION_DELIVERIES, CURRENT_VERSION_STATUS } from '../bim/current-version.js';
-import { shapeNotWorkedOut, sliceNotWorkedOut } from './building-shape.js';
+import { buildingShapeOf } from './building-shape.js';
 import { levelPlanOf, PLAN_LINK_READER, type PlanLinkReader } from './level-plan.js';
 
 export const BUILDINGS_REPOSITORY = Symbol('BUILDINGS_REPOSITORY');
@@ -99,21 +99,36 @@ export class PostgresBuildingsRepository implements BuildingsRepository {
       // A building has a model only when that model has a current version: the one the models list shows and
       // that a viewer can open.
       const currentVersionId = b.version_id;
-      const levels = (levelsOf.get(b.id) ?? []).map((l): Level => ({
-        id: l.id,
-        name: l.name,
+      const rows = levelsOf.get(b.id) ?? [];
+      // What the answer says about each level is also what the slices are worked out from: an elevation the
+      // answer gives as "not known" gives no slice.
+      const stored = rows.map((l) => ({
         ...elevationOf(l.elevation_m, l.elevation_source),
         heightM: num(l.height_m),
-        sortOrder: l.sort_order,
-        ...levelPlanOf(currentVersionId, l.id, links),
-        arcgisLevelValue: arcgisLevelValueOf(l.arcgis_level_value),
-        ...sliceNotWorkedOut(),
       }));
+      // The shape columns as stored, and the slices worked out from the stored levels (P2-48a).
+      const { shape, slices } = buildingShapeOf(b, stored);
+      const levels = rows.map((l, index): Level => {
+        const known = stored[index]!;
+        const slice = slices[index]!;
+        return {
+          id: l.id,
+          name: l.name,
+          elevationM: known.elevationM,
+          elevationSource: known.elevationSource,
+          heightM: known.heightM,
+          sortOrder: l.sort_order,
+          ...levelPlanOf(currentVersionId, l.id, links),
+          arcgisLevelValue: arcgisLevelValueOf(l.arcgis_level_value),
+          slice: slice.slice,
+          sliceMissing: slice.sliceMissing,
+        };
+      });
       return {
         id: b.id,
         name: b.name,
         modelId: currentVersionId === null ? null : b.model_id,
-        shape: shapeNotWorkedOut(levels.map((l) => l.elevationM)),
+        shape,
         levels,
       };
     });
@@ -145,7 +160,21 @@ export class PostgresBuildingsRepository implements BuildingsRepository {
       access,
       'b.project_id',
     )
-      .select(['b.id', 'b.name', 'm.id as model_id', 'v.id as version_id'])
+      .select([
+        'b.id',
+        'b.name',
+        'm.id as model_id',
+        'v.id as version_id',
+        // The shape, as the worker stored it (P2-48a). The API reads these columns and writes none of them.
+        'b.footprint',
+        'b.footprint_source',
+        'b.footprint_kind',
+        'b.footprint_missing_reason',
+        'b.base_elevation_m',
+        'b.height_m',
+        'b.shape_updated_at',
+        'b.shape_source_version_id',
+      ])
       .orderBy('b.name')
       .orderBy('b.id')
       .execute();
