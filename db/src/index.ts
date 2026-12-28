@@ -40,3 +40,17 @@ export type {
   ZoneWorkerInsert,
   ZoneWorkerUpdate,
 } from './bim.js';
+export type {
+  BimFloorPlanWorkerInsert,
+  BimFloorPlanWorkerUpdate,
+  BimSourceItemWorkerInsert,
+  BimSourceItemWorkerUpdate,
+  BimSourceLevelWorkerInsert,
+  BimSourceLevelWorkerUpdate,
+  BimSourceProjectWorkerInsert,
+  BimSourceProjectWorkerUpdate,
+  BimSourceVersionWorkerInsert,
+  BimSourceVersionWorkerUpdate,
+  BimSourceViewWorkerInsert,
+  BimSourceViewWorkerUpdate,
+} from './bim-source.js';

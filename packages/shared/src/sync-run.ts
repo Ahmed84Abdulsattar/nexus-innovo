@@ -584,6 +584,79 @@ export const eventsSyncDetailsSchema = z.object({
 });
 export type EventsSyncDetails = z.infer<typeof eventsSyncDetailsSchema>;
 
+/**
+ * `bim_source_sync` (P2-28): the worker job that copies the model source's projects, folders, files and versions
+ * into the catalogue (`bim.source_*`). Counts and fixed codes only: never a name, a path or an id of the source.
+ *
+ * Nexus operational warnings, not alerts of a source. A run with a warning, or one that was cut, is `partial`.
+ */
+export const BIM_SOURCE_SYNC_JOB = 'bim_source_sync';
+
+export const BIM_SOURCE_SYNC_PARTS = ['projects', 'walks', 'versions', 'steps'] as const;
+
+export const bimSourceSyncWarningSchema = z.discriminatedUnion('code', [
+  /** Settings that were missing or invalid; the default in code was used. Key names only. */
+  z.object({ code: z.literal('settings_invalid'), keys: z.array(z.string().max(100)).max(20) }),
+  /** `catalogue.retire_after_misses` is missing or invalid: this run counted no miss and retired nothing. */
+  z.object({ code: z.literal('retire_disabled') }),
+  /** The request budget of the source refused a call: the part stopped and goes on at a later run. */
+  z.object({ code: z.literal('budget'), part: z.enum(BIM_SOURCE_SYNC_PARTS) }),
+  /** The maximum run time was reached: what was complete is kept, the rest goes on at the next run. */
+  z.object({ code: z.literal('time_limit'), part: z.enum(BIM_SOURCE_SYNC_PARTS) }),
+  /** The project list could not be read to its end, or dropped rows: no project was counted as missed. */
+  z.object({ code: z.literal('projects_incomplete') }),
+  /** A complete read came back empty where rows were known: it counts for nothing (no miss). */
+  z.object({
+    code: z.literal('empty_read'),
+    part: z.enum(BIM_SOURCE_SYNC_PARTS),
+    count: z.number().int().min(1),
+  }),
+  /** Folder walks that ended incomplete (a depth limit, a dropped row) or failed: nothing of them was retired. */
+  z.object({ code: z.literal('walks_incomplete'), count: z.number().int().min(1) }),
+  /** Rows of the source that were dropped as unusable (too long, no parent, a changed kind). Count only. */
+  z.object({ code: z.literal('invalid_rows'), count: z.number().int().min(1) }),
+  /** Tracked files whose version list could not be read. Count only. */
+  z.object({ code: z.literal('versions_failed'), count: z.number().int().min(1) }),
+  /** A step of another task (mark tracked, levels and views) threw. Its name is a fixed code of the worker. */
+  z.object({ code: z.literal('step_failed'), step: z.string().regex(/^[a-z0-9_-]{1,64}$/) }),
+]);
+export type BimSourceSyncWarning = z.infer<typeof bimSourceSyncWarningSchema>;
+
+const count = z.number().int().min(0);
+/** What one part wrote: new rows, changed rows, rows retired after the miss rule, retired rows listed again. */
+const bimSourceWrittenSchema = z.object({
+  seen: count,
+  inserted: count,
+  updated: count,
+  retired: count,
+  revived: count,
+});
+
+export const bimSourceSyncDetailsSchema = z.object({
+  job: z.literal(BIM_SOURCE_SYNC_JOB),
+  /** The project list. `listed` false: not due in this run (it is read once a day). */
+  projects: bimSourceWrittenSchema.extend({ listed: z.boolean(), complete: z.boolean() }),
+  /** The folder walks: how many projects were due, walked to the end, complete, and left for a later run. */
+  walks: bimSourceWrittenSchema.extend({ due: count, done: count, complete: count, left: count }),
+  /** The version lists of the tracked files. */
+  versions: bimSourceWrittenSchema.extend({ files: count, read: count, left: count }),
+  /** The steps of other tasks, in the order they ran. */
+  steps: z
+    .array(
+      z.object({
+        name: z.string().regex(/^[a-z0-9_-]{1,64}$/),
+        status: z.enum(['ok', 'cut', 'failed', 'skipped']),
+        read: count,
+        written: count,
+      }),
+    )
+    .max(10),
+  /** Requests the connector reported for this run (retries included where the connector counts them). */
+  calls: count,
+  warnings: z.array(bimSourceSyncWarningSchema).max(30),
+});
+export type BimSourceSyncDetails = z.infer<typeof bimSourceSyncDetailsSchema>;
+
 export const syncRunDetailsSchema = z.discriminatedUnion('job', [
   catalogueSyncDetailsSchema,
   maintenanceDetailsSchema,
@@ -591,5 +664,6 @@ export const syncRunDetailsSchema = z.discriminatedUnion('job', [
   assetStateDetailsSchema,
   rollupDetailsSchema,
   eventsSyncDetailsSchema,
+  bimSourceSyncDetailsSchema,
 ]);
 export type SyncRunDetails = z.infer<typeof syncRunDetailsSchema>;

@@ -33,11 +33,11 @@ ALTER DEFAULT PRIVILEGES FOR ROLE nexus_migrator REVOKE EXECUTE ON FUNCTIONS FRO
 -- Trigger functions (core.touch_updated_at, access.notify_access_change, events.guard_event_worker_update,
 -- core.project_field_owner, core.project_source_worker_insert, events.data_issue_resolution_guard,
 -- access.admin_wide_role_guard, core.api_site_retire_guard, core.zone_parent_project_guard, bim.model_version_guard,
--- bim.model_guard, core.spatial_source_guard) need no grant. access.admin_wide_permission_keys and access.assert_admin_wide_roles
+-- bim.model_guard, bim.source_catalogue_guard, bim.source_item_cycle_guard, bim.floor_plan_guard, core.spatial_source_guard) need no grant. access.admin_wide_permission_keys and access.assert_admin_wide_roles
 -- (migration 0022, Q115) are for migrations and the guard only: no service role gets EXECUTE.
 -- ---------------------------------------------------------------------
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA core, access, telemetry, events FROM PUBLIC, nexus_api, nexus_worker;
-REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA bim FROM PUBLIC, nexus_api, nexus_worker;       -- migration 0029: trigger functions only
+REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA bim FROM PUBLIC, nexus_api, nexus_worker;       -- migrations 0029 and 0032: trigger functions only
 -- API: who has which roles and projects (docs/06 section 5).
 GRANT EXECUTE ON FUNCTION access.user_roles(uuid, uuid[]), access.user_project_ids(uuid, uuid[]) TO nexus_api;
 -- Exact-name key (ADR 0012): the admin API checks duplicate names, the worker's linking step matches sites.
@@ -120,9 +120,12 @@ GRANT UPDATE (name, emirate) ON core.district TO nexus_api;
 GRANT INSERT (id, project_id, name, code, bim_ref, source_system, external_id) ON core.building TO nexus_worker;
 GRANT UPDATE (name, bim_ref, retired_at, footprint, footprint_source, footprint_kind, footprint_missing_reason,
               base_elevation_m, height_m, shape_updated_at, shape_source_version_id) ON core.building TO nexus_worker;
-GRANT INSERT (id, building_id, name, elevation_m, sort_order, bim_ref, source_system, external_id, height_m, elevation_source)
+-- model_level_guid (migration 0032): the level's unique id inside its model. Worker only; the API reads it.
+GRANT INSERT (id, building_id, name, elevation_m, sort_order, bim_ref, source_system, external_id, height_m, elevation_source,
+              model_level_guid)
   ON core.level TO nexus_worker;
-GRANT UPDATE (name, elevation_m, sort_order, bim_ref, retired_at, height_m, elevation_source) ON core.level TO nexus_worker;
+GRANT UPDATE (name, elevation_m, sort_order, bim_ref, retired_at, height_m, elevation_source, model_level_guid)
+  ON core.level TO nexus_worker;
 GRANT INSERT (id, project_id, level_id, name, kind, boundary, bim_ref, source_system, external_id)
   ON core.zone TO nexus_worker;
 GRANT UPDATE (level_id, name, kind, boundary, bim_ref, retired_at) ON core.zone TO nexus_worker;
@@ -300,3 +303,55 @@ GRANT UPDATE (building_id, name, retired_at) ON bim.model TO nexus_worker;
 GRANT INSERT (id, model_id, project_id, version_no, source_version_id, delivery, provider_ref)
   ON bim.model_version TO nexus_worker;
 GRANT UPDATE (status, failure_reason, ready_at, retired_at) ON bim.model_version TO nexus_worker;
+
+-- ---------------------------------------------------------------------
+-- Source catalogue (schema bim, migration 0032; docs/proposals/phase2/05-architecture.md section 8.6a; ADR 0025, 0026).
+-- ---------------------------------------------------------------------
+-- A read copy of what the model source lists, filled by the worker job bim-source-sync and its steps. No schema-wide
+-- grant: each table is named. Nobody has DELETE or TRUNCATE (rows are retired, never deleted). The REVOKE also removes
+-- any older, wider grant before the narrow ones are given back.
+-- API: SELECT on what a level's plan is read from: the link, its view, the versions, and the file through the view
+-- bim.api_source_item, and its sheets and views through bim.api_source_view. Nothing on bim.source_item,
+-- bim.source_view, bim.source_project and bim.source_level.
+-- Worker: it inserts what the source lists and updates what the source can change, the miss count and retired_at. It
+-- never changes the key of a row (source system, external id, the project or file a row belongs to, the kind of an
+-- item) and never chooses first_seen_at, created_at or updated_at. A floor plan link is inserted and retired, never
+-- changed.
+-- The API reads the catalogue's files only through the view bim.api_source_item (a file named by a live floor plan
+-- link or a live model of the same project; a few columns): it has NO SELECT on bim.source_item (M4).
+-- Triggers: source_catalogue_guard (the five source_* tables) and floor_plan_guard refuse a write by an API session
+-- (SQLSTATE 42501; defence in depth). For every session (23514): a plan's level is a model level of the plan's
+-- project and its view is a 2D view of a file that feeds that project; a folder is never below itself
+-- (source_item_cycle_guard).
+REVOKE ALL ON bim.source_project, bim.source_item, bim.source_version, bim.source_view, bim.source_level, bim.floor_plan,
+  bim.api_source_item, bim.api_source_view
+  FROM nexus_api, nexus_worker;
+GRANT SELECT ON bim.api_source_item, bim.api_source_view, bim.source_version, bim.floor_plan TO nexus_api;
+GRANT SELECT ON bim.source_project, bim.source_item, bim.source_version, bim.source_view, bim.source_level,
+  bim.floor_plan TO nexus_worker;
+GRANT INSERT (id, source_system, external_id, hub_external_id, hub_name, name, region)
+  ON bim.source_project TO nexus_worker;
+GRANT UPDATE (hub_external_id, hub_name, name, region, project_id, walk_requested_at, last_walk_at,
+              last_walk_complete, walk_started_at, last_walk_attempt_at, walk_failed_runs, missed_reads, retired_at)
+  ON bim.source_project TO nexus_worker;
+GRANT INSERT (id, source_project_id, external_id, parent_id, kind, name, path, file_type, latest_version_no)
+  ON bim.source_item TO nexus_worker;
+GRANT UPDATE (parent_id, name, path, file_type, latest_version_no, tracked, walk_seen_at, walk_listed_at, missed_reads,
+              retired_at)
+  ON bim.source_item TO nexus_worker;
+GRANT INSERT (id, source_item_id, external_id, version_no, source_created_at, size_bytes, authoring_version,
+              has_derivative, derivative_state)
+  ON bim.source_version TO nexus_worker;
+GRANT UPDATE (version_no, source_created_at, size_bytes, authoring_version, has_derivative, derivative_state,
+              missed_reads, retired_at)
+  ON bim.source_version TO nexus_worker;
+GRANT INSERT (id, source_item_id, external_id, name, kind, dimension, first_seen_version_id, last_seen_version_id)
+  ON bim.source_view TO nexus_worker;
+GRANT UPDATE (name, kind, dimension, last_seen_version_id, retired_at) ON bim.source_view TO nexus_worker;
+GRANT INSERT (id, source_item_id, level_guid, name, elevation, elevation_unit, height, building_story,
+              first_seen_version_id, last_seen_version_id)
+  ON bim.source_level TO nexus_worker;
+GRANT UPDATE (level_guid, name, elevation, elevation_unit, height, building_story, last_seen_version_id, retired_at)
+  ON bim.source_level TO nexus_worker;
+GRANT INSERT (id, project_id, level_id, source_view_id, source_item_id) ON bim.floor_plan TO nexus_worker;
+GRANT UPDATE (retired_at) ON bim.floor_plan TO nexus_worker;

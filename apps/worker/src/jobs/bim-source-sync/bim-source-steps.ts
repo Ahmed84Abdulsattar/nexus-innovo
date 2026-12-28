@@ -1,0 +1,93 @@
+import type { ModelSourceConnector, RequestBudget } from '@nexus/connectors-core';
+import type { Database } from '@nexus/db';
+import type { JobRunContext } from '../../common/job-runner.js';
+import type { BimSourceSettings } from './bim-source-settings.js';
+
+/**
+ * The model source of the worker: a connector of the core interface, and its request budget when it has one. The
+ * job knows no vendor. `packages/connectors/autodesk-forma` (P2-29) gives both; until it is wired, no source is
+ * provided and the job is not registered.
+ */
+export interface ModelSource {
+  connector: ModelSourceConnector;
+  /**
+   * The connector's own budget, one set of limits per endpoint class (docs/07b section 4). The CONNECTOR asks it
+   * before every request; the job only sets the share (`bim.source_budget_share`) at the start of a run, and keeps
+   * the counts over a restart (`integration.cursor`). A call the budget refuses rejects with
+   * `RequestBudgetExceededError`: the job stops that part and goes on at a later run.
+   */
+  budget?: Pick<RequestBudget, 'setShare' | 'snapshot' | 'restore'>;
+  /**
+   * Tells the connector how long a request may wait for room in the budget from now on (the Autodesk connector's
+   * `setMaxBudgetWaitMs`). The job calls it before every read: about a minute, and never more than the run has
+   * left. Without it the connector never waits, and a refused request cuts that part of the run.
+   */
+  setBudgetWait?: (maxWaitMs: number) => void;
+}
+
+/** Injection token of the model source. Not provided (or null): `bim-source-sync` does not start. */
+export const MODEL_SOURCE = Symbol('MODEL_SOURCE');
+
+/**
+ * EXTENSION POINTS of `bim-source-sync`: steps that other tasks add to a run. The job itself only copies what the
+ * source lists (projects, folders, files, versions). The order of one run is fixed:
+ *
+ *   1. the project list            (daily)                         this job
+ *   2. the folder walks            (daily; every few hours for a linked project; when asked)   this job
+ *   3. `markTracked`               (every run)                     P2-50: which files are shown (the rule of Q491)
+ *   4. the version lists           (every run, tracked files)      this job
+ *   5. `afterVersions`, in order   (every run)                     P2-39: manifest state, sheets, views and levels
+ *
+ * So a file that step 3 marks is polled by step 4 of the same run, and step 5 sees its new versions at once.
+ *
+ * A step:
+ * - writes with the worker's column grants (`@nexus/db`: `BimSourceItemWorkerUpdate` for `tracked`,
+ *   `BimSourceViewWorkerInsert`, `BimSourceLevelWorkerInsert`, `BimSourceVersionWorkerUpdate` for
+ *   `derivative_state`), in short transactions with a statement timeout, and never deletes;
+ * - makes every outbound call inside `run.call(...)` and stops when `run.signal` aborts, keeping what is complete;
+ * - lets a `RequestBudgetExceededError` through, or returns `cut: true`: the step is recorded as cut and runs again
+ *   at the next run. It is not a failure;
+ * - never depends on the number of users (hard rule 4) and names no project, folder or file (hard rule 3).
+ *
+ * A step that throws anything else is recorded (`step_failed`) and the run goes on with the next part.
+ */
+export interface BimSourceSyncStep {
+  /** A fixed code, lower case (`[a-z0-9_-]`, at most 64 characters): it goes into `sync_run.details`. */
+  readonly name: string;
+  run(context: BimSourceStepContext): Promise<BimSourceStepResult>;
+}
+
+export interface BimSourceStepContext {
+  /** The worker's database (role `nexus_worker`). */
+  readonly db: Database;
+  readonly connector: ModelSourceConnector;
+  /** `core.source_system.code` of the source: the catalogue rows of this run carry it. */
+  readonly sourceSystem: string;
+  /** The run: its signal, its time limit and `call` (one outbound call with a timeout). */
+  readonly run: JobRunContext;
+  /** The settings this run read. */
+  readonly settings: BimSourceSettings;
+  /** When the run started, on the job's clock. Use it for `retired_at` and the like. */
+  readonly startedAt: Date;
+}
+
+export interface BimSourceStepResult {
+  /** Rows read from the source or the catalogue (count only). */
+  read: number;
+  /** Rows written (count only). */
+  written: number;
+  /** HTTP requests the step made, when it knows. */
+  calls?: number;
+  /** True when the step stopped early (budget, time) and has more to do at the next run. */
+  cut?: boolean;
+}
+
+export interface BimSourceSyncSteps {
+  /** P2-50. Runs after the folder walks and before the version lists. */
+  markTracked?: BimSourceSyncStep;
+  /** P2-39 and later. Run after the version lists, in this order. */
+  afterVersions?: readonly BimSourceSyncStep[];
+}
+
+/** Injection token of the steps. Not provided: the job runs with none. */
+export const BIM_SOURCE_SYNC_STEPS = Symbol('BIM_SOURCE_SYNC_STEPS');

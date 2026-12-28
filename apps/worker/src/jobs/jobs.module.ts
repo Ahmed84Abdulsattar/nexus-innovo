@@ -9,6 +9,8 @@ import { LoggingMetrics, Metrics } from '../observability/metrics.js';
 import { SchedulerService } from '../scheduler/scheduler.service.js';
 import { DatomsAuthGate } from './datoms-auth-gate.js';
 import { AssetStateJob } from './asset-state.job.js';
+import { BimSourceSyncJob } from './bim-source-sync/bim-source-sync.job.js';
+import { MODEL_SOURCE } from './bim-source-sync/bim-source-steps.js';
 import { CatalogueSyncJob, SOURCE_CONNECTOR, SOURCE_MODE } from './catalogue-sync.job.js';
 import { EventsSyncJob } from './events-sync.job.js';
 import { LivePollJob } from './live-poll.job.js';
@@ -89,6 +91,12 @@ const connectorLogger = new Logger('DatomsClient');
     MaintenanceJob,
     RollupJob,
     EventsSyncJob,
+    // P2-28: the model source catalogue sync. No model source is wired yet (the connector of P2-29 needs the
+    // AUTODESK_* service account, and its factory fails start-up without one), so the
+    // job does not register and nothing calls outside. Wiring it is replacing this provider with the connector's
+    // factory (connector and request budget); the steps of P2-50 and P2-39 are given with BIM_SOURCE_SYNC_STEPS.
+    { provide: MODEL_SOURCE, useValue: null },
+    BimSourceSyncJob,
   ],
   exports: [
     CatalogueSyncJob,
@@ -97,6 +105,7 @@ const connectorLogger = new Logger('DatomsClient');
     MaintenanceJob,
     RollupJob,
     EventsSyncJob,
+    BimSourceSyncJob,
     SchedulerService,
   ],
 })
