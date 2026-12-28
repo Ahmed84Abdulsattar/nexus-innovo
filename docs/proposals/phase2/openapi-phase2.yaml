@@ -390,6 +390,7 @@ paths:
                         elevationSource: model
                         heightM: 3.6
                         sortOrder: 1
+                        modelLevelGuid: e3e052f9-0156-11d5-9301-0000863f27ad-00000001
                         plan:
                           modelId: 0193a7c2-0000-7000-8000-0000000000d1
                           versionId: 0193a7c2-0000-7000-8000-0000000000e7
@@ -407,6 +408,7 @@ paths:
                         elevationSource: model
                         heightM: 3.6
                         sortOrder: 2
+                        modelLevelGuid: e3e052f9-0156-11d5-9301-0000863f27ad-00000002
                         plan:
                           modelId: 0193a7c2-0000-7000-8000-0000000000d1
                           versionId: 0193a7c2-0000-7000-8000-0000000000e7
@@ -424,6 +426,7 @@ paths:
                         elevationSource: model
                         heightM: 3.6
                         sortOrder: 3
+                        modelLevelGuid: e3e052f9-0156-11d5-9301-0000863f27ad-00000003
                         plan:
                           modelId: 0193a7c2-0000-7000-8000-0000000000d1
                           versionId: 0193a7c2-0000-7000-8000-0000000000e7
@@ -461,6 +464,7 @@ paths:
                         elevationSource: null
                         heightM: null
                         sortOrder: 1
+                        modelLevelGuid: null
                         plan: null
                         planMissing: not_read_yet
                         arcgisLevelValue: null
@@ -492,6 +496,7 @@ paths:
                         elevationSource: model
                         heightM: null
                         sortOrder: 1
+                        modelLevelGuid: e3e052f9-0156-11d5-9301-0000863f27ad-00000005
                         plan: null
                         planMissing: no_2d_view_for_level
                         arcgisLevelValue: null
@@ -503,6 +508,7 @@ paths:
                         elevationSource: model
                         heightM: null
                         sortOrder: 2
+                        modelLevelGuid: e3e052f9-0156-11d5-9301-0000863f27ad-00000006
                         plan:
                           modelId: 0193a7c2-0000-7000-8000-0000000000d3
                           versionId: 0193a7c2-0000-7000-8000-0000000000e9
@@ -520,6 +526,7 @@ paths:
                         elevationSource: model
                         heightM: null
                         sortOrder: 3
+                        modelLevelGuid: e3e052f9-0156-11d5-9301-0000863f27ad-00000007
                         plan: null
                         planMissing: no_2d_view_for_level
                         arcgisLevelValue: null
@@ -548,6 +555,7 @@ paths:
                         elevationSource: model
                         heightM: 4
                         sortOrder: 1
+                        modelLevelGuid: e3e052f9-0156-11d5-9301-0000863f27ad-00000008
                         plan:
                           modelId: 0193a7c2-0000-7000-8000-0000000000d4
                           versionId: 0193a7c2-0000-7000-8000-0000000000ea
@@ -718,8 +726,9 @@ paths:
       x-scope: project
       x-feature-flag: project.bim
       description: |
-        `Cache-Control: no-store`. Ask again one minute before `expiresAt`. Rate-limited per user (its own
-        bucket).
+        `Cache-Control: no-store`. Give `expiresInSeconds` to the viewer as it is; the viewer asks for a token
+        again near its end, and that call is answered from this route again. Rate-limited per user, in its own
+        bucket: 30 calls a minute, then a 429 `model_access_rate_limited` with `Retry-After`.
 
         **The live answer is `aps_viewable`** (ADR 0025): the URN, the region and a short Autodesk viewer
         token. The API keeps one token per model version in memory and hands the same one out until it is near
@@ -753,14 +762,42 @@ paths:
                     region: EMEA
                     token: EXAMPLE-NOT-A-REAL-TOKEN
                     expiresAt: '2027-01-14T10:33:00Z'
+                    expiresInSeconds: 3540
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          description: |
+            `model_access_rate_limited`: this user asked more than 30 times in a minute. Nothing was asked of
+            Autodesk. Wait the `Retry-After` seconds, then try once.
+          headers:
+            Retry-After:
+              description: Seconds to wait before the next call.
+              schema: { type: integer, format: int32, minimum: 1, maximum: 60 }
+              example: 30
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Too Many Requests
+                status: 429
+                detail: Too many model access calls. Try again later.
+                code: model_access_rate_limited
+                correlationId: 5b0f6c1e-7d2a-4c53-9a44-0d1f2e3a4b5e
         '503':
           description: '`model_host_unavailable`: Autodesk did not give a token within the timeout. Show "Model unavailable" with "Try again". The building shapes on the map do not depend on this.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Service Unavailable
+                status: 503
+                detail: The model host did not answer in time.
+                code: model_host_unavailable
+                correlationId: 5b0f6c1e-7d2a-4c53-9a44-0d1f2e3a4b5d
 
   /v1/projects/{projectId}/models/{modelId}/element-links:
     get:
@@ -1713,6 +1750,7 @@ components:
       description: New values for `PROBLEM_CODES` in packages/shared. The phase 1 values stay.
       enum:
         - model_host_unavailable
+        - model_access_rate_limited
         - headcount_not_summable
         - camera_retired
         - cctv_playback_disabled
@@ -1851,7 +1889,7 @@ components:
 
     Level:
       type: object
-      required: [id, name, elevationM, elevationSource, heightM, sortOrder, plan, planMissing, slice, sliceMissing]
+      required: [id, name, elevationM, elevationSource, heightM, sortOrder, modelLevelGuid, plan, planMissing, slice, sliceMissing]
       properties:
         id: { type: string, format: uuid }
         name: { type: string, description: 'As the model gives it. Never renamed.' }
@@ -1877,6 +1915,17 @@ components:
             The floor's own height in metres, when the model's level data gives it. Used for the last floor's
             slice only; when null, the building's height closes the last floor. P2-48.
         sortOrder: { type: integer, format: int32 }
+        modelLevelGuid:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 100
+          description: |
+            The level's own id inside the model, as the model's level data gives it, written by the worker.
+            **Unique only inside one model:** two buildings may carry the same value, so always use it together
+            with the building's model. Null = the level did not come from a model. The model panel finds this
+            floor inside the Autodesk viewer by it. Only when it is null may the panel match by the exact
+            `name`; when there is not one single match, it isolates nothing. Never match by a look-alike name
+            or by an elevation.
         plan:
           description: |
             The floor's 2D view: a sheet or a view of the current model version, as the Autodesk manifest names
@@ -1891,10 +1940,12 @@ components:
           enum: [no_model, no_2d_view_for_level, not_read_yet, null]
           description: |
             Why `plan` is null. Null exactly when there is a plan.
-            - `no_model`: the building has no model with a current version.
+            - `no_model`: the building has no model with a current version. Show "No model for this building
+              yet".
             - `no_2d_view_for_level`: the model was read, and it has no 2D view that its own data ties to
               this level. Show "No plan for this floor yet".
-            - `not_read_yet`: there is a current version, and the worker has not read its views yet.
+            - `not_read_yet`: there is a current version, and the worker has not read its views yet. Show
+              "Plans are being read. Try again in a few minutes."
         arcgisLevelValue: { type: [integer, 'null'], format: int32, description: 'The value for the scene layer''s level filter.' }
         slice:
           description: Null = this floor has no slice on the map. `sliceMissing` says why. P2-48.
@@ -2304,7 +2355,7 @@ components:
         The live answer. The browser gives the URN and the token to the Autodesk viewer, which streams the
         model from Autodesk. `urn` and `region` are the stored `provider_ref` of the version, written by the
         worker when it made the version (ADR 0025); the API adds only the token and its expiry.
-      required: [delivery, versionId, urn, region, token, expiresAt]
+      required: [delivery, versionId, urn, region, token, expiresAt, expiresInSeconds]
       properties:
         delivery: { const: aps_viewable }
         versionId: { type: string, format: uuid }
@@ -2312,6 +2363,15 @@ components:
         region: { type: string, minLength: 1, maxLength: 20, pattern: '^[A-Za-z0-9_-]{1,20}$', description: 'The Autodesk region of the hub, as the hub gives it: a short ASCII code.' }
         token: { type: string, minLength: 1, description: 'A short-lived Autodesk viewer token. Give it to the viewer''s token callback only. Never log it, store it or put it in an address.' }
         expiresAt: { type: string, format: date-time, description: 'Never less than 15 minutes ahead when handed out.' }
+        expiresInSeconds:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 86400
+          description: |
+            How many seconds the token still lives, counted by the server when it answered. Give it to the
+            viewer's token callback as it is. The browser's clock plays no part: do not work it out from
+            `expiresAt`. Never less than 900 when handed out.
     ModelAccessArcgis:
       type: object
       description: Not built (ADR 0026). Waits for route A1 (P2-21).
