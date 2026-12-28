@@ -96,6 +96,18 @@ export interface AuditLog {
   user_id: string | null;
 }
 
+export interface BimFloorPlan {
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  kind: Generated<string>;
+  level_id: string;
+  project_id: string;
+  retired_at: Timestamp | null;
+  source_item_id: string;
+  source_view_id: string;
+  updated_at: Generated<Timestamp>;
+}
+
 export interface BimModel {
   building_id: string | null;
   created_at: Generated<Timestamp>;
@@ -122,6 +134,87 @@ export interface BimModelVersion {
   source_version_id: string;
   status: Generated<string>;
   version_no: number;
+}
+
+export interface BimSourceItem {
+  external_id: string;
+  file_type: string | null;
+  first_seen_at: Generated<Timestamp>;
+  id: Generated<string>;
+  kind: string;
+  latest_version_no: number | null;
+  missed_reads: Generated<number>;
+  name: string;
+  parent_id: string | null;
+  path: string;
+  retired_at: Timestamp | null;
+  source_project_id: string;
+  tracked: Generated<boolean>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface BimSourceLevel {
+  building_story: boolean | null;
+  created_at: Generated<Timestamp>;
+  elevation: Numeric | null;
+  elevation_unit: string | null;
+  first_seen_version_id: string;
+  height: Numeric | null;
+  id: Generated<string>;
+  last_seen_version_id: string;
+  level_guid: string | null;
+  name: string;
+  retired_at: Timestamp | null;
+  source_item_id: string;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface BimSourceProject {
+  external_id: string;
+  first_seen_at: Generated<Timestamp>;
+  hub_external_id: string;
+  hub_name: string | null;
+  id: Generated<string>;
+  last_walk_at: Timestamp | null;
+  last_walk_complete: boolean | null;
+  missed_reads: Generated<number>;
+  name: string;
+  project_id: string | null;
+  region: string | null;
+  retired_at: Timestamp | null;
+  source_system: string;
+  updated_at: Generated<Timestamp>;
+  walk_requested_at: Timestamp | null;
+}
+
+export interface BimSourceVersion {
+  authoring_version: string | null;
+  derivative_state: string | null;
+  external_id: string;
+  first_seen_at: Generated<Timestamp>;
+  has_derivative: boolean | null;
+  id: Generated<string>;
+  missed_reads: Generated<number>;
+  retired_at: Timestamp | null;
+  size_bytes: Int8 | null;
+  source_created_at: Timestamp | null;
+  source_item_id: string;
+  updated_at: Generated<Timestamp>;
+  version_no: number;
+}
+
+export interface BimSourceView {
+  created_at: Generated<Timestamp>;
+  dimension: string;
+  external_id: string;
+  first_seen_version_id: string;
+  id: Generated<string>;
+  kind: string | null;
+  last_seen_version_id: string;
+  name: string;
+  retired_at: Timestamp | null;
+  source_item_id: string;
+  updated_at: Generated<Timestamp>;
 }
 
 export interface CoreAsset {
@@ -218,6 +311,7 @@ export interface CoreLevel {
   external_id: string | null;
   height_m: Numeric | null;
   id: Generated<string>;
+  model_level_guid: string | null;
   name: string;
   retired_at: Timestamp | null;
   sort_order: Generated<number>;
@@ -590,8 +684,14 @@ export interface DB {
   "access.role_permission": AccessRolePermission;
   "access.user_role": AccessUserRole;
   "audit.log": AuditLog;
+  "bim.floor_plan": BimFloorPlan;
   "bim.model": BimModel;
   "bim.model_version": BimModelVersion;
+  "bim.source_item": BimSourceItem;
+  "bim.source_level": BimSourceLevel;
+  "bim.source_project": BimSourceProject;
+  "bim.source_version": BimSourceVersion;
+  "bim.source_view": BimSourceView;
   "core.asset": CoreAsset;
   "core.asset_project_period": CoreAssetProjectPeriod;
   "core.asset_type": CoreAssetType;

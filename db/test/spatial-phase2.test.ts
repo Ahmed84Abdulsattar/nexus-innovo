@@ -143,10 +143,10 @@ const AFTER = {
   // none of the three tables (review L8). The trigger spatial_source_guard stays as defence in depth.
   writes: [
     'nexus_worker INSERT core.building: id project_id name code bim_ref source_system external_id',
-    'nexus_worker INSERT core.level: id building_id name elevation_m sort_order bim_ref source_system external_id height_m elevation_source',
+    'nexus_worker INSERT core.level: id building_id name elevation_m sort_order bim_ref source_system external_id height_m elevation_source model_level_guid',
     'nexus_worker INSERT core.zone: id project_id level_id name kind boundary bim_ref source_system external_id',
     'nexus_worker UPDATE core.building: name bim_ref retired_at footprint footprint_source footprint_kind footprint_missing_reason base_elevation_m height_m shape_updated_at shape_source_version_id',
-    'nexus_worker UPDATE core.level: name elevation_m sort_order bim_ref retired_at height_m elevation_source',
+    'nexus_worker UPDATE core.level: name elevation_m sort_order bim_ref retired_at height_m elevation_source model_level_guid',
     'nexus_worker UPDATE core.zone: level_id name kind boundary bim_ref retired_at',
   ],
   wholeTable: [],

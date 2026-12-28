@@ -156,12 +156,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
                                  || coalesce(' DEFAULT ' || pg_get_expr(d.adbin, d.adrelid), ''), E'\\n' ORDER BY a.attnum)
                  FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
                 WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS cols
-         FROM pg_class c WHERE c.relnamespace = 'bim'::regnamespace AND c.relkind = 'r' ORDER BY 1`,
+         FROM pg_class c WHERE c.relnamespace = 'bim'::regnamespace AND c.relkind = 'r'
+          AND c.relname NOT LIKE 'source\\_%' AND c.relname <> 'floor_plan' ORDER BY 1`,
     );
     const shape = Object.fromEntries(rows.map((r) => [r.t, r.cols.split('\n')]));
     expect(rows.every((r) => !r.rls && r.options === null)).toBe(true);
     const ts = 'timestamp with time zone';
-    // Exactly these two: bim.file and bim.element_link are not created (ADR 0026).
+    // Exactly these two: bim.file and bim.element_link are not created (ADR 0026). The source catalogue (bim.source_*
+    // and bim.floor_plan, migration 0031) has its own test, db/test/bim-source.test.ts.
     expect(shape).toEqual({
       'bim.model': [
         'id uuid NOT NULL DEFAULT gen_random_uuid()',
@@ -190,13 +192,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
         `retired_at ${ts}`,
       ],
     });
-    // No person column anywhere in the registry, and the migration seeds no setting.
+    // No person column anywhere in schema bim. (The bim.source_* settings are seeded by migration 0031.)
     expect(
       (await admin.query(`SELECT 1 FROM pg_constraint WHERE connamespace = 'bim'::regnamespace AND confrelid = 'access.app_user'::regclass`)).rowCount,
     ).toBe(0);
-    expect((await admin.query(`SELECT 1 FROM core.setting WHERE key LIKE 'bim.%'`)).rowCount).toBe(0);
     expect(
-      (await admin.query(`SELECT proname::text FROM pg_proc WHERE pronamespace = 'bim'::regnamespace ORDER BY 1`)).rows,
+      (
+        await admin.query(
+          `SELECT proname::text FROM pg_proc WHERE pronamespace = 'bim'::regnamespace AND proname LIKE 'model\\_%' ORDER BY 1`,
+        )
+      ).rows,
     ).toEqual([{ proname: 'model_guard' }, { proname: 'model_version_guard' }]);
     // The current version is the one 'ready' version: the model keeps no pointer to it (review L1).
     expect(
@@ -206,7 +211,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
 
   it('has the indexes of the design and nothing else', async () => {
     const { rows } = await admin.query<{ d: string }>(
-      `SELECT regexp_replace(indexdef, '^CREATE (UNIQUE )?INDEX ', '\\1') AS d FROM pg_indexes WHERE schemaname = 'bim'`,
+      `SELECT regexp_replace(indexdef, '^CREATE (UNIQUE )?INDEX ', '\\1') AS d FROM pg_indexes
+        WHERE schemaname = 'bim' AND tablename IN ('model', 'model_version')`,
     );
     expect(rows.map((r) => r.d).sort()).toEqual(
       [

@@ -517,12 +517,17 @@ CREATE TABLE core.level (
   -- Where elevation_m came from: 'model' (read from the model) or 'legacy' (stored before migration 0028). NULL
   -- exactly when elevation_m is.
   elevation_source text CONSTRAINT level_elevation_source_chk CHECK (elevation_source IN ('model', 'legacy')),
+  -- The level's unique id inside its model (bim.source_level.level_guid; migration 0031). Unique only inside one
+  -- model, so unique per building among live rows. Written by the worker only. NULL when the level is not from a model.
+  model_level_guid text CONSTRAINT level_model_level_guid_len_chk CHECK (char_length(model_level_guid) BETWEEN 1 AND 500),
   UNIQUE (source_system, external_id),
   UNIQUE (id, building_id),       -- target of core.asset's (level_id, building_id) foreign key
   CONSTRAINT level_elevation_source_pair_chk CHECK ((elevation_m IS NULL) = (elevation_source IS NULL))
 );
 CREATE UNIQUE INDEX level_live_name_uq ON core.level (building_id, name)
   WHERE retired_at IS NULL AND source_system IS DISTINCT FROM 'bim';
+CREATE UNIQUE INDEX level_live_model_guid_uq ON core.level (building_id, model_level_guid)
+  WHERE retired_at IS NULL AND model_level_guid IS NOT NULL;
 CREATE TABLE core.zone (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   project_id    uuid NOT NULL REFERENCES core.project(id),
@@ -2212,6 +2217,228 @@ END $$;
 CREATE TRIGGER model_version_guard BEFORE INSERT OR UPDATE ON bim.model_version
   FOR EACH ROW EXECUTE FUNCTION bim.model_version_guard();
 
+-- The source catalogue (migration 0031; ADR 0025 and 0026): a read copy of what the model source (Autodesk Forma)
+-- lists. The worker fills it (job bim-source-sync and its steps); the API reads four of the six tables and writes none.
+-- source_project: a project the service account can see; project_id is the Nexus project it feeds (NULL = not linked).
+-- source_item: a folder or a file; external_id is the lineage id, so a move changes parent_id and path only.
+-- source_version: a version of a file; has_derivative and derivative_state say what the source already converted.
+-- source_view, source_level: the sheets, views and levels of a tracked file. kind is NULL when the source does not say
+-- sheet or view. elevation and height are exactly as reported, and elevation_unit is NULL when the source states none.
+-- floor_plan: a link from a level to a 2D view; one live link per level; nothing is stored or drawn.
+-- missed_reads counts the complete reads of the source in a row that did not list the row; the worker retires a row
+-- at catalogue.retire_after_misses, and a row that is listed again is live again with 0. Rows are never deleted.
+CREATE TABLE bim.source_project (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  source_system       text NOT NULL REFERENCES core.source_system(code),
+  external_id         text NOT NULL
+                      CONSTRAINT source_project_external_id_len_chk CHECK (char_length(external_id) BETWEEN 1 AND 500),
+  hub_external_id     text NOT NULL
+                      CONSTRAINT source_project_hub_external_id_len_chk CHECK (char_length(hub_external_id) BETWEEN 1 AND 500),
+  hub_name            text CONSTRAINT source_project_hub_name_len_chk CHECK (char_length(hub_name) BETWEEN 1 AND 500),
+  name                text NOT NULL CONSTRAINT source_project_name_len_chk CHECK (char_length(name) BETWEEN 1 AND 500),
+  region              text CONSTRAINT source_project_region_len_chk CHECK (char_length(region) BETWEEN 1 AND 100),
+  project_id          uuid REFERENCES core.project(id),
+  walk_requested_at   timestamptz,
+  last_walk_at        timestamptz,
+  last_walk_complete  boolean,
+  missed_reads        int NOT NULL DEFAULT 0 CONSTRAINT source_project_missed_reads_chk CHECK (missed_reads >= 0),
+  first_seen_at       timestamptz NOT NULL DEFAULT now(),
+  retired_at          timestamptz,
+  updated_at          timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT source_project_source_key UNIQUE (source_system, external_id),
+  CONSTRAINT source_project_walk_pair_chk CHECK ((last_walk_at IS NULL) = (last_walk_complete IS NULL))
+);
+CREATE INDEX source_project_live_idx ON bim.source_project (source_system, last_walk_at) WHERE retired_at IS NULL;
+CREATE INDEX source_project_live_project_idx ON bim.source_project (project_id)
+  WHERE project_id IS NOT NULL AND retired_at IS NULL;
+CREATE TRIGGER source_project_touch BEFORE UPDATE ON bim.source_project
+  FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+CREATE TABLE bim.source_item (
+  id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  source_project_id  uuid NOT NULL REFERENCES bim.source_project(id),
+  external_id        text NOT NULL
+                     CONSTRAINT source_item_external_id_len_chk CHECK (char_length(external_id) BETWEEN 1 AND 500),
+  parent_id          uuid,
+  kind               text NOT NULL CONSTRAINT source_item_kind_chk CHECK (kind IN ('folder', 'file')),
+  name               text NOT NULL CONSTRAINT source_item_name_len_chk CHECK (char_length(name) BETWEEN 1 AND 500),
+  path               text NOT NULL CONSTRAINT source_item_path_len_chk CHECK (char_length(path) BETWEEN 1 AND 4000),
+  file_type          text CONSTRAINT source_item_file_type_len_chk CHECK (char_length(file_type) BETWEEN 1 AND 32),
+  latest_version_no  int CONSTRAINT source_item_latest_version_no_chk CHECK (latest_version_no > 0),
+  tracked            boolean NOT NULL DEFAULT false,
+  missed_reads       int NOT NULL DEFAULT 0 CONSTRAINT source_item_missed_reads_chk CHECK (missed_reads >= 0),
+  first_seen_at      timestamptz NOT NULL DEFAULT now(),
+  retired_at         timestamptz,
+  updated_at         timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT source_item_project_external_key UNIQUE (source_project_id, external_id),
+  CONSTRAINT source_item_id_project_key UNIQUE (id, source_project_id),   -- target of the parent foreign key
+  CONSTRAINT source_item_parent_fk FOREIGN KEY (parent_id, source_project_id)
+    REFERENCES bim.source_item (id, source_project_id),
+  CONSTRAINT source_item_parent_not_self_chk CHECK (parent_id <> id),
+  -- A folder has no file type and no version, and is never tracked.
+  CONSTRAINT source_item_folder_chk
+    CHECK (kind = 'file' OR (file_type IS NULL AND latest_version_no IS NULL AND NOT tracked))
+);
+CREATE INDEX source_item_live_parent_idx ON bim.source_item (source_project_id, parent_id) WHERE retired_at IS NULL;
+CREATE INDEX source_item_tracked_idx ON bim.source_item (id) WHERE tracked AND retired_at IS NULL;   -- the version poll
+CREATE TRIGGER source_item_touch BEFORE UPDATE ON bim.source_item
+  FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+CREATE TABLE bim.source_version (
+  id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  source_item_id     uuid NOT NULL REFERENCES bim.source_item(id),
+  external_id        text NOT NULL
+                     CONSTRAINT source_version_external_id_len_chk CHECK (char_length(external_id) BETWEEN 1 AND 500),
+  version_no         int NOT NULL CONSTRAINT source_version_no_chk CHECK (version_no > 0),
+  source_created_at  timestamptz,
+  size_bytes         bigint CONSTRAINT source_version_size_chk CHECK (size_bytes >= 0),
+  authoring_version  text CONSTRAINT source_version_authoring_len_chk CHECK (char_length(authoring_version) BETWEEN 1 AND 100),
+  has_derivative     boolean,
+  derivative_state   text CONSTRAINT source_version_derivative_state_len_chk CHECK (char_length(derivative_state) BETWEEN 1 AND 100),
+  missed_reads       int NOT NULL DEFAULT 0 CONSTRAINT source_version_missed_reads_chk CHECK (missed_reads >= 0),
+  first_seen_at      timestamptz NOT NULL DEFAULT now(),
+  retired_at         timestamptz,
+  updated_at         timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT source_version_item_external_key UNIQUE (source_item_id, external_id),
+  CONSTRAINT source_version_id_item_key UNIQUE (id, source_item_id)   -- target of the view and level foreign keys
+);
+CREATE INDEX source_version_live_item_idx ON bim.source_version (source_item_id, version_no DESC) WHERE retired_at IS NULL;
+CREATE TRIGGER source_version_touch BEFORE UPDATE ON bim.source_version
+  FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+CREATE TABLE bim.source_view (
+  id                     uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  source_item_id         uuid NOT NULL REFERENCES bim.source_item(id),
+  external_id            text NOT NULL
+                         CONSTRAINT source_view_external_id_len_chk CHECK (char_length(external_id) BETWEEN 1 AND 500),
+  name                   text NOT NULL CONSTRAINT source_view_name_len_chk CHECK (char_length(name) BETWEEN 1 AND 500),
+  kind                   text CONSTRAINT source_view_kind_chk CHECK (kind IN ('sheet', 'view')),
+  dimension              text NOT NULL CONSTRAINT source_view_dimension_chk CHECK (dimension IN ('2d', '3d')),
+  first_seen_version_id  uuid NOT NULL,
+  last_seen_version_id   uuid NOT NULL,
+  retired_at             timestamptz,
+  created_at             timestamptz NOT NULL DEFAULT now(),
+  updated_at             timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT source_view_item_external_key UNIQUE (source_item_id, external_id),
+  CONSTRAINT source_view_id_item_key UNIQUE (id, source_item_id),   -- target of bim.floor_plan's foreign key
+  CONSTRAINT source_view_first_version_fk FOREIGN KEY (first_seen_version_id, source_item_id)
+    REFERENCES bim.source_version (id, source_item_id),
+  CONSTRAINT source_view_last_version_fk FOREIGN KEY (last_seen_version_id, source_item_id)
+    REFERENCES bim.source_version (id, source_item_id)
+);
+CREATE INDEX source_view_live_item_idx ON bim.source_view (source_item_id) WHERE retired_at IS NULL;
+CREATE TRIGGER source_view_touch BEFORE UPDATE ON bim.source_view
+  FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+CREATE TABLE bim.source_level (
+  id                     uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  source_item_id         uuid NOT NULL REFERENCES bim.source_item(id),
+  -- The level's unique id INSIDE its model, as the source gives it (AECModelData). NULL when the source gives none.
+  level_guid             text CONSTRAINT source_level_level_guid_len_chk CHECK (char_length(level_guid) BETWEEN 1 AND 500),
+  name                   text NOT NULL CONSTRAINT source_level_name_len_chk CHECK (char_length(name) BETWEEN 1 AND 500),
+  -- As the source reports them: no scale, no rounding, no conversion. The unit is the one the source states.
+  elevation              numeric,
+  elevation_unit         text CONSTRAINT source_level_elevation_unit_len_chk CHECK (char_length(elevation_unit) BETWEEN 1 AND 50),
+  height                 numeric,
+  building_story         boolean,
+  first_seen_version_id  uuid NOT NULL,
+  last_seen_version_id   uuid NOT NULL,
+  retired_at             timestamptz,
+  created_at             timestamptz NOT NULL DEFAULT now(),
+  updated_at             timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT source_level_first_version_fk FOREIGN KEY (first_seen_version_id, source_item_id)
+    REFERENCES bim.source_version (id, source_item_id),
+  CONSTRAINT source_level_last_version_fk FOREIGN KEY (last_seen_version_id, source_item_id)
+    REFERENCES bim.source_version (id, source_item_id)
+);
+CREATE UNIQUE INDEX source_level_live_name_uq ON bim.source_level (source_item_id, name) WHERE retired_at IS NULL;
+CREATE UNIQUE INDEX source_level_live_guid_uq ON bim.source_level (source_item_id, level_guid)
+  WHERE retired_at IS NULL AND level_guid IS NOT NULL;
+CREATE TRIGGER source_level_touch BEFORE UPDATE ON bim.source_level
+  FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+CREATE TABLE bim.floor_plan (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id      uuid NOT NULL REFERENCES core.project(id),
+  level_id        uuid NOT NULL REFERENCES core.level(id),
+  kind            text NOT NULL DEFAULT 'link' CONSTRAINT floor_plan_kind_chk CHECK (kind IN ('link')),
+  source_view_id  uuid NOT NULL,
+  source_item_id  uuid NOT NULL,
+  retired_at      timestamptz,
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT floor_plan_view_fk FOREIGN KEY (source_view_id, source_item_id)
+    REFERENCES bim.source_view (id, source_item_id)
+);
+CREATE UNIQUE INDEX floor_plan_level_live_uq ON bim.floor_plan (level_id) WHERE retired_at IS NULL;
+CREATE INDEX floor_plan_live_project_idx ON bim.floor_plan (project_id) WHERE retired_at IS NULL;
+CREATE INDEX floor_plan_view_idx ON bim.floor_plan (source_view_id);
+CREATE TRIGGER floor_plan_touch BEFORE UPDATE ON bim.floor_plan
+  FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
+
+CREATE FUNCTION bim.source_catalogue_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+BEGIN
+  -- Defence in depth: the API has no write grant. A login in both roles is treated as the API.
+  IF to_regrole('nexus_api') IS NOT NULL AND (
+    (pg_has_role(current_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+    OR
+    (pg_has_role(session_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')))) THEN
+    RAISE EXCEPTION 'bim.%: only the worker writes the source catalogue (ADR 0026; docs/06 section 3)', TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER source_project_guard BEFORE INSERT OR UPDATE ON bim.source_project
+  FOR EACH ROW EXECUTE FUNCTION bim.source_catalogue_guard();
+CREATE TRIGGER source_item_guard BEFORE INSERT OR UPDATE ON bim.source_item
+  FOR EACH ROW EXECUTE FUNCTION bim.source_catalogue_guard();
+CREATE TRIGGER source_version_guard BEFORE INSERT OR UPDATE ON bim.source_version
+  FOR EACH ROW EXECUTE FUNCTION bim.source_catalogue_guard();
+CREATE TRIGGER source_view_guard BEFORE INSERT OR UPDATE ON bim.source_view
+  FOR EACH ROW EXECUTE FUNCTION bim.source_catalogue_guard();
+CREATE TRIGGER source_level_guard BEFORE INSERT OR UPDATE ON bim.source_level
+  FOR EACH ROW EXECUTE FUNCTION bim.source_catalogue_guard();
+
+CREATE FUNCTION bim.floor_plan_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  has_migrator boolean := to_regrole('nexus_migrator') IS NOT NULL;
+BEGIN
+  -- For EVERY session: the level of a plan is a level of a building of the plan's project.
+  IF TG_OP = 'INSERT' OR NEW.level_id IS DISTINCT FROM OLD.level_id OR NEW.project_id IS DISTINCT FROM OLD.project_id THEN
+    IF NOT EXISTS (SELECT 1 FROM core.level l JOIN core.building b ON b.id = l.building_id
+                    WHERE l.id = NEW.level_id AND b.project_id = NEW.project_id) THEN
+      RAISE EXCEPTION 'bim.floor_plan: the level of a plan is a level of the plan''s project (docs/06 section 3)'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  -- Defence in depth: the API has no write grant. A login in both roles is treated as the API.
+  IF to_regrole('nexus_api') IS NOT NULL AND (
+    (pg_has_role(current_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(current_user, 'nexus_migrator', 'MEMBER')))
+    OR
+    (pg_has_role(session_user, 'nexus_api', 'MEMBER')
+     AND NOT (has_migrator AND pg_has_role(session_user, 'nexus_migrator', 'MEMBER')))) THEN
+    RAISE EXCEPTION 'bim.floor_plan: only the worker writes a floor plan link (ADR 0026; docs/06 section 3)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER floor_plan_guard BEFORE INSERT OR UPDATE ON bim.floor_plan
+  FOR EACH ROW EXECUTE FUNCTION bim.floor_plan_guard();
+
 -- =====================================================================
 -- SEED DATA (reference values; environment-specific seeds live in db/seeds)
 -- =====================================================================
@@ -2219,6 +2446,8 @@ INSERT INTO core.source_system (code, name) VALUES ('datoms', 'DATOMS IoT Platfo
 -- The model registry of Nexus (schema bim): the source of the buildings, levels and zones a model version made, and of
 -- the site_layout row of core.project_module (migration 0028). A source inside Nexus: no connector polls it.
 INSERT INTO core.source_system (code, name) VALUES ('bim', 'BIM model registry');
+-- The model source of the BIM team (migration 0031). Not enabled: no connector is wired yet (P2-29).
+INSERT INTO core.source_system (code, name, enabled) VALUES ('autodesk_forma', 'Autodesk Forma', false);
 
 INSERT INTO core.setting (key, value, description) VALUES
   ('poll.interval_seconds',       '60',  'Default live poll interval. Budget tracker may slow it, never speed it beyond limits. Per-type override: asset_type.poll_interval_seconds (ADR 0006).'),
@@ -2275,6 +2504,15 @@ INSERT INTO telemetry.status_map (source_system, source_value, display_status) V
   ('datoms', 'stopped',      'idle'),
   ('datoms', 'disconnected', 'unknown'),
   ('datoms', 'offline',      'off');
+
+-- The model source sync (migration 0031, worker job bim-source-sync). Deploy-only.
+INSERT INTO core.setting (key, value, description) VALUES
+  ('bim.source_poll_minutes', '15', 'How often the worker job bim-source-sync runs, in minutes (1 to 1440): every run reads the versions of the tracked files. Deploy-only.'),
+  ('bim.source_walk_hour_local', '3', 'The hour of the day (0 to 23, Asia/Dubai) from which the daily read of the model source''s project list and folder trees is due. Deploy-only.'),
+  ('bim.source_file_types', '["rvt","ifc","nwd","dwg","pdf"]', 'The file types the folder walk of the model source keeps (lower case, no dot). Folders are always kept. Deploy-only.'),
+  ('bim.source_max_depth', '12', 'How many folder levels below a project''s root the walk of the model source opens (1 to 50). A walk cut by it is not complete and retires nothing. Deploy-only.'),
+  ('bim.source_budget_share', '0.5', 'The share of every request limit of the model source that Nexus may use (above 0, at most 1): the quota is for the whole organisation. Deploy-only.'),
+  ('job.bim-source-sync.max_run_seconds', '3000', 'The longest one run of the worker job bim-source-sync may take, in seconds (60 to 86400). At the limit it keeps what is complete and goes on at the next run. Deploy-only (Q382).');
 
 INSERT INTO core.feature_flag (key, enabled, description) VALUES
   ('project.weather',     false, 'Weather box (phase 2)'),
@@ -2434,5 +2672,5 @@ SELECT core.create_range_partitions('audit.log',                        'month',
 --     order_date, required_on_site_date, source_state, last_update_at, source_system, external_id)
 -- manpower.daily_count (project_id, day, direct, subcontractor, manhours, safe_manhours, ltifr, source_system)
 -- media.item (id, project_id, kind photo|video|drone|cctv, blob_path, captured_at, uploaded_by)
--- (bim.model and bim.model_version exist since migration 0029. The Autodesk source catalogue, bim.source_* and
---  bim.floor_plan, comes with later phase 2 migrations.)
+-- (bim.model and bim.model_version exist since migration 0029, the source catalogue bim.source_* and bim.floor_plan
+--  since migration 0031.)
