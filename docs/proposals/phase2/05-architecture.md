@@ -617,7 +617,7 @@ There is **no conversion by Nexus**. Model Derivative gives no glTF, so the work
 - An optional `sourceVersionId` says which Forma version it shows.
 - The setting `bim.delivery_allowed` lists the delivery kinds the model sync may make: `["aps_viewable"]` (deploy-only, migration `0031_bim_delivery`). No admin chooses a kind (ADR 0026).
 - **Models are of two kinds:** `building` and `site`.
-- **Publishing fills the spatial tables.** One transaction upserts `core.building` and `core.level` by `external_id` (`source_system = 'bim'`), retires what is gone, points the model at the new version and writes the audit row.
+- **Publishing fills the spatial tables.** One transaction upserts `core.building` and `core.level` by `external_id` (`source_system = 'bim'`; a level's is `<source item id>:<level guid>`, section 8.6a), retires what is gone, points the model at the new version and writes the audit row.
 - **Nexus only checks.** The worker checks a GLB's size, type and hash with a bounded parse. For a scene layer it checks that the item exists, is a building scene layer, is not shared publicly, and is owned by the project's credential. For an `aps_viewable` version it reads only the catalogue: the source version has a finished viewable, and its levels are known.
 
 **The file checklist in `02` section 4 is "nice to have".** Nothing depends on it.
@@ -979,7 +979,7 @@ erDiagram
 | `0028_spatial_phase2` | Source system `bim`. `core.zone`, `core.building` and `core.level`: each unique name rule becomes a unique index among rows that are not retired (section 8.5). `core.zone` gains `created_by`, `updated_by`, `updated_at`. `integration.link_todo.entity_type` also accepts `camera`, `material_status` and `bim_source_project`. | Zones, levels |
 | `0029_bim` | Schema `bim` with `model`, `model_version`, `file`, `element_link`. Settings `bim.*`. | Model registry |
 | `0029_materials` (not built; it takes the next free number when it is, by the rule below) | Schema `materials` and its four tables. Source system `materials_sheet`. Settings `materials.*`. | Materials upload |
-| `0032_bim_source` | Source system `autodesk_forma` ("Autodesk Forma"), not enabled. Tables `bim.source_project`, `bim.source_item`, `bim.source_version` (with `derivative_state`), `bim.source_view`, `bim.source_level`, and `bim.floor_plan` as a link (ADR 0025). `bim.model_version` gains `source_version_id`. Settings `bim.source_*`. | The bim connector, floor plans |
+| `0032_bim_source` | Source system `autodesk_forma` ("Autodesk Forma"), not enabled. Tables `bim.source_project`, `bim.source_item`, `bim.source_version` (with `derivative_state`), `bim.source_view`, `bim.source_level` (with `level_guid`), and `bim.floor_plan` as a link (ADR 0025). `bim.model_version` gains `source_version_id`. `core.level` gains `model_level_guid` (Q507). Settings `bim.source_*`. | The bim connector, floor plans |
 | The P2-37 migration (ADR 0025), written as `0031_bim_delivery`: it takes the next free number when it merges. It needs only `0029_bim`. | `bim.model_version.delivery` accepts `aps_viewable` only, and `provider_ref` is exactly `{ urn, region }` (`docs/06` §3 item 23). Settings `bim.delivery_allowed` = `["aps_viewable"]` and `bim.autodesk_token_timeout_ms`. | The Autodesk viewer |
 | `0031_daily_facts` | Schemas `trips` and `manpower`, each with `daily_count` (plain tables). `integration.daily_fact_day`. Settings `trips.*` and `manpower.*`. No source system row: each vendor's row comes with its connector. | Trips, manpower |
 | `0032_media` | Schema `media` with `camera` and `stream_session` (monthly partitions). Settings `cctv.*` and `retention.stream_session_days`. **Grants `cctv.view` to `leadership`, `project_manager`, `site_user` and `viewer`** (Ahmed, 2026-12-22; ADR 0022). | CCTV |
@@ -1053,6 +1053,7 @@ The columns are added by migration `0028_spatial_phase2` (P2-05, with the change
 | `core.building` | `shape_updated_at` | timestamptz, null | The time of the worker's last write of the shape, also when what it wrote was "no outline" with its reason. |
 | `core.building` | `shape_source_version_id` | uuid → `bim.model_version`, null | The model version the stored shape was read from. It can be older than the current version (see "A newer model version"). |
 | `core.level` | `elevation_m` (exists) | numeric(8,2), null | From the model when its unit is known (section 8.6a). Metres above the building's zero. |
+| `core.level` | `model_level_guid` (planned, P2-28's migration) | text, null | The level's own id inside the model (section 8.6a, Q507). Unique per building among live rows. |
 | `core.level` | `elevation_source` (Q480) | text, null | `model` or `legacy`. Null exactly when `elevation_m` is null, both ways (a CHECK). The worker writes `model`. Rows that had an elevation before this migration are backfilled to `legacy`; the worker replaces them when the model gives a value, and nothing writes `legacy`. |
 | `core.level` | `height_m` | numeric(6,2), null | The floor's own height, from the model's level data when it gives one. Above 0. Used for the last floor's slice only. |
 
@@ -1249,12 +1250,15 @@ Unique: (`source_item_id`, `external_id`). No name or email of a person is store
 
 - **`bim.source_version`** gains `derivative_state` (text, as the manifest reports it) beside `has_derivative`. Nexus reads it and never asks for a conversion.
 - **`bim.source_view`**: one row per sheet or view of a tracked file. `id`, `source_item_id` (FK), `external_id` (the view's id in the manifest), `name` (as the model has it), `kind` CHECK in (`sheet`, `view`), `dimension` CHECK in (`2d`, `3d`), `first_seen_version_id`, `last_seen_version_id`, `retired_at`. Unique: (`source_item_id`, `external_id`).
-- **`bim.source_level`**: one row per level of a tracked model file. `id`, `source_item_id` (FK), `name`, `elevation` (numeric, exactly as the source reports it), `elevation_unit` (text, as reported or as the source documents it; P2-41a confirms the unit), `first_seen_version_id`, `last_seen_version_id`, `retired_at`. Unique among live rows: (`source_item_id`, `name`).
+- **`bim.source_level`**: one row per level of a tracked model file. `id`, `source_item_id` (FK), `name`, `elevation` (numeric, exactly as the source reports it), `elevation_unit` (text, as reported or as the source documents it; P2-41a confirms the unit), `level_guid` (text, the level's own id inside the model, the `guid` of the level in `AECModelData.json`, as reported; Q507), `first_seen_version_id`, `last_seen_version_id`, `retired_at`. Unique among live rows: (`source_item_id`, `name`).
+- **`bim.source_level` is also unique by (`source_item_id`, `level_guid`) among live rows,** where `level_guid` is not null.
+- **`core.level.model_level_guid` (Q507, P2-40; in P2-28's migration):** text, nullable, copied from `bim.source_level.level_guid` when the level row is written. **The worker's column grants in `db/roles.sql` must name `model_level_guid`** (INSERT and UPDATE on `core.level` are by column), or the worker cannot write it. Null for a level that did not come from a model. **Unique per building among live rows** (a partial unique index on (`building_id`, `model_level_guid`) where it is not null and the row is not retired). It is unique only inside one model, never across models. The API sends it as `Level.modelLevelGuid`.
+- **A bim level's `external_id` is `<source item id>:<level guid>`** (`source_system = 'bim'`). `<source item id>` is **Autodesk's item id** of the model file, the value in `bim.source_item.external_id`; it is not the Nexus row id. Then a colon, and the level's guid. The guid alone repeats between models; with the file's id in front the `external_id` is unique everywhere.
 - A view or a level that is gone from a newer version is retired, never deleted. Whether a view's id stays the same between versions is not verified (P2-41b). If it does not, the match is by name and kind.
 - Publishing writes `core.level.elevation_m` from `elevation` only when the unit is known. With an unknown unit it stays null.
 - The worker writes these tables. The API reads them and writes none of them.
 
-**Other changes in 0030:** `bim.model_version` gains `source_version_id`. `bim.floor_plan` is created here, as a link (section 8.6), with `bim.source_view` and `bim.source_level`. `integration.link_todo` gains the entity type `bim_source_project`. `core.source_system` gains (`autodesk_forma`, `Autodesk Forma`), not enabled.
+**Other changes in 0032:** `bim.model_version` gains `source_version_id`. `core.level` gains `model_level_guid` (above). `bim.floor_plan` is created here, as a link (section 8.6), with `bim.source_view` and `bim.source_level`. `integration.link_todo` gains the entity type `bim_source_project`. `core.source_system` gains (`autodesk_forma`, `Autodesk Forma`), not enabled.
 
 **Settings:** `bim.source_poll_minutes` = 15, `bim.source_walk_hour_local` = 3, `bim.source_file_types` = `["rvt","ifc","nwd","dwg","pdf"]`, `bim.source_max_depth` = 12, `bim.source_budget_share` = 0.5 (the share of each Autodesk limit Nexus may use).
 
@@ -2335,56 +2339,24 @@ The contract is `openapi-phase2.yaml` in this folder. This section is the short 
 
 ### 12.4 The model viewer
 
-Build one wrapper in `apps/web/src/components/map/arcgis/`, beside the map adapter (hard rule 7). Pages never import a viewer library.
-
-**ADR 0025: the model panel comes first.** The default model is `aps_viewable`, shown by the Autodesk viewer in a panel on the project page (frontend package F-3b). The wrapper above is for a GLB file (the fallback) and, later, a scene layer.
+**ADR 0025: the model panel.** A model is `aps_viewable`, shown by the Autodesk viewer in a panel on the project page (frontend package F-3b). Pages never import a viewer library. **The full guide for the frontend is `docs/11-frontend-guide.md`, "Model panel, the Autodesk viewer" (P2-40);** the points below are its short form.
 
 1. One wrapper, `<ModelViewer>`, in `apps/web/src/components/model-viewer/`. **Only its `aps/` folder loads Autodesk's script or uses `Autodesk.*`**, the twin of hard rule 7. The script comes from Autodesk's address, pinned to a version. The version (the 8 preview or a pinned 7) is set by the spike, P2-41a. Use only what is safe in viewer 8.
-2. Load nothing of Autodesk's until the panel is opened. Then call `POST …/access`. The access answer is `{ delivery, versionId, urn, region, token, expiresAt }`. Give the viewer the URN and the token through its token callback. Ask again one minute before `expiresAt`.
+2. Load nothing of Autodesk's until the panel is opened. Then call `POST …/access`. The access answer is `{ delivery, versionId, urn, region, token, expiresAt, expiresInSeconds }`. Give the viewer the token through its token callback with `expiresInSeconds` as it is (the server counted it; the browser's clock plays no part), and answer the viewer's next token call from a new `POST …/access`. Load the document as `'urn:' + urn`.
 3. Open on the default 3D view with the camera above the model. The floor rail comes from our API (`levels[]`). The viewer's own levels panel is not shown.
-4. A floor click isolates that level in 3D through `Autodesk.AEC.LevelsExtension`, inside `aps/`, matched to our level by name and elevation. "2D" loads `level.plan` (a sheet or a view) in the same viewer, with the same token. A level with no plan shows "No plan for this floor yet".
-5. Never put the token in the page address, in storage or in a log. A 503, or a script that does not load, shows "Could not load the model" with "Try again". A 404 means the model is gone: close the panel.
+4. A floor click isolates that level in 3D through `Autodesk.AEC.LevelsExtension`, inside `aps/`, matched to our level by `level.modelLevelGuid` (by the exact name only when that is null, Q507); when there is not one single match nothing is isolated. "2D" loads `level.plan` by its `viewableGuid` in the same viewer, with the same token, after checking `plan.versionId` against the access answer's `versionId` (when they differ, read the buildings again). A level with no plan shows the text of its `planMissing`; the guide has the three texts.
+5. Never put the token in the page address, in storage or in a log. A 503, or a script that does not load, shows "Model unavailable" with "Try again". A 404 means the model is gone: close the panel. A 429 `model_access_rate_limited` (30 calls a minute per user) waits `Retry-After` and tries once.
 6. Do not use `Autodesk.DataVisualization`, `viewer.impl` or three.js objects: version 8 removes them.
 7. A click on a zone that belongs to a building opens the same panel. From P2-48, a click on a building's floor slice on a map opens it too, at that floor's 2D view (section 7.2a). These are the only ties to the map.
 8. Send the timing marks of `06` section 8.5 for this viewer too.
 
-The full guide is finished in P2-40. The shapes are in the OpenAPI file from P2-37. Until then the mock and the spike's dev URN are the contract.
+The shapes are in the OpenAPI file (P2-37) and the guide is in `docs/11` (P2-40). Until P2-38 is built the mock and the spike's dev URN are the contract.
 
-**The other two access shapes (a GLB file, and a scene layer when a project has one):**
-
-1. `GET /projects/{projectId}/models` gives each model with `currentVersion { id, versionNo, delivery, georeference, parts[] }`.
-2. `POST /projects/{projectId}/models/{modelId}/access` gives one of two shapes. Branch on `delivery` only inside the wrapper.
-
-| `delivery` | Answer | What the wrapper does |
-|---|---|---|
-| `arcgis_scene_layer` | `{ serviceUrl, token, expiresAt }` | Add a `BuildingSceneLayer` for `serviceUrl`. Register the token for that one address only. Show the Overview sublayer first. Use the layer's own level filter with `level.arcgisLevelValue`. |
-| `blob_glb` | `{ baseUrl, ticket, expiresAt }` | The wrapper downloads each of `parts[]` itself from `baseUrl + part.path` with the browser's `fetch`, sending `Authorization: Bearer <ticket>`, and hands the bytes to the SDK through a request interceptor whose `before` returns them (`06` section 6.1; TV-8 is the open check). The ticket is never put in the address: the route refuses it there. Use the default cache mode, so the browser asks before every use and gets a 304. `part.sizeBytes` is the served size, for a real progress bar. Place the parts with `georeference`. A part has `levelId` or null (the shell). Load the shell, then the picked level, never every level. |
-
-1. Ask for access again one minute before `expiresAt`. A 404 then, or a 401 or 404 on a later content request, means access is gone: remove the model from the view.
-2. Never put a token or a ticket in the page address, in storage or in a log.
-3. A 503 `model_host_unavailable` means ArcGIS did not answer. Show "Could not load the model" with "Try again".
-4. Element picking exists only for `arcgis_scene_layer`. `GET …/models/{modelId}/element-links?keys=` returns the links for picked element keys. With no link, show the element's own attributes from the layer, as the model holds them.
-
-**Drawings that are not in Forma (P2-32, when asked).** A drawing in Forma is `level.plan` in the model panel, above. A level's other drawings are PDFs. Until the tiles of P2-36c exist, "Open original" downloads the whole PDF with the Entra token and opens it in the browser's own reader in a new tab (`06` section 7.5). From P2-36c the drawing panel shows tiles in a deep-zoom viewer. Send `?v=<planVersion>`: it names the version. The answer is `private, no-cache`, so the browser keeps the file and asks before each use. Do not try to lay a drawing over the map: it has no coordinates.
+**The other access shape (ADR 0026, P2-01d).** The GLB shape (`blob_glb`, a ticket and `parts[]`) is gone. `arcgis_scene_layer` (`{ delivery, versionId, serviceUrl, token, expiresAt }`) stays in the OpenAPI file and is **not built** (route A1, P2-21): the wrapper shows "Model unavailable" for any `delivery` other than `aps_viewable`. Element links are not built either (P2-43). The stored PDF drawings (P2-32) are not built: a floor's drawing is `level.plan`.
 
 **Sign-out.** Call `POST /v1/session/sign-out` before the Microsoft sign-out. Its answer tells the browser to empty its cache for the API's origin (`06` section 6.6, rule C-7). It does not empty the Autodesk viewer's own cache.
 
-**Zones.** The admin draws a polygon with the map's sketch tool, inside the map adapter folder. Send it as GeoJSON in WGS 84.
-
-**Admin flow for a model from Forma** (all under `/admin/projects/{projectId}`):
-
-| Step | Call | Notes |
-|---|---|---|
-| 1 | `PUT …/bim-source` | Link the Nexus project to a Forma project (once). |
-| 2 | `GET …/bim-source/items`, `PATCH …/bim-source/items/{itemId}` | Browse the folders as they are. Track a model file. That makes the model. |
-| 3 | `POST …/models/{modelId}/versions` | **`aps_viewable` (ADR 0025): `delivery` and `sourceVersionId`. Nothing is uploaded or published elsewhere.** For a scene layer, after it is published: `delivery`, the `arcgis` block with `credentialRef`, and `sourceVersionId`. |
-| 4 | `POST …/versions/{versionId}/submit` | Then poll `GET …/versions/{versionId}` until `status` is `ready` or `failed`. Show `checkReport`, with the levels found. |
-| 5 | `POST …/versions/{versionId}/publish` | Send `expectedCurrentVersionId`. 409 `model_version_changed` means somebody else published: read again. |
-| 6 | The plan link routes of P2-30 | **ADR 0025:** list the sheets and views of the tracked file, and give one to each level. |
-
-For a GLB version, between steps 3 and 4: `PUT …/files/{fileId}/blocks/{blockNo}` (raw bytes, at most 8 MiB a block, work out the SHA-256 while reading the file), then `POST …/files/{fileId}/complete`.
-
-`AdminModel.newerSourceVersion` is set when Forma has a version newer than the published one. Show "Newer source version available".
+**Zones (ADR 0026).** Nobody draws a zone: the worker reads zones from the model, and the frontend only shows `GET …/zones`. **There is no admin flow for a model** either: the worker links the project, finds the file and makes the version. What a sync could not show is on the integration health screen (`notShown[]`).
 
 ### 12.5 The CCTV player
 
