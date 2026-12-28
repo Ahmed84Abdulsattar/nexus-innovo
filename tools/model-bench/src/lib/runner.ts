@@ -228,7 +228,9 @@ async function measureOne(
     if (benchCase.urn) query.set('urn', benchCase.urn);
     await page.goto(`${options.baseUrl}/?${query.toString()}`, { waitUntil: 'commit' });
     await page.waitForFunction(
-      () => window.__bench?.ready === true || window.__bench?.error !== null,
+      // On a slow network the page's script may not have run yet: no `__bench` is "not ready", not "failed".
+      () =>
+        Boolean(window.__bench) && (window.__bench.ready === true || window.__bench.error !== null),
       null,
       {
         timeout: options.loadTimeoutMs,

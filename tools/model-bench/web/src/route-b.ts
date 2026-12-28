@@ -40,6 +40,8 @@ const HIGHLIGHT = new THREE.Color(0x9ef3ee);
 const LIFT_MODEL_SUFFIX = '--lift';
 /** The model counts as loaded when nothing has changed for this many frames in a row. */
 const STABLE_FRAMES = 12;
+/** …and for at least this long, so a slow device's long frames do not end the wait early. */
+const STABLE_MS = 250;
 const LOAD_TIMEOUT_MS = 180_000;
 
 export async function createRouteB(host: ViewerHost): Promise<BenchViewer> {
@@ -118,7 +120,8 @@ export async function createRouteB(host: ViewerHost): Promise<BenchViewer> {
     // The storeys' elements, for the floor cut. Not part of "model loaded": the floor list is already shown.
     await readStoreyItems(components);
     await calibrateHeights();
-    host.mark('floors-ready', 'Classifier.byIfcBuildingStorey');
+    // The tile count is kept: if it has grown since "model loaded", that mark came too early.
+    host.mark('floors-ready', `Classifier.byIfcBuildingStorey, ${model.tiles.size} tiles`);
   }
 
   /** Resolves when the model is not busy and its number of drawn pieces has stopped changing. */
@@ -137,8 +140,8 @@ export async function createRouteB(host: ViewerHost): Promise<BenchViewer> {
           stableFrames = 0;
         }
         lastTiles = tiles;
-        if (stableFrames >= STABLE_FRAMES) {
-          host.mark('model-loaded', 'Fragments model idle, tiles stable', stableSince);
+        if (stableFrames >= STABLE_FRAMES && now - stableSince >= STABLE_MS) {
+          host.mark('model-loaded', `Fragments model idle, ${tiles} tiles stable`, stableSince);
           resolve();
         } else if (now - started > LOAD_TIMEOUT_MS) {
           reject(new Error('The Fragments model did not finish loading in time.'));
