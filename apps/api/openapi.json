@@ -6553,13 +6553,34 @@
                   "zoom"
                 ],
                 "additionalProperties": false
+              },
+              "buildingShapes": {
+                "type": "object",
+                "properties": {
+                  "portfolioMinScale": {
+                    "type": "integer",
+                    "minimum": 500,
+                    "maximum": 1000000
+                  },
+                  "portfolioMaxProjects": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20
+                  }
+                },
+                "required": [
+                  "portfolioMinScale",
+                  "portfolioMaxProjects"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [
               "apiKey",
               "basemaps",
               "extent",
-              "initialView"
+              "initialView",
+              "buildingShapes"
             ],
             "additionalProperties": false
           },

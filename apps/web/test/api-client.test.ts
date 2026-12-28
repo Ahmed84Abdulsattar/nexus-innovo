@@ -170,3 +170,39 @@ it('the query functions call the generated paths through the typed client and ca
   ]);
   expect(seen.every((s) => s.auth === 'Bearer tok')).toBe(true);
 });
+
+// P2-48a: the API always sends arcgis.buildingShapes, but the web app reads it as optional (an API from before
+// P2-48a, or a tab that outlived a release). Missing means no building shapes on the portfolio map.
+describe('GET /v1/config: arcgis.buildingShapes', () => {
+  const answer = (arcgis: Record<string, unknown>) =>
+    server.use(http.get('*/v1/config', () => HttpResponse.json({ ...configBody(), arcgis })));
+
+  it('gives the two numbers the API sends', async () => {
+    const config = await fetchConfig();
+    expect(config.arcgis.buildingShapes).toEqual({
+      portfolioMinScale: 10000,
+      portfolioMaxProjects: 4,
+    });
+  });
+
+  it('reads an answer without it: the rest is there, and no number is made up', async () => {
+    const phase1: Record<string, unknown> = { ...configBody().arcgis };
+    delete phase1['buildingShapes'];
+    answer(phase1);
+    const config = await fetchConfig();
+    expect(config.arcgis.buildingShapes).toBeUndefined();
+    expect('buildingShapes' in config.arcgis).toBe(false);
+    expect(config.arcgis.basemaps.map2d).toBe('arcgis/light-gray');
+    expect(config.enums.projectStates.length).toBeGreaterThan(0);
+  });
+
+  it('refuses one that is there and wrong: an error, not a guess', async () => {
+    answer({
+      ...configBody().arcgis,
+      buildingShapes: { portfolioMinScale: 10, portfolioMaxProjects: 4 },
+    });
+    await expect(fetchConfig()).rejects.toThrow();
+    answer({ ...configBody().arcgis, buildingShapes: { portfolioMinScale: 10000 } });
+    await expect(fetchConfig()).rejects.toThrow();
+  });
+});
