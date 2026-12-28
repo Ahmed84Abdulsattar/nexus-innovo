@@ -528,6 +528,9 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 4.1.12(@types/node@22.20.5)(jsdom@30.1.2(@noble/hashes@1.8.0))(msw@3.0.3(@types/node@22.20.5)(supports-color@10.2.2)(typescript@5.9.3)(vite@7.3.8(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15)(yaml@2.9.1)))(vite@7.3.8(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15)(yaml@2.9.1))
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
 
   apps/web:
     dependencies:

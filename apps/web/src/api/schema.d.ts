@@ -848,6 +848,40 @@ export interface paths {
         patch: operations["DataIssuesController_update"];
         trace?: never;
     };
+    "/v1/projects/{projectId}/buildings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Buildings of a project with their levels, their shape and their floor slices. */
+        get: operations["listBuildings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{projectId}/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The models of a project that have a current version. */
+        get: operations["listModels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2479,6 +2513,102 @@ export interface components {
                 displayName: string | null;
             } | null;
             read: boolean;
+        };
+        BuildingListDto_Output: {
+            items: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                modelId?: string | null;
+                shape: {
+                    footprint: ({
+                        /** @constant */
+                        type: "Polygon";
+                        coordinates: [
+                            number,
+                            number
+                        ][][];
+                    } | {
+                        /** @constant */
+                        type: "MultiPolygon";
+                        coordinates: [
+                            number,
+                            number
+                        ][][][];
+                    }) | null;
+                    footprintSource: "model" | null;
+                    footprintKind: ("outline" | "bounding_box") | null;
+                    footprintMissingReason: ("not_read_yet" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project") | null;
+                    sourceVersionId: string | null;
+                    baseElevationM: number | null;
+                    heightM: number | null;
+                    groundLevelElevationM: number | null;
+                    drawOffsetM: number;
+                    /** @enum {string} */
+                    display: "none" | "outline" | "block" | "slices";
+                    missing: ("footprint" | "georeference" | "base_elevation" | "height" | "level_elevation" | "top_level_height")[];
+                    updatedAt: string | null;
+                };
+                levels: {
+                    /** Format: uuid */
+                    id: string;
+                    name: string;
+                    elevationM: number | null;
+                    elevationSource: ("model" | "legacy") | null;
+                    heightM: number | null;
+                    sortOrder: number;
+                    modelLevelGuid: string | null;
+                    plan: {
+                        /** Format: uuid */
+                        modelId: string;
+                        /** Format: uuid */
+                        versionId: string;
+                        viewableGuid: string;
+                        name: string;
+                        /** @constant */
+                        role: "2d";
+                        /** @enum {string} */
+                        kind: "sheet" | "view";
+                    } | null;
+                    planMissing: ("no_model" | "no_2d_view_for_level" | "not_read_yet") | null;
+                    arcgisLevelValue?: number | null;
+                    slice: {
+                        bottomM: number;
+                        topM: number;
+                    } | null;
+                    sliceMissing: ("elevation" | "below_ground_unknown_base" | "next_level_unknown" | "same_elevation" | "height") | null;
+                }[];
+            }[];
+        };
+        ModelListDto_Output: {
+            items: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                /** @enum {string} */
+                kind: "building" | "site";
+                buildingId?: string | null;
+                buildingCount?: number;
+                levelCount?: number;
+                currentVersion: {
+                    /** Format: uuid */
+                    id: string;
+                    versionNo: number;
+                    /** @enum {string} */
+                    delivery: "aps_viewable" | "arcgis_scene_layer";
+                    /** Format: date-time */
+                    currentSince: string;
+                    georeference: {
+                        anchor: {
+                            latitude: number;
+                            longitude: number;
+                            heightM: number;
+                        };
+                        headingDeg: number;
+                        scale: number;
+                    } | null;
+                };
+            }[];
         };
         ProblemFieldError: {
             path: string;
@@ -6185,6 +6315,124 @@ export interface operations {
             };
             /** @description Validation failed; see `errors`. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listBuildings: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The `ETag` of the answer the caller holds. A match answers 304 with no body. */
+                "If-None-Match"?: string;
+            };
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Buildings with levels. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuildingListDto_Output"];
+                };
+            };
+            /** @description Not changed since the answer the `If-None-Match` tag names. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listModels: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The `ETag` of the answer the caller holds. A match answers 304 with no body. */
+                "If-None-Match"?: string;
+            };
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Models with their current version. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelListDto_Output"];
+                };
+            };
+            /** @description Not changed since the answer the `If-None-Match` tag names. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
