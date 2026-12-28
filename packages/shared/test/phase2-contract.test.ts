@@ -723,6 +723,41 @@ describe('spatial: buildings, levels and zones', () => {
     expect(plan['versionId']).toBe((model['currentVersion'] as Json)['id']);
   });
 
+  it('a level carries its id inside the model, or null (Q507)', () => {
+    const buildings = example('GET /v1/projects/{projectId}/buildings 200')['items'] as {
+      levels: Json[];
+    }[];
+    const levels = buildings.flatMap((building) => building.levels);
+    const guids = levels.map((level) => level['modelLevelGuid']);
+    // Always sent. The samples have both cases.
+    for (const level of levels) expect(level).toHaveProperty('modelLevelGuid');
+    expect(guids).toContain(null);
+    expect(guids.filter((guid) => guid !== null).length).toBeGreaterThan(3);
+    // The id is unique only inside one model, so the check is per building: no two of its levels share one.
+    for (const building of buildings) {
+      const given = building.levels
+        .map((level) => level['modelLevelGuid'])
+        .filter((guid) => guid !== null);
+      expect(new Set(given).size).toBe(given.length);
+    }
+    expect(
+      String((component('Level', 'properties', 'modelLevelGuid') as Json)['description']),
+    ).toContain('Unique only inside one model');
+    const level = levels.find((item) => item['modelLevelGuid'] !== null) as Json;
+    refuses(shared.levelSchema, without(level, 'modelLevelGuid'));
+    accepts(shared.levelSchema, { ...level, modelLevelGuid: null });
+    refuses(shared.levelSchema, { ...level, modelLevelGuid: '' });
+    refuses(shared.levelSchema, { ...level, modelLevelGuid: 'x'.repeat(101) });
+    refuses(shared.levelSchema, { ...level, modelLevelGuid: 7 });
+    const yaml = component('Level', 'properties', 'modelLevelGuid') as Json;
+    expect([yaml['minLength'], yaml['maxLength']]).toEqual([1, shared.MODEL_LEVEL_GUID_MAX]);
+    expect(yaml['type']).toEqual(['string', 'null']);
+    // A level with a plan came from a model, so it has its id.
+    for (const item of levels) {
+      if (item['plan'] !== null) expect(item['modelLevelGuid']).not.toBeNull();
+    }
+  });
+
   it('every sample plan belongs to its own building, and no building mixes a plan with "not read yet"', () => {
     const buildings = example('GET /v1/projects/{projectId}/buildings 200')['items'] as Json[];
     const models = example('GET /v1/projects/{projectId}/models 200')['items'] as Json[];
@@ -1065,7 +1100,20 @@ describe('bim: models and their delivery to the viewer', () => {
       ...Object.keys(shared.apsProviderRefSchema.shape),
       'token',
       'expiresAt',
+      'expiresInSeconds',
     ]);
+    // The seconds are the server's count: a whole number, at least 1, the same bounds here and in the YAML.
+    const seconds = component('ModelAccessAps', 'properties', 'expiresInSeconds') as Json;
+    expect([seconds['type'], seconds['minimum'], seconds['maximum']]).toEqual([
+      'integer',
+      1,
+      shared.MODEL_ACCESS_EXPIRES_IN_SECONDS_MAX,
+    ]);
+    expect(aps['expiresInSeconds']).toBeGreaterThanOrEqual(15 * 60);
+    refuses(shared.modelAccessApsSchema, without(aps, 'expiresInSeconds'));
+    for (const bad of [0, -1, 1.5, '3540', null, shared.MODEL_ACCESS_EXPIRES_IN_SECONDS_MAX + 1]) {
+      refuses(shared.modelAccessApsSchema, { ...aps, expiresInSeconds: bad });
+    }
     expect(component('ModelAccessAps', 'required')).toEqual(
       Object.keys(shared.modelAccessApsSchema.shape),
     );
@@ -1482,6 +1530,8 @@ describe('coverage of the YAML', () => {
     'PATCH /v1/admin/projects/{projectId}/cameras/{cameraId} request':
       shared.adminCameraPatchSchema,
     'GET /v1/projects/{projectId}/zones 200': shared.zoneListSchema,
+    'POST /v1/projects/{projectId}/models/{modelId}/access 429': shared.problemDetailsSchema,
+    'POST /v1/projects/{projectId}/models/{modelId}/access 503': shared.problemDetailsSchema,
     'GET /v1/projects/{projectId}/materials/{materialId} 200#noHistory':
       shared.materialDetailSchema,
     'GET /v1/projects/{projectId}/materials/{materialId} 200#sourceHistory':
@@ -1553,6 +1603,39 @@ describe('coverage of the YAML', () => {
     ) as Json;
     expect(Object.keys(named)).toEqual(['noHistory', 'sourceHistory']);
     expect(usual['statusTone']).toBe('neutral');
+  });
+
+  it('the "model unavailable" sample is the coded 503 the model panel shows (P2-40)', () => {
+    const problem = example('POST /v1/projects/{projectId}/models/{modelId}/access 503');
+    expect(problem['status']).toBe(503);
+    expect(problem['code']).toBe('model_host_unavailable');
+    accepts(shared.problemCodeSchema, problem['code']);
+    // No token, URN or address in an error.
+    expect(Object.keys(problem).sort()).toEqual(
+      ['code', 'correlationId', 'detail', 'status', 'title', 'type'].sort(),
+    );
+  });
+
+  it('the rate limit of model access is the coded 429 with Retry-After, at the shared number (P2-40 H1)', () => {
+    const problem = example('POST /v1/projects/{projectId}/models/{modelId}/access 429');
+    expect(problem['status']).toBe(429);
+    expect(problem['code']).toBe('model_access_rate_limited');
+    accepts(shared.problemCodeSchema, problem['code']);
+    expect(Object.keys(problem).sort()).toEqual(
+      ['code', 'correlationId', 'detail', 'status', 'title', 'type'].sort(),
+    );
+    expect(shared.MODEL_ACCESS_MAX_PER_USER_PER_MINUTE).toBe(30);
+    const operation = (
+      (openapi.paths as Json)['/v1/projects/{projectId}/models/{modelId}/access'] as Json
+    )['post'] as Json;
+    expect(String(operation['description'])).toContain(
+      `${shared.MODEL_ACCESS_MAX_PER_USER_PER_MINUTE} calls a minute`,
+    );
+    const tooMany = (operation['responses'] as Json)['429'] as Json;
+    expect(String(tooMany['description'])).toContain(
+      `more than ${shared.MODEL_ACCESS_MAX_PER_USER_PER_MINUTE} times in a minute`,
+    );
+    expect(Object.keys(tooMany['headers'] as Json)).toEqual(['Retry-After']);
   });
 
   it.each(Object.keys(EXAMPLE_SCHEMAS))('%s: its schema accepts the example', (id) => {

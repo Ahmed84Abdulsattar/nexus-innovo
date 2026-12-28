@@ -17168,6 +17168,18 @@
                         "minimum": -2147483648,
                         "maximum": 2147483647
                       },
+                      "modelLevelGuid": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
                       "plan": {
                         "anyOf": [
                           {
@@ -17300,6 +17312,7 @@
                       "elevationSource",
                       "heightM",
                       "sortOrder",
+                      "modelLevelGuid",
                       "plan",
                       "planMissing",
                       "slice",

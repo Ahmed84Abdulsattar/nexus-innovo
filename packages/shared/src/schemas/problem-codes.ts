@@ -7,6 +7,7 @@ import { z } from 'zod';
 export const PHASE2_PROBLEM_CODES = [
   // bim: model access
   'model_host_unavailable', // 503: Autodesk gave no token within the timeout
+  'model_access_rate_limited', // 429: more than MODEL_ACCESS_MAX_PER_USER_PER_MINUTE calls; carries Retry-After
   // manpower: measure=headcount with a bucket other than day
   'headcount_not_summable', // 422
   // cctv
