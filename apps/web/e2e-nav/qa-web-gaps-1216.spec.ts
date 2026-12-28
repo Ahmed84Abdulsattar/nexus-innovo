@@ -128,81 +128,74 @@ for (const [width, height] of [
       await page.screenshot({ path: `e2e-nav/results/qa-gaps-people-${width}.png` });
     });
 
-    // TEMPORARY (P1-FLAKE-NAV experiment): the two moments it failed in CI, second by second.
-    const moments = [
-      ...Array.from({ length: 8 }, (_, i) => Date.parse('2026-12-28T10:22:31Z') + i * 1000),
-      ...Array.from({ length: 8 }, (_, i) => Date.parse('2026-12-28T10:32:38Z') + i * 1000),
-    ];
-    for (const moment of moments)
-      test(`side panel: hostile values fit, and a refresh keeps the scroll position ${new Date(moment).toISOString()}`, async ({
-        page,
-      }) => {
-        Date.now = () => moment;
-        await page.clock.install({ time: moment });
-        const state = await open(page, `/projects/${PROJECT.id}?asset=${CRANE.id}`);
-        const root = phone
-          ? page.getByRole('dialog', { name: CRANE.name })
-          : page.getByRole('region', { name: 'Selected asset' });
-        await expect(root.getByText('11 kW')).toBeVisible({ timeout: 60_000 });
-        expect(await sideways(page)).toBeLessThanOrEqual(0);
-        // Each element whose content is wider than its box, described, so a failure says which one and why:
-        // where it is, its text, both widths, its font, and whether fonts or animations were still on their way.
-        // A shown element with text and no width at all counts too: a name squeezed to 0 px by a long value
-        // passed here, and failed only at the minutes whose time text left it 1 to 3 px (P1-FLAKE-NAV).
-        const spill = await root.locator('dl, dt, dd').evaluateAll((all) => {
-          const path = (el: Element) => {
-            const parts: string[] = [];
-            for (let at: Element | null = el; at && parts.length < 4; at = at.parentElement) {
-              const index = at.parentElement ? [...at.parentElement.children].indexOf(at) + 1 : 1;
-              parts.unshift(`${at.tagName.toLowerCase()}:nth-child(${index})`);
-            }
-            return parts.join(' > ');
-          };
-          const fonts = [...document.fonts].map(
-            (face) =>
-              `${face.family} ${face.weight} ${face.unicodeRange.slice(0, 14)} ${face.status}`,
-          );
-          return all
-            .filter((el) => {
-              if (el.getClientRects().length === 0) return false;
-              if (el.clientWidth === 0) return (el.textContent ?? '').trim() !== '';
-              return el.scrollWidth > el.clientWidth + 1;
-            })
-            .map((el) => ({
-              selector: path(el),
-              text: (el.textContent ?? '').slice(0, 80),
-              scrollWidth: el.scrollWidth,
-              clientWidth: el.clientWidth,
-              boxWidth: el.getBoundingClientRect().width,
-              children: [...el.children].map(
-                (c) => `${c.tagName.toLowerCase()} ${c.getBoundingClientRect().width}`,
-              ),
-              font: getComputedStyle(el).fontFamily.slice(0, 40),
-              fontsStatus: document.fonts.status,
-              fontsInUse: fonts.filter((line) => !line.endsWith(' unloaded')),
-              animations: document
-                .getAnimations()
-                .map((an) => `${an.playState} ${(an as CSSAnimation).animationName ?? ''}`),
-            }));
-        });
-        expect(spill).toEqual([]);
-        await root.getByText('k_49').scrollIntoViewIfNeeded();
-        // Every scrolled element, so the panel's own box on a wide screen and the sheet on a phone.
-        const scrolls = () =>
-          page.evaluate(() =>
-            [...document.querySelectorAll('*')]
-              .filter((e) => e.scrollTop > 0)
-              .map((e) => e.scrollTop),
-          );
-        const before = await scrolls();
-        expect(before.length).toBeGreaterThan(0);
-        state.value = 22;
-        await page.clock.fastForward(60_000);
-        await expect(root.getByText('22 kW')).toBeAttached();
-        expect(await scrolls()).toEqual(before);
-        await axeBothThemes(page, phone ? '[role="dialog"]' : '[aria-label="Selected asset"]');
-        await page.screenshot({ path: `e2e-nav/results/qa-gaps-panel-${width}.png` });
+    test('side panel: hostile values fit, and a refresh keeps the scroll position', async ({
+      page,
+    }) => {
+      await page.clock.install();
+      const state = await open(page, `/projects/${PROJECT.id}?asset=${CRANE.id}`);
+      const root = phone
+        ? page.getByRole('dialog', { name: CRANE.name })
+        : page.getByRole('region', { name: 'Selected asset' });
+      await expect(root.getByText('11 kW')).toBeVisible({ timeout: 60_000 });
+      expect(await sideways(page)).toBeLessThanOrEqual(0);
+      // Each element whose content is wider than its box, described, so a failure says which one and why:
+      // where it is, its text, both widths, its font, and whether fonts or animations were still on their way.
+      // A shown element with text and no width at all counts too: a name squeezed to 0 px by a long value
+      // passed here, and failed only at the minutes whose time text left it 1 to 3 px (P1-FLAKE-NAV).
+      const spill = await root.locator('dl, dt, dd').evaluateAll((all) => {
+        const path = (el: Element) => {
+          const parts: string[] = [];
+          for (let at: Element | null = el; at && parts.length < 4; at = at.parentElement) {
+            const index = at.parentElement ? [...at.parentElement.children].indexOf(at) + 1 : 1;
+            parts.unshift(`${at.tagName.toLowerCase()}:nth-child(${index})`);
+          }
+          return parts.join(' > ');
+        };
+        const fonts = [...document.fonts].map(
+          (face) =>
+            `${face.family} ${face.weight} ${face.unicodeRange.slice(0, 14)} ${face.status}`,
+        );
+        return all
+          .filter((el) => {
+            if (el.getClientRects().length === 0) return false;
+            if (el.clientWidth === 0) return (el.textContent ?? '').trim() !== '';
+            return el.scrollWidth > el.clientWidth + 1;
+          })
+          .map((el) => ({
+            selector: path(el),
+            text: (el.textContent ?? '').slice(0, 80),
+            scrollWidth: el.scrollWidth,
+            clientWidth: el.clientWidth,
+            boxWidth: el.getBoundingClientRect().width,
+            children: [...el.children].map(
+              (c) => `${c.tagName.toLowerCase()} ${c.getBoundingClientRect().width}`,
+            ),
+            font: getComputedStyle(el).fontFamily.slice(0, 40),
+            fontsStatus: document.fonts.status,
+            fontsInUse: fonts.filter((line) => !line.endsWith(' unloaded')),
+            animations: document
+              .getAnimations()
+              .map((an) => `${an.playState} ${(an as CSSAnimation).animationName ?? ''}`),
+          }));
       });
+      expect(spill).toEqual([]);
+      await root.getByText('k_49').scrollIntoViewIfNeeded();
+      // Every scrolled element, so the panel's own box on a wide screen and the sheet on a phone.
+      const scrolls = () =>
+        page.evaluate(() =>
+          [...document.querySelectorAll('*')]
+            .filter((e) => e.scrollTop > 0)
+            .map((e) => e.scrollTop),
+        );
+      const before = await scrolls();
+      expect(before.length).toBeGreaterThan(0);
+      state.value = 22;
+      await page.clock.fastForward(60_000);
+      await expect(root.getByText('22 kW')).toBeAttached();
+      expect(await scrolls()).toEqual(before);
+      await axeBothThemes(page, phone ? '[role="dialog"]' : '[aria-label="Selected asset"]');
+      await page.screenshot({ path: `e2e-nav/results/qa-gaps-panel-${width}.png` });
+    });
 
     test('keyboard only: search from the admin page, then Back; open an admin screen', async ({
       page,
