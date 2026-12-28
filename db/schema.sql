@@ -2216,7 +2216,7 @@ CREATE TRIGGER model_version_guard BEFORE INSERT OR UPDATE ON bim.model_version
   FOR EACH ROW EXECUTE FUNCTION bim.model_version_guard();
 
 -- The source catalogue (migration 0032; ADR 0025 and 0026): a read copy of what the model source (Autodesk Forma)
--- lists. The worker fills it (job bim-source-sync and its steps); the API reads three of the six tables and the view bim.api_source_item, and writes none.
+-- lists. The worker fills it (job bim-source-sync and its steps); the API reads two of the six tables and the views bim.api_source_item and bim.api_source_view, and writes none.
 -- source_project: a project the service account can see; project_id is the Nexus project it feeds (NULL = not linked).
 -- source_item: a folder or a file; external_id is the lineage id, so a move changes parent_id and path only.
 -- source_version: a version of a file; has_derivative and derivative_state say what the source already converted.
@@ -2244,6 +2244,10 @@ CREATE TABLE bim.source_project (
   -- on this project's walk, finished or cut: the due list is ordered by it, so a cut project waits behind the others.
   walk_started_at       timestamptz,
   last_walk_attempt_at  timestamptz,
+  -- Runs in a row in which the walk in progress FAILED on a passing fault (a timeout, a 5xx, the network). Its
+  -- progress is kept until the third such run; a run that is cut or that finishes sets it back to 0 (N4).
+  walk_failed_runs      smallint NOT NULL DEFAULT 0
+                        CONSTRAINT source_project_walk_failed_runs_chk CHECK (walk_failed_runs >= 0),
   missed_reads        int NOT NULL DEFAULT 0 CONSTRAINT source_project_missed_reads_chk CHECK (missed_reads >= 0),
   first_seen_at       timestamptz NOT NULL DEFAULT now(),
   retired_at          timestamptz,
@@ -2469,6 +2473,15 @@ CREATE VIEW bim.api_source_item WITH (security_barrier = true) AS
           OR EXISTS (SELECT 1 FROM bim.model m
                       WHERE m.source_system = p.source_system AND m.external_id = i.external_id
                         AND m.project_id = p.project_id AND m.retired_at IS NULL));
+
+-- The sheets and views of those files, and of no other (N2): the API role has no SELECT on bim.source_view itself,
+-- so the view names of a project that nothing shows stay unread. Joined to bim.api_source_item, so it opens and
+-- closes with the file. project_id is the Nexus project, for the API's project scope.
+CREATE VIEW bim.api_source_view WITH (security_barrier = true) AS
+  SELECT v.id, v.source_item_id, i.project_id, v.external_id, v.name, v.kind, v.dimension, v.last_seen_version_id,
+         v.retired_at
+    FROM bim.source_view v
+    JOIN bim.api_source_item i ON i.id = v.source_item_id;
 
 CREATE FUNCTION bim.floor_plan_guard() RETURNS trigger
 LANGUAGE plpgsql

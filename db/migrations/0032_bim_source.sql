@@ -10,8 +10,10 @@
 --   * bim.source_project: one row per project the service account can see. source_system and external_id are the
 --     key (CLAUDE.md rule 8). project_id is the Nexus project it feeds: NULL = seen, not linked; the worker sets it by
 --     a key of the source (P2-50, Q490), never by a similar name. walk_requested_at asks for a folder walk at the next
---     tick; last_walk_at is the start of the last walk that ran to its end, last_walk_complete whether it read every
---     folder (both NULL before the first walk). walk_started_at is the start of a walk that one run could not finish
+--     tick; last_walk_at is when the last walk that ran to its end FINISHED (the walk rhythm counts from it, so a walk
+--     that took several runs is not due again the moment it ends), last_walk_complete whether it read every
+--     folder (both NULL before the first walk). walk_failed_runs counts the runs in a row in which the walk in
+--     progress failed on a passing fault: its progress is kept until the third. walk_started_at is the start of a walk that one run could not finish
 --     (NULL when none is in progress) and last_walk_attempt_at when a run last worked on the walk: a cut walk goes on
 --     at a later run from the folders it finished, behind the other projects that are due.
 --   * bim.source_item: one folder or file. external_id is the source's lineage id, unique per source project; it
@@ -70,14 +72,14 @@
 --     of migration 0029 (Q462).
 --
 -- Grants (db/roles.sql carries the same, re-applied after every `up`; the DO block keeps this migration self-contained).
---   * nexus_api: SELECT on the view bim.api_source_item and on bim.source_version, bim.source_view and
+--   * nexus_api: SELECT on the views bim.api_source_item and bim.api_source_view and on bim.source_version and
 --     bim.floor_plan (a level's plan needs the view, its file and that file's version). NOTHING on bim.source_item,
---     bim.source_project and bim.source_level (levels reach the API through core.level).
+--     bim.source_view, bim.source_project and bim.source_level (levels reach the API through core.level).
 --   * nexus_worker: SELECT on the six tables, and by column
 --       bim.source_project  INSERT (id, source_system, external_id, hub_external_id, hub_name, name, region)
 --                           UPDATE (hub_external_id, hub_name, name, region, project_id, walk_requested_at,
 --                                   last_walk_at, last_walk_complete, walk_started_at, last_walk_attempt_at,
---                                   missed_reads, retired_at)
+--                                   walk_failed_runs, missed_reads, retired_at)
 --       bim.source_item     INSERT (id, source_project_id, external_id, parent_id, kind, name, path, file_type,
 --                                   latest_version_no)
 --                           UPDATE (parent_id, name, path, file_type, latest_version_no, tracked, walk_seen_at,
@@ -110,7 +112,8 @@
 --   * bim.source_item_cycle_guard: for EVERY session, the folders above an item never lead back to it (23514).
 --   * The view bim.api_source_item is the API's only way to a file row: files named by a live floor plan link or a
 --     live model of the same Nexus project, with id, project_id, external_id, name, file_type, latest_version_no
---     and retired_at. No folder and no path.
+--     and retired_at. No folder and no path. bim.api_source_view shows the sheets and views of those files only
+--     (id, source_item_id, project_id, external_id, name, kind, dimension, last_seen_version_id, retired_at).
 --
 -- Down: drops the view, the six tables, core.level.model_level_guid, the three guard functions and the seven settings, and the source system row unless
 -- something still refers to it. LOSSY: the whole catalogue is gone (the next sync reads it again, but first_seen_at,
@@ -143,6 +146,10 @@ CREATE TABLE bim.source_project (
   -- on this project's walk, finished or cut: the due list is ordered by it, so a cut project waits behind the others.
   walk_started_at       timestamptz,
   last_walk_attempt_at  timestamptz,
+  -- Runs in a row in which the walk in progress FAILED on a passing fault (a timeout, a 5xx, the network). Its
+  -- progress is kept until the third such run; a run that is cut or that finishes sets it back to 0 (N4).
+  walk_failed_runs      smallint NOT NULL DEFAULT 0
+                        CONSTRAINT source_project_walk_failed_runs_chk CHECK (walk_failed_runs >= 0),
   missed_reads        int NOT NULL DEFAULT 0 CONSTRAINT source_project_missed_reads_chk CHECK (missed_reads >= 0),
   first_seen_at       timestamptz NOT NULL DEFAULT now(),
   retired_at          timestamptz,
@@ -377,6 +384,15 @@ CREATE VIEW bim.api_source_item WITH (security_barrier = true) AS
                       WHERE m.source_system = p.source_system AND m.external_id = i.external_id
                         AND m.project_id = p.project_id AND m.retired_at IS NULL));
 
+-- The sheets and views of those files, and of no other (N2): the API role has no SELECT on bim.source_view itself,
+-- so the view names of a project that nothing shows stay unread. Joined to bim.api_source_item, so it opens and
+-- closes with the file. project_id is the Nexus project, for the API's project scope.
+CREATE VIEW bim.api_source_view WITH (security_barrier = true) AS
+  SELECT v.id, v.source_item_id, i.project_id, v.external_id, v.name, v.kind, v.dimension, v.last_seen_version_id,
+         v.retired_at
+    FROM bim.source_view v
+    JOIN bim.api_source_item i ON i.id = v.source_item_id;
+
 CREATE FUNCTION bim.floor_plan_guard() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
@@ -448,7 +464,7 @@ ON CONFLICT (key) DO NOTHING;
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_api') THEN
-    GRANT SELECT ON bim.api_source_item, bim.source_version, bim.source_view, bim.floor_plan TO nexus_api;
+    GRANT SELECT ON bim.api_source_item, bim.api_source_view, bim.source_version, bim.floor_plan TO nexus_api;
   END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_worker') THEN
     GRANT SELECT ON bim.source_project, bim.source_item, bim.source_version, bim.source_view, bim.source_level,
@@ -456,7 +472,7 @@ BEGIN
     GRANT INSERT (id, source_system, external_id, hub_external_id, hub_name, name, region)
       ON bim.source_project TO nexus_worker;
     GRANT UPDATE (hub_external_id, hub_name, name, region, project_id, walk_requested_at, last_walk_at,
-                  last_walk_complete, walk_started_at, last_walk_attempt_at, missed_reads, retired_at)
+                  last_walk_complete, walk_started_at, last_walk_attempt_at, walk_failed_runs, missed_reads, retired_at)
       ON bim.source_project TO nexus_worker;
     GRANT INSERT (id, source_project_id, external_id, parent_id, kind, name, path, file_type, latest_version_no)
       ON bim.source_item TO nexus_worker;
@@ -504,6 +520,7 @@ BEGIN
   END IF;
 END $$;
 
+DROP VIEW bim.api_source_view;
 DROP VIEW bim.api_source_item;
 DROP TABLE bim.floor_plan;
 DROP TABLE bim.source_level;

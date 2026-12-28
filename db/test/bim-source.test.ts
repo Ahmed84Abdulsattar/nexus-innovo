@@ -8,8 +8,8 @@ import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '../
 
 /**
  * Migration 0032_bim_source (P2-28; docs/proposals/phase2/05-architecture.md section 8.6a; ADR 0025 and 0026): the
- * six tables of the source catalogue, their keys and checks, worker-only writes by column (the API reads three tables
- * and the view bim.api_source_item, and writes none), the three guards, "retire, never delete", the settings, and
+ * six tables of the source catalogue, their keys and checks, worker-only writes by column (the API reads two tables
+ * and the views bim.api_source_item and bim.api_source_view, and writes none), the three guards, "retire, never delete", the settings, and
  * the down.
  * In Azure a service logs in as a MEMBER of its role, so member logins are tried too.
  */
@@ -29,8 +29,9 @@ const TABLES = [
   'bim.source_level',
   'bim.floor_plan',
 ] as const;
-/** The API's only way to a file row (review M4). */
+/** The API's only way to a file row (review M4), and to the sheets and views of such a file (N2). */
 const API_VIEW = 'bim.api_source_item';
+const API_VIEW_OF_VIEWS = 'bim.api_source_view';
 const SETTINGS = [
   'bim.source_budget_share',
   'bim.source_file_types',
@@ -63,7 +64,7 @@ const grants = async (c: pg.Client) =>
                            AND has_column_privilege(r, attrelid, attname, 'UPDATE')), '') AS update_cols
          FROM unnest(ARRAY['nexus_api', 'nexus_worker']) AS r, unnest($1::text[]) WITH ORDINALITY AS x(t, n)
         ORDER BY r, n`,
-      [[...TABLES, API_VIEW]],
+      [[...TABLES, API_VIEW, API_VIEW_OF_VIEWS]],
     )
   ).rows;
 
@@ -72,14 +73,15 @@ const EXPECTED_GRANTS = [
   { who: 'nexus_api bim.source_project', sel: false, ...none },
   { who: 'nexus_api bim.source_item', sel: false, ...none },
   { who: 'nexus_api bim.source_version', sel: true, ...none },
-  { who: 'nexus_api bim.source_view', sel: true, ...none },
+  { who: 'nexus_api bim.source_view', sel: false, ...none },
   { who: 'nexus_api bim.source_level', sel: false, ...none },
   { who: 'nexus_api bim.floor_plan', sel: true, ...none },
   { who: `nexus_api ${API_VIEW}`, sel: true, ...none },
+  { who: `nexus_api ${API_VIEW_OF_VIEWS}`, sel: true, ...none },
   {
     who: 'nexus_worker bim.source_project', sel: true, whole_table: false, del: false,
     insert_cols: 'id source_system external_id hub_external_id hub_name name region',
-    update_cols: 'hub_external_id hub_name name region project_id walk_requested_at last_walk_at last_walk_complete walk_started_at last_walk_attempt_at missed_reads retired_at',
+    update_cols: 'hub_external_id hub_name name region project_id walk_requested_at last_walk_at last_walk_complete walk_started_at last_walk_attempt_at walk_failed_runs missed_reads retired_at',
   },
   {
     who: 'nexus_worker bim.source_item', sel: true, whole_table: false, del: false,
@@ -107,6 +109,7 @@ const EXPECTED_GRANTS = [
     update_cols: 'retired_at',
   },
   { who: `nexus_worker ${API_VIEW}`, sel: false, ...none },
+  { who: `nexus_worker ${API_VIEW_OF_VIEWS}`, sel: false, ...none },
 ];
 
 describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL)', () => {
@@ -204,11 +207,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
     await db?.drop();
   });
 
-  it('gives the worker its columns and the API SELECT on three tables and one view only; nobody deletes', async () => {
+  it('gives the worker its columns and the API SELECT on two tables and two views only; nobody deletes', async () => {
     expect(await grants(admin)).toEqual(EXPECTED_GRANTS);
   });
 
-  it('the bim schema holds exactly these tables and this view; no row-level security; no person column', async () => {
+  it('the bim schema holds exactly these tables and these two views; no row-level security; no person column', async () => {
     const relations = (
       await admin.query<{ r: string }>(
         `SELECT c.relkind::text || ' ' || c.relname AS r FROM pg_class c
@@ -226,6 +229,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
       'r source_version',
       'r source_view',
       'v api_source_item',
+      'v api_source_view',
     ]);
     // No row-level security and no policy (the "No RLS" decision): the grants and the view are the whole rule.
     const rls = (
@@ -246,7 +250,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
         `SELECT attrelid::regclass::text || '.' || attname AS c FROM pg_attribute
           WHERE attrelid = ANY($1::regclass[]) AND attnum > 0 AND NOT attisdropped
             AND attname ~* '((^|_)(user|person|author|owner|email|uploader|creator|modifier)(_|$)|_by$)'`,
-        [[...TABLES, API_VIEW]],
+        [[...TABLES, API_VIEW, API_VIEW_OF_VIEWS]],
       )
     ).rows;
     expect(personLike).toEqual([]);
@@ -255,6 +259,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
       await admin.query<{ c: string }>(`SELECT attname::text AS c FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0 ORDER BY attnum`, [API_VIEW])
     ).rows.map((r) => r.c);
     expect(viewColumns).toEqual(['id', 'project_id', 'external_id', 'name', 'file_type', 'latest_version_no', 'retired_at']);
+    const viewOfViewsColumns = (
+      await admin.query<{ c: string }>(`SELECT attname::text AS c FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0 ORDER BY attnum`, [API_VIEW_OF_VIEWS])
+    ).rows.map((r) => r.c);
+    expect(viewOfViewsColumns).toEqual([
+      'id', 'source_item_id', 'project_id', 'external_id', 'name', 'kind', 'dimension', 'last_seen_version_id', 'retired_at',
+    ]);
   });
 
   it('adds the source system (not enabled) and the seven deploy-only settings', async () => {
@@ -316,16 +326,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
     }
   });
 
-  it('the API reads three tables and the view, and writes none (grants)', async () => {
+  it('the API reads two tables and the two views, and writes none (grants)', async () => {
     const { sp, file, v, view: g, projectId, levelId } = await linkedPlan();
     for (const c of [api, entraApi]) {
-      for (const table of [API_VIEW, 'bim.source_version', 'bim.source_view', 'bim.floor_plan']) {
+      for (const table of [API_VIEW, API_VIEW_OF_VIEWS, 'bim.source_version', 'bim.floor_plan']) {
         expect(await sqlState(c.query(`SELECT 1 FROM ${table} LIMIT 1`))).toBeUndefined();
       }
       expect(await sqlState(c.query(`SELECT 1 FROM bim.source_project LIMIT 1`))).toBe('42501');
       expect(await sqlState(c.query(`SELECT 1 FROM bim.source_level LIMIT 1`))).toBe('42501');
       expect(await sqlState(c.query(`SELECT 1 FROM bim.source_item LIMIT 1`))).toBe('42501');
       expect(await sqlState(c.query(`SELECT name FROM bim.source_item LIMIT 1`))).toBe('42501');
+      expect(await sqlState(c.query(`SELECT name FROM bim.source_view LIMIT 1`))).toBe('42501');
       for (const table of TABLES) expect(await sqlState(c.query(`DELETE FROM ${table}`))).toBe('42501');
       expect(await sqlState(sourceProject(c))).toBe('42501');
       expect(await sqlState(item(c, sp, 'folder'))).toBe('42501');
@@ -344,7 +355,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
     await admin.query(`BEGIN`);
     try {
       await admin.query(`GRANT INSERT, UPDATE ON ${TABLES.join(', ')} TO nexus_api`);
-      await admin.query(`GRANT SELECT ON bim.source_project, bim.source_item, bim.source_level TO nexus_api`);
+      await admin.query(`GRANT SELECT ON bim.source_project, bim.source_item, bim.source_view, bim.source_level TO nexus_api`);
       await admin.query(`SET LOCAL ROLE nexus_api`);
       const refused = async (work: () => Promise<unknown>): Promise<string | undefined> => {
         await admin.query('SAVEPOINT s');
@@ -411,6 +422,46 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
     expect(await seen(api)).toEqual([]);
     // The API cannot look behind the view with a function of its own (security_barrier).
     expect((await admin.query<{ o: string[] | null }>(`SELECT reloptions AS o FROM pg_class WHERE oid = $1::regclass`, [API_VIEW])).rows[0]!.o).toEqual([
+      'security_barrier=true',
+    ]);
+  });
+
+  it('N2: the API sees the sheets and views of a shown file only, never the view names of the rest of the catalogue', async () => {
+    const { file, v, view: g, projectId, plan } = await linkedPlan();
+    await worker.query(`UPDATE bim.source_view SET name = 'A-100 - Level 00 plan', kind = 'sheet' WHERE id = $1`, [g]);
+    const g3d = await view(worker, file, v, { name: '{3D}', dimension: '3d' });
+    // A file of a project that feeds no Nexus project, with a view whose name says what the project is.
+    const hidden = await fileWithView();
+    await worker.query(`UPDATE bim.source_view SET name = 'Other client - tender plan' WHERE id = $1`, [hidden.view]);
+    const seen = async (c: pg.Client) =>
+      (await c.query<{ id: string; name: string }>(`SELECT id, name FROM ${API_VIEW_OF_VIEWS} WHERE id = ANY($1) ORDER BY name`, [[g, g3d, hidden.view]])).rows;
+
+    for (const c of [api, entraApi]) {
+      // Nothing shows the file yet: none of its views is seen, and the table itself is closed.
+      expect(await seen(c)).toEqual([]);
+      expect(await sqlState(c.query(`SELECT name FROM bim.source_view WHERE id = $1`, [hidden.view]))).toBe('42501');
+      expect(await sqlState(c.query(`SELECT count(*) FROM bim.source_view`))).toBe('42501');
+    }
+    // A live floor plan names the file: every view of that file is seen (the plan's sheet and the 3D view), with
+    // the Nexus project for the API's scope. The other project's view stays hidden.
+    const planId = await insert(worker, 'bim.floor_plan', plan);
+    for (const c of [api, entraApi]) {
+      expect(await seen(c)).toEqual([
+        { id: g, name: 'A-100 - Level 00 plan' },
+        { id: g3d, name: '{3D}' },
+      ]);
+    }
+    expect((await api.query(`SELECT * FROM ${API_VIEW_OF_VIEWS} WHERE id = $1`, [g])).rows).toEqual([
+      {
+        id: g, source_item_id: file, project_id: projectId, external_id: expect.any(String), name: 'A-100 - Level 00 plan',
+        kind: 'sheet', dimension: '2d', last_seen_version_id: v, retired_at: null,
+      },
+    ]);
+    expect((await api.query(`SELECT 1 FROM ${API_VIEW_OF_VIEWS} WHERE name LIKE 'Other client%'`)).rowCount).toBe(0);
+    // The plan is retired: the file is no longer shown, and its views close with it.
+    await worker.query(`UPDATE bim.floor_plan SET retired_at = now() WHERE id = $1`, [planId]);
+    expect(await seen(api)).toEqual([]);
+    expect((await admin.query<{ o: string[] | null }>(`SELECT reloptions AS o FROM pg_class WHERE oid = $1::regclass`, [API_VIEW_OF_VIEWS])).rows[0]!.o).toEqual([
       'security_barrier=true',
     ]);
   });
@@ -645,7 +696,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
       await expect(down()).rejects.toThrow(/would drop the whole model source catalogue/);
       await c.query(`ALTER DATABASE "${fresh.name}" SET nexus.allow_lossy_down = '0029'`);
       await expect(down()).rejects.toThrow(/would drop the whole model source catalogue/);
-      expect(await state()).toEqual([{ tables: 6, functions: 3, views: 1, settings: 7, source: 1, registry: 2, guid: 1 }]);
+      expect(await state()).toEqual([{ tables: 6, functions: 3, views: 2, settings: 7, source: 1, registry: 2, guid: 1 }]);
       await c.query(`ALTER DATABASE "${fresh.name}" SET nexus.allow_lossy_down = '0032'`);
       expect((await down()).applied).toEqual(FROM_0032);
       await c.query(`ALTER DATABASE "${fresh.name}" RESET nexus.allow_lossy_down`);
@@ -653,7 +704,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
       expect(await state()).toEqual([{ tables: 0, functions: 0, views: 0, settings: 0, source: 0, registry: 2, guid: 0 }]);
 
       expect((await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' })).applied).toEqual(FROM_0032);
-      expect(await state()).toEqual([{ tables: 6, functions: 3, views: 1, settings: 7, source: 1, registry: 2, guid: 1 }]);
+      expect(await state()).toEqual([{ tables: 6, functions: 3, views: 2, settings: 7, source: 1, registry: 2, guid: 1 }]);
       expect(await grants(c)).toEqual(EXPECTED_GRANTS);
 
       // An empty catalogue loses nothing: the down needs no setting. A source system row that a model still names stays.
@@ -680,7 +731,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
       // Idempotent: roles.sql twice more leaves the same grants, and wider grants made by hand are taken back.
       await c.query(`GRANT INSERT, UPDATE, DELETE ON bim.source_item TO nexus_worker`);
       await c.query(`GRANT SELECT, INSERT, UPDATE ON bim.source_project, bim.source_item, bim.floor_plan TO nexus_api`);
-      await c.query(`GRANT SELECT, INSERT, UPDATE ON ${API_VIEW} TO nexus_worker`);
+      await c.query(`GRANT SELECT, INSERT, UPDATE ON ${API_VIEW}, ${API_VIEW_OF_VIEWS} TO nexus_worker`);
+      await c.query(`GRANT SELECT ON bim.source_view TO nexus_api`);
       await c.query('SET ROLE nexus_migrator');
       await applyRoles(c);
       await applyRoles(c);
