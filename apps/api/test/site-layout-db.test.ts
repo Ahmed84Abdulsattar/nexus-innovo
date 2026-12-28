@@ -220,6 +220,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           elevationSource: 'model',
           heightM: 3.6,
           arcgisLevelValue: 4,
+          // The column is not in the schema yet (P2-28): nothing is stored, so null.
+          modelLevelGuid: null,
         });
         expect(byId.get(id['alphaL1a'])).toMatchObject({
           elevationM: 3.6,
