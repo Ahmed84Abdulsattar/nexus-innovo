@@ -58,8 +58,10 @@ export interface ModuleFreshnessResult {
  *   4. `last_data_at` is a device time and only moves forward (`GREATEST`), so a time too far in the future must
  *      never reach it: the poll refuses such a reading (`isTooFarInFuture`), and the statement leaves out a
  *      stored time beyond the same tolerance as well.
- *   5. A row is written only when a stored value would change (`IS DISTINCT FROM`), so `updated_at` says when the
- *      row last changed, and a run over unchanged data writes nothing.
+ *   5. A row is written only when a stored value would change (`IS DISTINCT FROM`), so a run over unchanged data
+ *      that read no source writes nothing. The one exception is `last_checked_at`: it moves on every poll that
+ *      ended `ok`, so the rows of that poll's source are rewritten on each such poll (about once a minute) even
+ *      when no data changed. `updated_at` therefore says "last changed or last checked", not "data changed".
  * `telemetry.latest_packet` is read (one row per asset, by its primary key); `telemetry.packet` is not.
  *
  * Two runs at once. In one worker the runs go one after the other (`ModuleFreshnessStep`). At a leader handover the
