@@ -58,6 +58,12 @@ const connectorsButSignIn = {
 const DYNAMIC_BUT_SIGN_IN = '^@nexus.connectors-(?!autodesk-forma.sign-in$)';
 const API_AUTODESK_FOLDER = 'apps/api/src/modules/bim/autodesk/**';
 
+const connectorsButKit = {
+  regex: '^@nexus/connectors-(?!core/testing$)',
+  message:
+    'apps/api/test may import only the connector test kit (@nexus/connectors-core/testing). Only apps/worker may import the source connectors.',
+};
+
 const HTTP_CLIENT_MESSAGE =
   'The API makes no outbound HTTP call of its own (ADR 0018 decision 9, ADR 0025 decision 6). Only the worker calls outside; the Autodesk viewer token is asked for by the sign-in client of @nexus/connectors-autodesk-forma.';
 const httpClientPaths = [
@@ -251,6 +257,12 @@ export const boundaries = [
   {
     files: [API_AUTODESK_FOLDER],
     rules: { 'no-restricted-imports': apiRule(arcgis, datomsClient, connectorsButSignIn) },
+  },
+  // The API's tests may use the connector test kit (the Autodesk-shaped fixtures of P2-40, for the fake Autodesk
+  // of the model access tests), and nothing else of the connectors.
+  {
+    files: ['apps/api/test/**'],
+    rules: { 'no-restricted-imports': rule(arcgis, datomsClient, connectorsButKit) },
   },
   // The worker owns the connectors.
   { files: ['apps/worker/**'], rules: { 'no-restricted-imports': rule(arcgis, datomsClient) } },
