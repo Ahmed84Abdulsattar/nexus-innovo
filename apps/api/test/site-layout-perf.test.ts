@@ -6,8 +6,16 @@ import {
   modelListSchema,
   type Building,
 } from '@nexus/shared';
+import {
+  brotliCompressSync,
+  brotliDecompressSync,
+  constants,
+  gunzipSync,
+  gzipSync,
+} from 'node:zlib';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { BROTLI_QUALITY, GZIP_LEVEL } from '../src/common/http/compression.js';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
 import { fakeAutodesk, fakeModelHost, type FakeAutodesk } from './helpers/fake-model-host.js';
 import { sharedBuffers } from './helpers/plan-checks.js';
@@ -44,6 +52,8 @@ const ACCESS_P95_LIMIT_MS = 100;
 /** The route allows 30 calls a minute per user, so the 100 runs are shared by the five demo users. */
 const ACCESS_RUNS_PER_USER = 20;
 const RUNS = 100;
+/** Requests per encoding in the compression measurement: three encodings in turn, so 150 requests a case. */
+const ENCODING_RUNS = 50;
 const BUILDINGS = 20;
 const LEVELS = 40;
 const OTHER_PROJECTS = 250;
@@ -271,6 +281,97 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(bytes, `${label}: the size of the answer`).toBeLessThan(MAX_ANSWER_BYTES);
     });
 
+    // P2-COMPRESS: what compression saves on the wire and what it costs, with the settings the API runs. Three
+    // figures for each encoding: the bytes sent, the whole request (the three are taken in turn, so a slow moment of
+    // the machine falls on all of them), and the compression alone on the same bytes, which is the processor time
+    // it adds. Other Brotli qualities are not measured here: quality 11 alone took minutes of this run. The figures
+    // that chose quality 4 were measured once and are in docs/14 "Response compression".
+    const measureEncodings = async (route: string, label: string): Promise<void> => {
+      const url = `/v1/projects/${target}/${route}`;
+      const send = (encoding: string) =>
+        t.app.inject({
+          method: 'GET',
+          url,
+          headers: {
+            authorization: `Bearer ${t.tokens['admin']}`,
+            ...(encoding === 'identity' ? {} : { 'accept-encoding': encoding }),
+          },
+        });
+      const encodings = ['identity', 'gzip', 'br'] as const;
+      const decode = { identity: (b: Buffer) => b, gzip: gunzipSync, br: brotliDecompressSync };
+      const plain = (await send('identity')).rawPayload;
+      const bytes: Record<string, number> = {};
+      const samples: Record<string, number[]> = { identity: [], gzip: [], br: [] };
+      for (const encoding of encodings) for (let i = 0; i < 3; i++) await send(encoding); // warm up
+      for (let i = 0; i < ENCODING_RUNS; i++) {
+        for (const encoding of encodings) {
+          const start = performance.now();
+          const res = await send(encoding);
+          samples[encoding]!.push(performance.now() - start);
+          expect(res.statusCode).toBe(200);
+          if (i > 0) continue;
+          expect(res.headers['content-encoding']).toBe(
+            encoding === 'identity' ? undefined : encoding,
+          );
+          expect(decode[encoding](res.rawPayload).equals(plain)).toBe(true);
+          bytes[encoding] = res.rawPayload.length;
+        }
+      }
+
+      const alone = (work: () => Buffer): number => {
+        const times: number[] = [];
+        for (let i = 0; i < ENCODING_RUNS; i++) {
+          const start = performance.now();
+          work();
+          times.push(performance.now() - start);
+        }
+        return p95(times);
+      };
+      const cpu = {
+        gzip: alone(() => gzipSync(plain, { level: GZIP_LEVEL })),
+        br: alone(() =>
+          brotliCompressSync(plain, {
+            params: { [constants.BROTLI_PARAM_QUALITY]: BROTLI_QUALITY },
+          }),
+        ),
+      };
+
+      const base = p95(samples['identity']!);
+      const signed = (ms: number): string => (ms >= 0 ? '+' : '') + ms.toFixed(1);
+      report.push(
+        `  ${label}, bytes on the wire and time (ms) by encoding, ${ENCODING_RUNS} runs:`,
+      );
+      for (const encoding of encodings) {
+        const sorted = [...samples[encoding]!].sort((x, y) => x - y);
+        const share = ((100 * bytes[encoding]!) / plain.length).toFixed(1).padStart(5);
+        const size = `${String(bytes[encoding]).padStart(7)} B (${share}%)`;
+        const times = `p50 ${sorted[ENCODING_RUNS / 2]?.toFixed(1)}  p95 ${p95(sorted).toFixed(1)}`;
+        const added =
+          encoding === 'identity'
+            ? ''
+            : `  request p95 ${signed(p95(sorted) - base)}  compression alone p95 ${cpu[encoding].toFixed(1)}`;
+        report.push(`    ${encoding.padEnd(9)} ${size}  ${times}${added}`);
+      }
+
+      for (const encoding of ['gzip', 'br'] as const) {
+        expect(bytes[encoding], encoding).toBeLessThan(plain.length / 3);
+        expect(p95(samples[encoding]!), encoding).toBeLessThan(P95_LIMIT_MS);
+      }
+      // Brotli is the smaller one on a large answer. On a small one (the models, under 7 kB) the two are within a
+      // few bytes of each other and either may win, so it is not held there.
+      if (route === 'buildings') expect(bytes['br']).toBeLessThanOrEqual(bytes['gzip']!);
+    };
+
+    it.each(['buildings', 'models'])(
+      '%s: br and gzip send less than a third of the bytes, still within the limit',
+      (route) =>
+        measureEncodings(
+          route,
+          route === 'buildings' ? `buildings, ${OUTLINE_POINTS} points` : route,
+        ),
+      60_000,
+    );
+
     it.each([
       ['buildings', 2],
       ['models', 1],
@@ -331,6 +432,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(p95Ms).toBeLessThan(P95_LIMIT_MS);
         expect(bytes, `${label}: the size of the answer`).toBeLessThan(MAX_WORST_ANSWER_BYTES);
       });
+
+      it(
+        'buildings: br and gzip send less than a third of the bytes, still within the limit',
+        () => measureEncodings('buildings', `buildings, ${WORST_OUTLINE_POINTS} points`),
+        60_000,
+      );
 
       it('buildings: still 2 statements, each by index and within the page budget', () =>
         checkPlans('buildings', 2, `buildings, ${WORST_OUTLINE_POINTS} points`));
