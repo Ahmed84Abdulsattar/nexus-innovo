@@ -337,6 +337,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(buffers, `${name}: the plan has a Buffers line`).not.toBeNull();
         expect(buffers, `${name}: pages read`).toBeLessThan(MAX_BUFFERS);
         expect(repeatedSeqScans(plan), `${name}: no table is scanned once per row`).toEqual([]);
+        // The plan links (P2-50b review L4): the catalogue behind the API's two views is read by index, never by a
+        // scan of a whole table (10,040 links, 20,080 views, 15,060 versions, 5,020 files).
+        expect(
+          plan.filter((line) =>
+            /Seq Scan on (floor_plan|source_item|source_view|source_version)\b/.test(line),
+          ),
+          `${name}: the source catalogue is not read by a scan of a whole table`,
+        ).toEqual([]);
         // The levels of one project are 0.4% of the table: they are reached by level_live_building_idx.
         expect(
           plan.filter((line) => /Seq Scan on level\b/.test(line)),

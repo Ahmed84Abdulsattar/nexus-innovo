@@ -2424,6 +2424,8 @@ CREATE TABLE bim.floor_plan (
 CREATE UNIQUE INDEX floor_plan_level_live_uq ON bim.floor_plan (level_id) WHERE retired_at IS NULL;
 CREATE INDEX floor_plan_live_project_idx ON bim.floor_plan (project_id) WHERE retired_at IS NULL;
 CREATE INDEX floor_plan_view_idx ON bim.floor_plan (source_view_id);
+-- The live links of one file: bim.api_source_item's "has a live link" and the buildings answer (migration 0036).
+CREATE INDEX floor_plan_live_item_idx ON bim.floor_plan (source_item_id) WHERE retired_at IS NULL;
 CREATE TRIGGER floor_plan_touch BEFORE UPDATE ON bim.floor_plan
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 

@@ -72,9 +72,13 @@ export class PostgresPlanLinkReader implements PlanLinkReader {
             .on('mv.status', '=', CURRENT_VERSION_STATUS)
             .on('mv.delivery', 'in', CURRENT_VERSION_DELIVERIES),
         )
-        // The model's file, as far as the API may see it: a file of the same Nexus project with the model's id.
+        // The model's file, as far as the API may see it: a file of the same Nexus project with the model's id. The
+        // project is also given as a value, here and on the views below: the two views are security barriers, and
+        // only a condition on a value (uuid `=` is leakproof) is pushed into them, so they read the project's
+        // files by index and not the whole catalogue (P2-50b review L4).
         .leftJoin('bim.api_source_item as i', (join) =>
           join
+            .on('i.project_id', '=', projectId)
             .onRef('i.project_id', '=', 'm.project_id')
             .onRef('i.external_id', '=', 'm.external_id')
             .on('i.retired_at', 'is', null),
@@ -96,6 +100,7 @@ export class PostgresPlanLinkReader implements PlanLinkReader {
             .onRef('v.id', '=', 'f.source_view_id')
             .onRef('v.source_item_id', '=', 'f.source_item_id')
             .onRef('v.project_id', '=', 'f.project_id')
+            .on('v.project_id', '=', projectId)
             .on('v.dimension', '=', '2d'),
         )
         .leftJoin('bim.source_version as seen', (join) =>

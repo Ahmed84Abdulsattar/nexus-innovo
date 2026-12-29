@@ -17,7 +17,12 @@
 -- REVOKE of a table privilege also takes back the column privileges of that kind, so the order is REVOKE, then GRANT.
 -- roles.sql says the same (it is applied after every migration run).
 --
--- Down: the table-wide INSERT and UPDATE of migration 0026 come back. Nothing is lost: no row changes.
+-- Also (P2-50b review L4): bim.floor_plan gets floor_plan_live_item_idx, the live links of one file. The API's
+-- bim.api_source_item asks "has this file a live link?" for each file it shows, and the buildings answer reads the
+-- links of each model's file; without it both read every live link (10,000 at the design target).
+--
+-- Down: the table-wide INSERT and UPDATE of migration 0026 come back, and the index goes. Nothing is lost: no row
+-- changes.
 
 -- Up Migration
 SET LOCAL lock_timeout = '5s';
@@ -34,6 +39,8 @@ BEGIN
   END IF;
 END $$;
 
+CREATE INDEX floor_plan_live_item_idx ON bim.floor_plan (source_item_id) WHERE retired_at IS NULL;
+
 -- Down Migration
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
@@ -45,3 +52,5 @@ BEGIN
     GRANT INSERT, UPDATE ON core.project_module TO nexus_worker;
   END IF;
 END $$;
+
+DROP INDEX bim.floor_plan_live_item_idx;

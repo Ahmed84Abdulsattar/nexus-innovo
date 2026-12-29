@@ -485,7 +485,8 @@ describe('modules: the live fields, the modules list and the overview', () => {
     refuses(shared.syncNotShownDetailsSchema, { notShownTruncated: 'yes' });
     // A job of phase 1, or one that never ran, has none of it.
     accepts(healthNotShownExampleSchema, {
-      jobs: [{ job: 'live_poll', lastRun: null }],
+      jobs: [{ job: 'live_poll', lastRun: null, notShownRun: null }],
+      budget: null,
     });
     accepts(shared.integrationRunDetailsSchema, { job: 'live_poll', warnings: [] });
     const health = at(
