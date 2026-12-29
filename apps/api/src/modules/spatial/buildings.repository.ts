@@ -16,7 +16,7 @@ import { projectModuleIsOpen } from '../../common/db/project-gate.js';
 import { CURRENT_VERSION_DELIVERIES, CURRENT_VERSION_STATUS } from '../bim/current-version.js';
 import { buildingShapeOf } from './building-shape.js';
 import { levelPlanOf, PLAN_LINK_READER, type PlanLinkReader } from './level-plan.js';
-import { OncePerInterval } from './shape-warnings.js';
+import { OncePerInterval } from '../../common/logging/once-per-interval.js';
 
 export const BUILDINGS_REPOSITORY = Symbol('BUILDINGS_REPOSITORY');
 
@@ -78,7 +78,7 @@ function arcgisLevelValueOf(stored: string | null): number | null {
 @Injectable()
 export class PostgresBuildingsRepository implements BuildingsRepository {
   private readonly logger = new Logger(PostgresBuildingsRepository.name);
-  /** The warn line below is written at most once per building per hour in this process (shape-warnings.ts). */
+  /** The warn line below is written at most once per building per hour in this process (common/logging/once-per-interval.ts). */
   private readonly shapeWarnings = new OncePerInterval();
 
   constructor(

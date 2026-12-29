@@ -317,7 +317,7 @@ Support colours are darkened in light where the original fails 3:1 on white. `--
   - **Refresh.** Answer that next call from a new `POST …/access`, not from the old answer. There is no timer of our own. The API never hands out a token with less than 15 minutes left. After the panel closes, answer no call.
   - Many users share one token per model version on the server. Do not call access in a loop, on every render or for a panel that is closed: it is rate-limited per user, 30 calls a minute (429 `model_access_rate_limited` with `Retry-After`).
 - **Starting the viewer.** All of this is inside `aps/`. The names are Autodesk's; the spike (P2-41a) confirms them on the pinned version.
-  - **Region.** `region` picks the `api` start option: `US` → `streamingV2`, `EMEA` → `streamingV2_EU`. **Any other value shows "Model unavailable"** until P2-41a adds it. Do not fall back to a default region.
+  - **Region.** `region` picks the `api` start option: `US` → `streamingV2`, `EMEA` → `streamingV2_EU`. **Any other value shows "Model unavailable"** until P2-41a adds it. Do not fall back to a default region. The list is fixed in the web's code: `region` is only looked up in it, and is never put into a host name, an address or a script source (P2-38 review N5).
   - **Load.** `Autodesk.Viewing.Document.load('urn:' + urn, onLoaded, onFailed)`. Change nothing in it except the `urn:` prefix.
   - **Levels.** Call `doc.downloadAecModelData()` and wait for it before loading a view. Without it `Autodesk.AEC.LevelsExtension` has no floors.
   - **3D.** The default 3D view is `doc.getRoot().getDefaultGeometry()`. Load it with `viewer.loadDocumentNode(doc, node)`.
