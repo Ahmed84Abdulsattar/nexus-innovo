@@ -131,8 +131,10 @@ const healthNotShownExampleSchema = z.object({
     z.object({
       job: shared.syncRunJobSchema,
       lastRun: z.union([z.object({ details: shared.integrationRunDetailsSchema }), z.null()]),
+      notShownRun: shared.jobHealthSchema.shape.notShownRun,
     }),
   ),
+  budget: shared.integrationHealthSchema.shape.budget,
 });
 
 const ID = '0193a7c2-0000-7000-8000-0000000000a1';

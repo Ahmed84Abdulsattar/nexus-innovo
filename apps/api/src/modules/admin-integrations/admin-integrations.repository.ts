@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { DB, Database } from '@nexus/db';
 import {
   API_CALL_ENDPOINTS,
+  API_CALL_SOURCES,
   BUDGET_WINDOWS,
   HEALTH_NOT_SHOWN_DETAILS_MAX_CHARS,
   INTEGRATION_HEALTH_DEFAULT_SOURCE,
@@ -17,6 +18,7 @@ import {
   type IntegrationHealth,
   type IntegrationRun,
   type JobHealth,
+  type NotShownRun,
   type SyncRunJob,
   type SyncRunStatus,
 } from '@nexus/shared';
@@ -196,6 +198,30 @@ function toRun(row: RunRow, maxDetailsChars: number = RUN_DETAILS_MAX_CHARS): In
   };
 }
 
+/**
+ * The list of the newest run that has one, for `notShownRun` (Q675): null when that run is the newest run (its list
+ * is then in `lastRun.details`), when there is none, or when its details cannot be answered (unreadable, too large
+ * even with no line). Cut like `lastRun` (Q671).
+ */
+export function notShownRunOf(
+  listRow: RunRow | undefined,
+  newestRunId: string | null,
+  maxChars: number = HEALTH_NOT_SHOWN_DETAILS_MAX_CHARS,
+): NotShownRun | null {
+  if (listRow === undefined || String(listRow.id) === newestRunId) return null;
+  const { details, detailsState } = detailsOf(listRow, maxChars);
+  const lines = details?.notShown;
+  if (detailsState !== 'ok' || !Array.isArray(lines)) return null;
+  const count = details?.notShownCount ?? lines.length;
+  return {
+    id: String(listRow.id),
+    startedAt: listRow.started_at.toISOString(),
+    notShown: lines,
+    notShownCount: count,
+    notShownTruncated: details?.notShownTruncated ?? count > lines.length,
+  };
+}
+
 const RUN_COLUMNS = sql`r.id::text AS id, r.job, r.status, r.started_at, r.finished_at,
   (extract(epoch FROM (r.finished_at - r.started_at)) * 1000)::float8 AS duration_ms,
   r.items_read, r.items_written, r.api_calls, r.credits_used::text AS credits_used, r.lag_seconds,
@@ -281,8 +307,11 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
             ORDER BY s.started_at DESC, s.id DESC LIMIT 1
           ) r ON true`.execute(trx);
 
-        // One statement for the two "newest run with ..." reads: poll lag and rollup progress.
-        const progress = await sql<RunRow>`
+        // One statement for the two "newest run with ..." reads: poll lag and rollup progress. Only for a source
+        // that lists one of those jobs (review N2).
+        const progress = !(jobs.includes('live_poll') || jobs.includes('rollup'))
+          ? { rows: [] as RunRow[] }
+          : await sql<RunRow>`
           (SELECT ${RUN_COLUMNS} FROM integration.sync_run r
             WHERE r.source_system = ${sourceOf('live_poll')} AND r.job = 'live_poll'
               AND r.lag_seconds IS NOT NULL AND r.started_at >= now() - interval '92 days'
@@ -292,6 +321,18 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
             WHERE r.source_system = ${sourceOf('rollup')} AND r.job = 'rollup'
               AND r.details IS NOT NULL AND r.started_at >= now() - interval '92 days'
             ORDER BY r.started_at DESC, r.id DESC LIMIT 1)`.execute(trx);
+
+        // The newest model source run with a `notShown` list (Q675): a run cut short or whose model sync step failed
+        // writes none, and the list before it still holds. Only for a source that lists `bim_source_sync`.
+        const listRun = !jobs.includes('bim_source_sync')
+          ? undefined
+          : (
+              await sql<RunRow>`
+                SELECT ${RUN_COLUMNS} FROM integration.sync_run r
+                 WHERE r.source_system = ${sourceOf('bim_source_sync')} AND r.job = 'bim_source_sync'
+                   AND r.details ? 'notShown' AND r.started_at >= now() - interval '92 days'
+                 ORDER BY r.started_at DESC, r.id DESC LIMIT 1`.execute(trx)
+            ).rows[0];
 
         const counts = await sql<{
           job: string;
@@ -352,6 +393,10 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
             lag: job === 'live_poll' ? pollLag(lagRun) : null,
             rollup: job === 'rollup' ? rollupProgress(rollupRun) : null,
             warnings24h: warningsOf.get(job) ?? [],
+            notShownRun:
+              job === 'bim_source_sync'
+                ? notShownRunOf(listRun, last && last.id !== null ? String(last.id) : null)
+                : null,
           };
         });
 
@@ -369,7 +414,9 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
    * One statement: the window sums, the newest call and the share setting. Calls are split by the logical endpoint the
    * worker stored (`API_CALL_ENDPOINTS`): asset list, events list, site list, and the rest (bulk reads). Counts only.
    */
-  private async budget(trx: Trx, sourceSystem: string): Promise<BudgetUsage> {
+  private async budget(trx: Trx, sourceSystem: string): Promise<BudgetUsage | null> {
+    // A source that records no call (Q676): its counts are not known, so null ("—"), never 0.
+    if (!API_CALL_SOURCES.includes(sourceSystem)) return null;
     const cols = BUDGET_WINDOWS.map((w) => {
       // The interval is a bound parameter; the alias names come from the fixed window list.
       const at = sql`at >= now() - ${WINDOW_INTERVAL[w]}::interval`;

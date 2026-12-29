@@ -122,6 +122,7 @@ const health = (): IntegrationHealth => ({
         { code: 'projects_retired', runs: 1, lastSeenAt: '2026-12-14T08:00:00.000Z' },
         { code: 'duplicate_ids', runs: 1, lastSeenAt: '2026-12-14T08:00:00.000Z' },
       ],
+      notShownRun: null,
     },
     {
       job: 'live_poll',
@@ -135,6 +136,7 @@ const health = (): IntegrationHealth => ({
       lag: null,
       rollup: null,
       warnings24h: [],
+      notShownRun: null,
     },
   ],
   budget: { windows: [], configuredShare: null, lastCallAt: null, latestRateLimit: null },

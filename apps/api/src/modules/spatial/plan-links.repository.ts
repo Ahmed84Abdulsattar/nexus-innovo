@@ -13,6 +13,23 @@ import { OncePerInterval } from '../../common/logging/once-per-interval.js';
 import { CURRENT_VERSION_DELIVERIES, CURRENT_VERSION_STATUS } from '../bim/current-version.js';
 import type { PlanLinkReader, PlanLinks } from './level-plan.js';
 
+/**
+ * The view of a link was last seen in the version the current model version shows, or in a live version of the file
+ * with a strictly greater number (Q673). A version with the same number that is not the shown one does not count
+ * (Q615), and a retired version never does (after a rollback, Q612, the version taken away is retired).
+ */
+export const seenInCurrentOrNewer = (row: {
+  current_id: string | null;
+  current_no: number | null;
+  seen_id: string | null;
+  seen_no: number | null;
+}): boolean =>
+  row.current_id !== null &&
+  row.current_no !== null &&
+  row.seen_id !== null &&
+  row.seen_no !== null &&
+  (row.seen_id === row.current_id || row.seen_no > row.current_no);
+
 const isPlanKind = (value: string | null): value is LevelPlan['kind'] =>
   (LEVEL_PLAN_KINDS as readonly (string | null)[]).includes(value);
 
@@ -26,10 +43,13 @@ const isPlanKind = (value: string | null): value is LevelPlan['kind'] =>
  *   id) has `detail_read_at`: P2-39 read its views and levels to the end. Only then can "no 2D view" be said. A
  *   version the source took away and gave back (Q612) has it cleared, so its floors say `not_read_yet` until it is
  *   read again.
- * - **the links**: the live links of the model's file, to a live 2D view of it. A link belongs to the current version
- *   when the view was last seen in that version or a newer one of the file: the worker makes and keeps links only
- *   from the version the viewer opens (Q614), and a newer version that is read in part moves `last_seen_version_id`
- *   on before it becomes current (review M1). A view last seen only in an older version is not in this one.
+ * - **the links**: the live links of the model's live file, to a 2D view of it. A link belongs to the current version
+ *   when the view's last-seen version is live and is that version or one of the file with a strictly greater number
+ *   (`seenInCurrentOrNewer`): the worker makes and keeps links only from the version the viewer opens (Q614), and a
+ *   newer version that is read in part moves `last_seen_version_id` on before it becomes current (review M1). A view
+ *   last seen only in an older version, in a retired one or in another one with the same number is not in this one.
+ *   The view's own `retired_at` is not a condition (P2-50b review L1): the link's own `retired_at` and the version
+ *   the view was last seen in decide.
  *
  * A link whose stored view the contract cannot carry as stored (no `kind`, Q501 and Q591; a guid over 100 or a name
  * over 255 characters) is left out and logged, at most once an hour per level (Q673): one bad row must not fail the
@@ -56,7 +76,8 @@ export class PostgresPlanLinkReader implements PlanLinkReader {
         .leftJoin('bim.api_source_item as i', (join) =>
           join
             .onRef('i.project_id', '=', 'm.project_id')
-            .onRef('i.external_id', '=', 'm.external_id'),
+            .onRef('i.external_id', '=', 'm.external_id')
+            .on('i.retired_at', 'is', null),
         )
         // The source version that the current version shows.
         .leftJoin('bim.source_version as cur', (join) =>
@@ -75,13 +96,13 @@ export class PostgresPlanLinkReader implements PlanLinkReader {
             .onRef('v.id', '=', 'f.source_view_id')
             .onRef('v.source_item_id', '=', 'f.source_item_id')
             .onRef('v.project_id', '=', 'f.project_id')
-            .on('v.retired_at', 'is', null)
             .on('v.dimension', '=', '2d'),
         )
         .leftJoin('bim.source_version as seen', (join) =>
           join
             .onRef('seen.id', '=', 'v.last_seen_version_id')
-            .onRef('seen.source_item_id', '=', 'v.source_item_id'),
+            .onRef('seen.source_item_id', '=', 'v.source_item_id')
+            .on('seen.retired_at', 'is', null),
         )
         .where('m.project_id', '=', projectId)
         .where('m.retired_at', 'is', null)
@@ -92,12 +113,14 @@ export class PostgresPlanLinkReader implements PlanLinkReader {
       .select([
         'm.id as model_id',
         'mv.id as version_id',
+        'cur.id as current_id',
         'cur.version_no as current_no',
         'cur.detail_read_at as read_at',
         'f.level_id',
         'v.external_id as viewable_guid',
         'v.name as view_name',
         'v.kind as view_kind',
+        'seen.id as seen_id',
         'seen.version_no as seen_no',
       ])
       .orderBy('f.level_id')
@@ -111,9 +134,7 @@ export class PostgresPlanLinkReader implements PlanLinkReader {
         row.level_id === null ||
         row.viewable_guid === null ||
         row.view_name === null ||
-        row.seen_no === null ||
-        row.current_no === null ||
-        row.seen_no < row.current_no
+        !seenInCurrentOrNewer(row)
       ) {
         continue;
       }

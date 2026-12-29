@@ -15,6 +15,7 @@ import {
   cutNotShown,
   detailsOf,
   healthDetailsMaxChars,
+  notShownRunOf,
   sourceOf,
 } from '../src/modules/admin-integrations/admin-integrations.repository.js';
 
@@ -148,14 +149,73 @@ describe('a caller without all projects (P2-50b, Q672)', () => {
             { code: 'source_project_ambiguous', runs: 1, lastSeenAt: '2026-12-29T08:00:00.000Z' },
             { code: 'model_files_failed', runs: 1, lastSeenAt: '2026-12-29T08:00:00.000Z' },
           ],
+          notShownRun: {
+            id: '7',
+            startedAt: '2026-12-29T07:00:00.000Z',
+            notShown: [line('B2')],
+            notShownCount: 1,
+            notShownTruncated: false,
+          },
         },
       ],
-      budget: { windows: [], configuredShare: null, lastCallAt: null, latestRateLimit: null },
+      budget: null,
       linkTodos: [],
     });
     expect(healthFor(health, true)).toBe(health);
     const job = healthFor(health, false).jobs[0]!;
     expect(job.lastRun!.details).not.toHaveProperty('notShown');
     expect(job.warnings24h.map((w) => w.code)).toEqual(['model_files_failed']);
+    // The older run's list too (Q675): its run and counts stay, its lines go.
+    expect(job.notShownRun).toEqual({
+      id: '7',
+      startedAt: '2026-12-29T07:00:00.000Z',
+      notShownCount: 1,
+      notShownTruncated: false,
+    });
+  });
+});
+
+describe('notShownRunOf: the list of an older run when the newest has none (Q675)', () => {
+  const row = (id: string, details: unknown) => ({
+    id,
+    job: 'bim_source_sync',
+    status: 'partial',
+    started_at: new Date('2026-12-29T07:00:00.000Z'),
+    finished_at: null,
+    duration_ms: null,
+    items_read: 0,
+    items_written: 0,
+    api_calls: 0,
+    credits_used: '0',
+    lag_seconds: null,
+    error: null,
+    details,
+  });
+
+  it('is null with no such run, and when that run is the newest run (its list is in lastRun)', () => {
+    expect(notShownRunOf(undefined, '9')).toBeNull();
+    expect(notShownRunOf(row('9', bimDetails([line('B1')])), '9')).toBeNull();
+  });
+
+  it('answers the older run with its list and counts', () => {
+    expect(notShownRunOf(row('7', bimDetails([line('B1'), line('B2')])), '9')).toEqual({
+      id: '7',
+      startedAt: '2026-12-29T07:00:00.000Z',
+      notShown: [line('B1'), line('B2')],
+      notShownCount: 2,
+      notShownTruncated: false,
+    });
+    // With no newest run at all (the 92 days hold only this one) it is answered too.
+    expect(notShownRunOf(row('7', bimDetails([line('B1')])), null)?.id).toBe('7');
+  });
+
+  it('is cut like lastRun, keeps the real count, and is null for details it cannot answer', () => {
+    const lines = Array.from({ length: 50 }, (_, i) => line(`L${i}`));
+    const cut = notShownRunOf(row('7', bimDetails(lines)), '9', 2_000)!;
+    expect(cut.notShown!.length).toBeGreaterThan(0);
+    expect(cut.notShown!.length).toBeLessThan(50);
+    expect([cut.notShownCount, cut.notShownTruncated]).toEqual([50, true]);
+    expect(notShownRunOf(row('7', { job: 'live_poll' }), '9')).toBeNull();
+    expect(notShownRunOf(row('7', bimDetails([line('B1')])), '9', 10)).toBeNull();
   });
 });

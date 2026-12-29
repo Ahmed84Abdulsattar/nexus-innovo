@@ -152,6 +152,7 @@ function show(
       job === 'catalogue_sync'
         ? codes24h.map((code) => ({ code, runs: 1, lastSeenAt: STARTED }))
         : [],
+    notShownRun: null,
   }));
   const health: IntegrationHealth = {
     generatedAt: NOW,

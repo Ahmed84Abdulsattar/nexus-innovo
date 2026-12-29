@@ -69,6 +69,13 @@ const MAX_WORST_ANSWER_BYTES = 600_000;
 /** 8 kB pages one statement may touch. The 800 levels of one project fill about 16; a table scan reads over 3,000. */
 const MAX_BUFFERS = 300;
 
+/**
+ * The floors of each building with a plan link (P2-50b review L4): 2 of 40, so the 251 projects hold 10,040 live
+ * links, the 10,000 of the design target (500 sites x 20 floors). Each model's file has 3 source versions (the
+ * model's 3), each read, and 4 views: the 2 linked 2D sheets, a 2D view with no link and a 3D view.
+ */
+const PLAN_LEVELS = 2;
+
 /** The points of a building's outline, the closing one included. 0 when it has none. */
 function outlinePoints(building: Building): number {
   const footprint = building.shape.footprint;
@@ -87,6 +94,55 @@ function repeatedSeqScans(plan: readonly string[]): string[] {
   return plan
     .filter((line) => /Seq Scan on /.test(line) && Number(/loops=(\d+)/.exec(line)?.[1] ?? 0) > 1)
     .map((line) => line.trim());
+}
+
+/**
+ * The source catalogue of the model source (P2-28, P2-39) for every performance model, written as the worker writes
+ * it, in a few statements: a source project per Nexus project, a file per model (its external id is the model's),
+ * the 3 versions the model's versions show, the views last seen in the newest one, and a plan link of each of the
+ * first `PLAN_LEVELS` floors of every building. The plan-link statement of the buildings answer reads these.
+ */
+async function seedCatalogue(admin: pg.Client): Promise<void> {
+  await admin.query(
+    `INSERT INTO bim.source_project (source_system, external_id, hub_external_id, name, project_id)
+     SELECT 'bim', 'perf-source-project-' || p.id, 'perf-hub', p.name, p.id
+       FROM core.project p WHERE p.name LIKE 'P2-09 perf project %'`,
+  );
+  await admin.query(
+    `INSERT INTO bim.source_item (source_project_id, external_id, kind, name, path, file_type, latest_version_no, tracked)
+     SELECT sp.id, m.external_id, 'file', m.name || '.rvt', m.name || '.rvt', 'rvt', 3, true
+       FROM bim.model m JOIN bim.source_project sp ON sp.project_id = m.project_id
+      WHERE m.external_id LIKE 'perf-model-%'`,
+  );
+  await admin.query(
+    `INSERT INTO bim.source_version (source_item_id, external_id, version_no, detail_read_at)
+     SELECT i.id, 'perf-version-' || v, v, now()
+       FROM bim.source_item i CROSS JOIN generate_series(1, 3) v
+      WHERE i.external_id LIKE 'perf-model-%'`,
+  );
+  await admin.query(
+    `INSERT INTO bim.source_view (source_item_id, external_id, name, kind, dimension, first_seen_version_id,
+                                  last_seen_version_id)
+     SELECT i.id, 'perf-view-' || n, 'A-' || lpad(n::text, 3, '0'), CASE WHEN n <= $1::int + 1 THEN 'sheet' ELSE 'view' END,
+            CASE WHEN n <= $1::int + 1 THEN '2d' ELSE '3d' END, first.id, last.id
+       FROM bim.source_item i
+       JOIN bim.source_version first ON first.source_item_id = i.id AND first.version_no = 1
+       JOIN bim.source_version last ON last.source_item_id = i.id AND last.version_no = 3
+      CROSS JOIN generate_series(1, $1::int + 2) n
+      WHERE i.external_id LIKE 'perf-model-%'`,
+    [PLAN_LEVELS],
+  );
+  await admin.query(
+    `INSERT INTO bim.floor_plan (project_id, level_id, source_view_id, source_item_id)
+     SELECT b.project_id, l.id, v.id, v.source_item_id
+       FROM core.level l
+       JOIN core.building b ON b.id = l.building_id
+       JOIN bim.model m ON m.building_id = b.id
+       JOIN bim.source_item i ON i.external_id = m.external_id
+       JOIN bim.source_view v ON v.source_item_id = i.id AND v.external_id = 'perf-view-' || l.sort_order
+      WHERE b.external_id LIKE 'perf-building-%' AND l.sort_order <= $1::int`,
+    [PLAN_LEVELS],
+  );
 }
 
 /**
@@ -165,6 +221,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
            FROM bim.model m CROSS JOIN generate_series(1, 3) v
           WHERE m.external_id LIKE 'perf-model-%'`,
       );
+      await seedCatalogue(admin);
       await setOutlines(admin, OUTLINE_POINTS);
       target = (
         await admin.query<{ id: string }>(
@@ -205,6 +262,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         true,
       );
       expect(buildings.every((b) => b.levels.every((l) => l.slice !== null))).toBe(true);
+      // The plan links (P2-50b): the first floors of each building have their sheet, the others none, read.
+      expect(
+        buildings.every((b) =>
+          b.levels.every((l, i) =>
+            i < PLAN_LEVELS
+              ? l.plan?.viewableGuid === `perf-view-${i + 1}` && l.planMissing === null
+              : l.plan === null && l.planMissing === 'no_2d_view_for_level',
+          ),
+        ),
+      ).toBe(true);
+      const links = await admin.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM bim.floor_plan WHERE retired_at IS NULL`,
+      );
+      expect(links.rows[0]!.n).toBe((OTHER_PROJECTS + 1) * BUILDINGS * PLAN_LEVELS);
       const models = modelListSchema.parse(
         (await t.get(`/v1/projects/${target}/models`)).json(),
       ).items;

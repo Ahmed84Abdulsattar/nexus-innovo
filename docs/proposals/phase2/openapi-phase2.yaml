@@ -1474,15 +1474,17 @@ paths:
       x-permission: admin.integrations
       x-scope: all-projects
       description: |
-        Unchanged answer shape. New query `sourceSystem` (default `datoms`): any enabled code of
-        core.source_system. `jobs[]` then holds that source's jobs. `GET /v1/admin/integrations/sources`
-        lists the sources.
+        New query `sourceSystem` (default `datoms`): any code of core.source_system, enabled or not (Q670).
+        `jobs[]` then holds that source's jobs. `GET /v1/admin/integrations/sources` (the list of sources) is
+        not built yet (P2-50b). Two additions to the phase 1 answer (P2-50b review): `jobs[].notShownRun`
+        (Q675) and a `budget` that is null for a source that records no `integration.api_call` rows (Q676).
 
         The Autodesk jobs (ADR 0026): `bim_source_sync`, with `sourceSystem=autodesk_forma`. As built (Q601,
         P2-50b), the model sync (models, versions, levels and the tie from a 2D view to a level) and the zone
         sync are steps of that one job, not jobs of their own: one run, one `sync_run` row, one list. The shape
         fill (P2-48b) writes its lines into the same list. There is no `bim_check`. Later: `daily_facts_sync`,
-        `camera_catalogue`. A code that is not in core.source_system is 404 (Q670).
+        `camera_catalogue`. A code that is not in core.source_system is 422, `sourceSystem`: "Unknown source
+        system." (Q670).
 
         **Where "why is it missing" is said (P2-50, before the freeze).** Nobody links or fixes anything by
         hand, so each of the Autodesk jobs writes into its run's `details` a list `notShown[]`
@@ -1493,14 +1495,20 @@ paths:
         **Each run writes the full current list,** not only what changed in that run, in a fixed order. So
         the newest run alone is the whole picture, and the same run twice gives the same list. The list
         holds at most 200 lines; `notShownCount` is the real number and `notShownTruncated` says that lines
-        were left out.
+        were left out. In this answer the newest run's details may have 100,000 characters (Q671); a list over
+        that is cut from its end, and `notShownTruncated` is then true too.
+
+        **A run that made no list** (cut by its time limit or its budget, or its model sync step failed) does
+        not empty the picture: `jobs[].notShownRun` then holds the newest list of the last 92 days and the run
+        that wrote it (`id`, `startedAt`), with the same limit (Q675). It is null when `lastRun` has the list,
+        or when there is none.
       parameters:
         - name: sourceSystem
           in: query
           schema: { type: string, default: datoms, maxLength: 60 }
       responses:
         '200':
-          description: As in phase 1. For the Autodesk jobs, `jobs[].lastRun.details.notShown[]` is new.
+          description: As in phase 1. For the Autodesk jobs, `jobs[].lastRun.details.notShown[]` and `jobs[].notShownRun` are new; `budget` may be null.
           content:
             application/json:
               schema:
@@ -1531,7 +1539,25 @@ paths:
                                   description: How many lines the full list has, also when it is over 200.
                                 notShownTruncated:
                                   type: boolean
-                                  description: True exactly when `notShownCount` is above 200.
+                                  description: True when lines were left out, by the worker (`notShownCount` above 200) or by this answer (over its size limit).
+                        notShownRun:
+                          type: [object, 'null']
+                          description: Only for `bim_source_sync`, when `lastRun` has no list. The newest list of the last 92 days and its run (Q675).
+                          required: [id, startedAt, notShownCount, notShownTruncated]
+                          properties:
+                            id: { type: string, pattern: '^\d{1,19}$', description: The run that wrote the list. }
+                            startedAt: { type: string, format: date-time }
+                            notShown:
+                              type: array
+                              maxItems: 200
+                              description: Left out for a caller without all projects (Q672).
+                              items:
+                                $ref: '#/components/schemas/SyncNotShownItem'
+                            notShownCount: { type: integer, minimum: 0 }
+                            notShownTruncated: { type: boolean }
+                  budget:
+                    type: [object, 'null']
+                    description: As in phase 1; null for a source that records no `integration.api_call` rows, today every source but `datoms` (Q676). Shown as "—", never 0.
               example:
                 jobs:
                   - job: bim_source_sync
@@ -1545,6 +1571,8 @@ paths:
                             reason: no_georeference
                         notShownCount: 2
                         notShownTruncated: false
+                    notShownRun: null
+                budget: null
 
   /v1/admin/integrations/sources:
     get:

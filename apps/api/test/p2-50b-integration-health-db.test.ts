@@ -92,13 +92,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(empty.sourceSystem).toBe(SOURCE);
       expect(empty.jobs.map((j) => j.job)).toEqual(['bim_source_sync']);
       expect(empty.jobs[0]!.lastRun).toBeNull();
-      // The DATOMS budget setting is not the model source's: not known, never DATOMS's value.
-      expect(empty.budget.configuredShare).toBeNull();
-      expect(empty.budget.windows.every((w) => w.calls === 0)).toBe(true);
+      expect(empty.jobs[0]!.notShownRun).toBeNull();
+      // The model source records no integration.api_call rows: its budget is not known (Q676), never zeros.
+      expect(empty.budget).toBeNull();
       expect(empty.linkTodos.every((l) => l.open === 0)).toBe(true);
       // The default stays DATOMS, and its jobs are the phase 1 list.
       const datoms = await health('');
       expect(datoms.sourceSystem).toBe('datoms');
+      // DATOMS records its calls: zeros are real counts there.
+      expect(datoms.budget!.windows.every((w) => w.calls === 0)).toBe(true);
+      expect(datoms.jobs.every((j) => j.notShownRun === null)).toBe(true);
       expect(datoms.jobs.map((j) => j.job)).toEqual([
         'catalogue_sync',
         'asset_state',
@@ -130,6 +133,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         notShownTruncated: false,
       });
       expect(job.runs24h).toBe(2);
+      // The newest run has its own list, so there is no older one to name.
+      expect(job.notShownRun).toBeNull();
       // The run list reads the same job's rows of its own source.
       const page = integrationRunPageSchema.parse(
         (await t.get('/v1/admin/integrations/runs?job=bim_source_sync')).json(),
@@ -186,6 +191,46 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(kept).toEqual(lines.slice(0, kept.length));
       expect(run.details!.notShownCount).toBe(250);
       expect(run.details!.notShownTruncated).toBe(true);
+    });
+
+    it('keeps the older list, and names its run, when the newest run made none (Q675)', async () => {
+      await addRun('3 seconds', bimDetails([line('Kept B1'), line('Kept B2')]));
+      const listRunId = (
+        await admin.query<{ id: string }>(
+          `SELECT id::text AS id FROM integration.sync_run ORDER BY started_at DESC, id DESC LIMIT 1`,
+        )
+      ).rows[0]!.id;
+      // A run cut by its time limit: the model sync step did not run, so no list and no counts of one.
+      const {
+        notShown: _n,
+        notShownCount: _c,
+        notShownTruncated: _t,
+        ...cutShort
+      } = bimDetails([], { steps: [] });
+      void [_n, _c, _t];
+      await addRun('1 second', cutShort);
+
+      const job = (await health()).jobs[0]!;
+      expect(job.lastRun!.detailsState).toBe('ok');
+      expect(job.lastRun!.details).not.toHaveProperty('notShown');
+      expect(job.lastRun!.id).not.toBe(listRunId);
+      expect(job.notShownRun).toEqual({
+        id: listRunId,
+        startedAt: expect.any(String),
+        notShown: [line('Kept B1'), line('Kept B2')],
+        notShownCount: 2,
+        notShownTruncated: false,
+      });
+      expect(Date.parse(job.notShownRun!.startedAt)).toBeLessThan(
+        Date.parse(job.lastRun!.startedAt),
+      );
+
+      // A list older than 92 days is not read: with only that one, there is none.
+      await admin.query(
+        `UPDATE integration.sync_run SET started_at = started_at - interval '93 days', finished_at = finished_at - interval '93 days'
+          WHERE job = 'bim_source_sync' AND details ? 'notShown'`,
+      );
+      expect((await health()).jobs[0]!.notShownRun).toBeNull();
     });
   },
 );

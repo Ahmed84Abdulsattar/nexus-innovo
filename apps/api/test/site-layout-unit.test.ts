@@ -76,7 +76,7 @@ describe('levelPlanOf: the 2D plan of a level, or why it has none', () => {
     });
   });
 
-  it('until bim.floor_plan exists the reader in use has read nothing', async () => {
+  it('NoPlanLinks, the reader of the unit tests, has read nothing: a current version is not read yet', async () => {
     const none = await new NoPlanLinks().plansOfProject();
     expect(none.readVersionIds.size).toBe(0);
     expect(none.byLevelId.size).toBe(0);

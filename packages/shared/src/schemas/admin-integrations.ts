@@ -37,6 +37,13 @@ export const INTEGRATION_HEALTH_JOBS: Readonly<Record<string, readonly SyncRunJo
   autodesk_forma: ['bim_source_sync'],
 };
 
+/**
+ * The source systems whose calls the worker records in `integration.api_call` (the DATOMS budget tracker, ADR 0005).
+ * The health answer's `budget` is null for every other source (P2-50b review L3, Q676): it records no call, so its
+ * call counts are not known, never 0. Code wiring, like the jobs above.
+ */
+export const API_CALL_SOURCES: readonly string[] = ['datoms'];
+
 /** The jobs of one source system for the health answer; none for a source with no entry. */
 export function integrationHealthJobsOf(sourceSystem: string): readonly SyncRunJob[] {
   return Object.prototype.hasOwnProperty.call(INTEGRATION_HEALTH_JOBS, sourceSystem)
@@ -117,6 +124,25 @@ export const integrationRunSchema = z.object({
 });
 export type IntegrationRun = z.infer<typeof integrationRunSchema>;
 
+/**
+ * The newest `notShown[]` list of a job, when its newest run wrote none (P2-50b review M1, Q675): a `bim_source_sync`
+ * run cut by its time limit or its budget, or whose model sync step failed, makes no list, and the list of the run
+ * before it still says what is not shown. Read from the newest run of the last 92 days whose details have
+ * `notShown`, with the same 100,000 character limit and the same cutting as `lastRun` (Q671).
+ */
+export const notShownRunSchema = z.object({
+  /** integration.sync_run.id (bigint) as text: the run that wrote the list. */
+  id: z.string().regex(/^\d{1,19}$/),
+  startedAt: z.iso.datetime(),
+  /** Left out for a caller without all projects, as in `lastRun.details` (Q672); the counts stay. */
+  notShown: z.array(syncNotShownItemSchema).max(SYNC_NOT_SHOWN_MAX).optional(),
+  /** How many lines the full list has, also when it is over 200. */
+  notShownCount: z.number().int().min(0),
+  /** True when lines were left out: by the worker (over 200) or by this answer (over its size limit). */
+  notShownTruncated: z.boolean(),
+});
+export type NotShownRun = z.infer<typeof notShownRunSchema>;
+
 /** Query of GET /v1/admin/integrations/runs. Always time-bounded: without `from` the range starts 7 days before `to`. Newest first. */
 export const integrationRunsQuerySchema = z.object({
   job: syncRunJobSchema,
@@ -183,6 +209,11 @@ export const jobHealthSchema = z.object({
   rollup: orNull(rollupProgressSchema),
   /** Warning codes of the last 24 h, most frequent first (at most 20). */
   warnings24h: z.array(jobWarningCountSchema),
+  /**
+   * Only for `bim_source_sync`, and only when `lastRun` has no `notShown[]`: the newest list of the last 92 days and
+   * the run that wrote it (Q675). null otherwise; the list is then in `lastRun.details`, or there is none.
+   */
+  notShownRun: orNull(notShownRunSchema),
 });
 export type JobHealth = z.infer<typeof jobHealthSchema>;
 
@@ -257,7 +288,8 @@ export const integrationHealthSchema = z.object({
   generatedAt: z.iso.datetime(),
   sourceSystem: z.string().max(50),
   jobs: z.array(jobHealthSchema),
-  budget: budgetUsageSchema,
+  /** null for a source that records no `integration.api_call` rows (`API_CALL_SOURCES`; Q676): shown as "—", never 0. */
+  budget: orNull(budgetUsageSchema),
   linkTodos: z.array(linkTodoCountSchema),
 });
 export type IntegrationHealth = z.infer<typeof integrationHealthSchema>;

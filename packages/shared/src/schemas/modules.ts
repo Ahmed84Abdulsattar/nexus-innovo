@@ -228,7 +228,7 @@ export type ProjectOverview = z.infer<typeof projectOverviewSchema>;
 /** The source of the health screen when the query names none. */
 export const INTEGRATION_HEALTH_DEFAULT_SOURCE = 'datoms';
 
-/** The query the health endpoint gains: any enabled code of `core.source_system`. */
+/** The query the health endpoint gains: any code of `core.source_system`, enabled or not; 422 for any other (Q670). */
 export const integrationHealthQuerySchema = z.strictObject({
   sourceSystem: sourceSystemQuerySchema.default(INTEGRATION_HEALTH_DEFAULT_SOURCE),
 });

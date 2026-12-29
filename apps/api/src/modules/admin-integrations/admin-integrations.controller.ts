@@ -9,6 +9,7 @@ import {
   integrationRunsQuerySchema,
   type IntegrationHealth,
   type IntegrationRun,
+  type NotShownRun,
 } from '@nexus/shared';
 import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { z } from 'zod';
@@ -144,6 +145,14 @@ export function withoutSourceProjectDetails(run: IntegrationRun): IntegrationRun
   };
 }
 
+/** The older run's list (Q675) for a caller without all projects: its run and counts, not its lines (Q672). */
+export function withoutNotShownList(run: NotShownRun | null): NotShownRun | null {
+  if (run === null) return null;
+  const { notShown: _notShown, ...rest } = run;
+  void _notShown;
+  return rest;
+}
+
 /**
  * The health answer for one caller: without the site details of `withoutSiteDetails` (and the model source's list
  * of `withoutSourceProjectDetails`) unless they see all projects.
@@ -164,6 +173,7 @@ export function healthFor(health: IntegrationHealth, allProjects: boolean): Inte
             ...j,
             lastRun: j.lastRun === null ? null : withoutSiteDetails(j.lastRun),
             warnings24h: j.warnings24h.filter((w) => !isHidden(w)),
+            notShownRun: withoutNotShownList(j.notShownRun),
           };
     }),
   };
