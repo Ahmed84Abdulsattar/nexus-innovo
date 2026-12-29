@@ -114,9 +114,16 @@ describe('telemetry to Application Insights (Q292)', () => {
 
     // A user without a role and without the default role (ADR 0024 gives every signed-in user `viewer`): the
     // route with the project id in its path answers 403, so the record must hold the template, not the id.
-    t.directory.setDefaultRole(null);
-    const token = await t.token();
-    const denied = await t.get(`/v1/test-auth/projects/${PROJECT}?q=secret-search`, token);
+    const app = t;
+    app.directory.setDefaultRole(null);
+    const token = await app.token();
+    let denied: Awaited<ReturnType<typeof app.get>>;
+    try {
+      denied = await app.get(`/v1/test-auth/projects/${PROJECT}?q=secret-search`, token);
+    } finally {
+      // Open visibility again, the state every other test expects, whatever the request did.
+      app.directory.useOpenVisibility();
+    }
     expect(denied.statusCode).toBe(403);
     expect((await t.get('/v1/no-such-route/abc?token=secret')).statusCode).toBe(404);
     expect((await t.get('/health/live')).statusCode).toBe(200);

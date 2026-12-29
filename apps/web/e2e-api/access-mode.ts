@@ -37,6 +37,11 @@ const apiOrigin = `http://localhost:${e2ePort(process.env, 'E2E_API_PORT', 3300)
  * (`projectScope.all`). Safe to call when the database is already in that state.
  */
 export async function setAccessMode(mode: 'per-project' | 'open'): Promise<void> {
+  // The access mode is one state of the whole database: with a second worker another spec file would run in it.
+  expect(
+    test.info().config.workers,
+    'the real-API e2e run needs exactly one worker (playwright.api.config.ts)',
+  ).toBe(1);
   await withDb(async (query) => {
     for (const statement of STATEMENTS[mode]) await query(statement, [LIMITED_ROLES]);
   });

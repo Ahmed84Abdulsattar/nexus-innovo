@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   assertE2eDatabaseUrl,
@@ -93,6 +94,32 @@ describe('e2e-api database guard', () => {
     expect(() => e2eDatabaseUrl()).toThrow(/Refusing/);
     process.env['E2E_DATABASE_ADMIN_URL'] = 'postgres://nexus@localhost:5432/nexus_e2e_api_3411';
     expect(e2eDatabaseUrl()).toBe('postgres://nexus@localhost:5432/nexus_e2e_api_3411');
+  });
+});
+
+// The spec files share one database and switch its access mode (e2e-api/access-mode.ts): they must run one at a
+// time. The config is read as text, because loading it creates the run's database.
+describe('real-API e2e run: one worker', () => {
+  const read = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8');
+
+  it('playwright.api.config.ts sets workers: 1 and no parallel files', () => {
+    const settings = read('../playwright.api.config.ts')
+      .split('\n')
+      .filter((line) => /^\s*(workers|fullyParallel)\b/.test(line))
+      .map((line) => line.trim());
+    expect(settings).toEqual(['workers: 1,', 'fullyParallel: false,']);
+  });
+
+  it('no script and no workflow gives the run another number of workers', () => {
+    for (const file of ['../package.json', '../../../.github/workflows/e2e.yml']) {
+      expect(read(file), file).not.toMatch(/--workers|fully-parallel|PWTEST_WORKERS/i);
+    }
+  });
+
+  it('setAccessMode refuses a run with more than one worker', () => {
+    expect(read('../e2e-api/access-mode.ts')).toMatch(
+      /expect\(\s*test\.info\(\)\.config\.workers,[^)]*\)\.toBe\(1\);/,
+    );
   });
 });
 

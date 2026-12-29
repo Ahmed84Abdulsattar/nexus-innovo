@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ACCEPTED, checkAccepted, ignoredAdvisories } from './audit-accepted.mjs';
+import { ACCEPTED, checkAccepted, checkLockfile, ignoredAdvisories, readLockfile } from './audit-accepted.mjs';
 
 const read = (path) =>
   readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
@@ -66,6 +66,47 @@ test('P2-SYNC-MAIN: the accepted advisory passes only on the path it was accepte
   }
 });
 
+test('P2-SYNC-MAIN: pnpm-lock.yaml holds the old faker only under postman-collection, only under the mock API', () => {
+  const lock = read('pnpm-lock.yaml');
+  assert.deepEqual(checkLockfile(lock), []);
+  // The reader sees the file: every workspace package and the packages named below.
+  const { importers, snapshots } = readLockfile(lock);
+  assert.ok(importers.has('.') && importers.has('apps/api') && importers.has('apps/web'));
+  assert.ok(importers.get('.').some((d) => d.name === '@stoplight/prism-cli' && d.group === 'devDependencies'));
+  assert.deepEqual(snapshots.get('postman-collection@4.5.0').filter((d) => d.includes('faker')), ['@faker-js/faker@5.5.3']);
+  assert.ok(snapshots.size > 500);
+
+  /** One change of the lockfile: `from` must be there once. Made before the check runs. */
+  const change = (from, to) => {
+    assert.equal(lock.split(from).length - 1, 1, from);
+    return lock.replace(from, () => to);
+  };
+  const snapshotsAt = lock.indexOf('\nsnapshots:\n');
+  const inSnapshots = (from, to) => {
+    const at = lock.indexOf(from, snapshotsAt);
+    assert.ok(at > 0 && lock.indexOf(from, at + 1) < 0, from);
+    return lock.slice(0, at) + to + lock.slice(at + from.length);
+  };
+  const refused = {
+    'a second old version': inSnapshots("  '@faker-js/faker@5.5.3': {}\n", "  '@faker-js/faker@5.5.3': {}\n\n  '@faker-js/faker@9.9.0': {}\n"),
+    'another old version in place of the accepted one': lock.replaceAll('@faker-js/faker@5.5.3', '@faker-js/faker@6.6.6').replaceAll("'@faker-js/faker': 5.5.3", "'@faker-js/faker': 6.6.6"),
+    'a version just below the fix': inSnapshots("  '@faker-js/faker@5.5.3': {}\n", "  '@faker-js/faker@5.5.3': {}\n\n  '@faker-js/faker@10.4.9': {}\n"),
+    'another package depends on the old copy': inSnapshots('  postman-url-encoder@3.0.5:\n    dependencies:\n', "  postman-url-encoder@3.0.5:\n    dependencies:\n      '@faker-js/faker': 5.5.3\n"),
+    'the API depends on the old copy': change('\n  apps/api:\n    dependencies:\n', "\n  apps/api:\n    dependencies:\n      '@faker-js/faker':\n        specifier: 5.5.3\n        version: 5.5.3\n"),
+    'the web app depends on postman-collection': change('\n  apps/web:\n    dependencies:\n', '\n  apps/web:\n    dependencies:\n      postman-collection:\n        specifier: 4.5.0\n        version: 4.5.0\n'),
+    'the mock API becomes a dependency of the root': change('\n  .:\n    devDependencies:\n', '\n  .:\n    dependencies:\n'),
+    'a second tool of the root brings it': change('\n  .:\n    devDependencies:\n', '\n  .:\n    devDependencies:\n      postman-collection:\n        specifier: 4.5.0\n        version: 4.5.0\n'),
+    'the old copy is gone (a stale entry)': lock.replaceAll('@faker-js/faker@5.5.3', '@faker-js/faker@10.6.1').replaceAll("'@faker-js/faker': 5.5.3", "'@faker-js/faker': 10.6.1"),
+    'not a lockfile': 'lockfileVersion: 9\n',
+  };
+  for (const [name, text] of Object.entries(refused)) {
+    assert.notEqual(text, lock, name);
+    assert.notDeepEqual(checkLockfile(text), [], name);
+  }
+  // A fixed copy elsewhere is no problem: the API's own faker 10.6.0 (the override) stays allowed.
+  assert.deepEqual(checkLockfile(inSnapshots("  '@faker-js/faker@5.5.3': {}\n", "  '@faker-js/faker@5.5.3': {}\n\n  '@faker-js/faker@10.5.0': {}\n")), []);
+});
+
 test('P2-SYNC-MAIN: every ignored advisory has its accepted path, and the other way round', () => {
   assert.notDeepEqual(problemsOf(audit(), [ID, 'GHSA-aaaa-bbbb-cccc'], TODAY), [], 'ignored, no entry');
   assert.notDeepEqual(problemsOf(audit(), [], TODAY), [], 'entry, not ignored');
@@ -83,6 +124,7 @@ test('P2-SYNC-MAIN: every ignored advisory has its accepted path, and the other 
     const reason = workspace.slice(workspace.lastIndexOf('ignoreGhsas:', at), at);
     assert.match(rule.recheck, /^\d{4}-\d{2}-\d{2}$/);
     assert.ok(reason.includes(`Look again by ${rule.recheck}`), `${id}: the date in pnpm-workspace.yaml`);
+    assert.ok(reason.includes('guarded by infra/scripts/audit-accepted.test.mjs'), `${id}: the guard is named`);
   }
 });
 

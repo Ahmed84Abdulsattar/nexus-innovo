@@ -164,7 +164,10 @@ overrides:
 # when a fix can be taken. Every entry also needs its accepted path in infra/scripts/audit-accepted.mjs.
 auditConfig:
   ignoreGhsas:
-    # OPEN, accepted for now (P2-SYNC-MAIN, 2026-12-29; to be confirmed by the security review): high,
+    # OPEN, accepted (P2-SYNC-MAIN; accepted by the orchestrator 2026-12-29,
+    # guarded by infra/scripts/audit-accepted.test.mjs "pnpm-lock.yaml holds the old faker only under
+    # postman-collection, only under the mock API" and by the step "Accepted advisories are reached only as
+    # accepted" of the job `audit`): high,
     # @faker-js/faker 5.5.3, `helpers.fake` runs code from a template text. Fixed in 10.5.0. The copy comes from
     # postman-collection 4.5.0, which pins 5.5.3 and does not load with faker 10 (tried: the mock stops at start).
     # postman-collection comes from @stoplight/prism-cli 5.14.2, the mock API of P2-34 (the last release for
