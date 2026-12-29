@@ -443,7 +443,12 @@ export class SyntheticModelSourceConnector
           }
           await this.sleep(waitMs);
           // As `RequestBudget.acquire`: a signal that aborts during the wait for room is a budget refusal.
-          if (signal?.aborted) throw error;
+          if (signal?.aborted) {
+            // The kit imports only types from the package source, so it marks the budget's own error.
+            (error as { waitAborted: boolean; cause?: unknown }).waitAborted = true;
+            (error as { cause?: unknown }).cause = signal.reason;
+            throw error;
+          }
         }
       }
     }

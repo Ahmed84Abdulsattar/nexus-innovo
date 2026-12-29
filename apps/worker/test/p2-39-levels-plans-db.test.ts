@@ -1033,12 +1033,27 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       memory = { budgetRestored: false };
       for (const m of files) tree.setDetail(tree.addVersion(m.file), tower());
       overshoot = 200_000;
+      const lateStartedAt = clock;
       const late = await run();
       expect(stepOf(late)).toMatchObject({ status: 'cut' });
       expect(lastSummary()).toMatchObject({ due: 3, complete: 2, failed: 0, cut: true });
       expect(errors).toEqual([]);
       overshoot = 0;
-      nextTick();
+      // Review N1: the version whose wait was cut goes behind the versions never tried for one poll interval (15
+      // minutes, the default): it is not due a minute later, and it is due at the next run.
+      expect(
+        await rows(
+          `SELECT detail_tried_at FROM bim.source_version
+            WHERE detail_read_at IS NULL AND retired_at IS NULL AND detail_tried_at IS NOT NULL`,
+        ),
+      ).toEqual([{ detail_tried_at: new Date(lateStartedAt - DAY + 15 * MINUTE) }]);
+      clock += MINUTE;
+      expect(clock).toBeLessThan(lateStartedAt + 15 * MINUTE);
+      connector = tight();
+      memory = { budgetRestored: false };
+      await run();
+      expect(lastSummary()).toMatchObject({ due: 0 });
+      clock = lateStartedAt + 15 * MINUTE;
       connector = tight();
       memory = { budgetRestored: false };
       await run();

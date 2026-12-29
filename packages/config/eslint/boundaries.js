@@ -11,6 +11,8 @@
 //  - No HTTP client in `apps/api/src` (ADR 0018 decision 9): no `fetch`, no `node:http(s)`, no client library.
 //    The API calls nothing outside; the one outbound call it needs (the Autodesk viewer token) is made by the
 //    connector's sign-in client.
+//  - No `fetch` in `apps/worker/src` either (P2-40 review L1): the worker calls outside through a connector or a
+//    client package only.
 //
 //  - The connector test kit (`@nexus/connectors-core/testing`, packages/connectors/core/testing/) only in
 //    test files (`**/test/**`, `*.test.ts`) and the kit itself: banned in every other file of the
@@ -99,6 +101,17 @@ const noFetchProperty = [
     })),
   ),
 ];
+
+// The worker (P2-40 review L1): it does call outside, but only through a connector or a client package. Its own
+// source holds no `fetch`, so a request that no budget counts and no guard reads cannot be written there.
+const WORKER_FETCH_MESSAGE =
+  'The worker calls outside only through a connector package (packages/connectors/*, packages/datoms-client), which holds the addresses and the request budget. No fetch in apps/worker/src.';
+const withMessage = (entries, message) => [
+  'error',
+  ...entries.slice(1).map((entry) => ({ ...entry, message })),
+];
+const noFetchWorker = withMessage(noFetch, WORKER_FETCH_MESSAGE);
+const noFetchPropertyWorker = withMessage(noFetchProperty, WORKER_FETCH_MESSAGE);
 
 const mocks = {
   group: ['msw', 'msw/*', '**/test', '**/test/**'],
@@ -278,6 +291,14 @@ export const boundaries = [
   },
   // The worker owns the connectors.
   { files: ['apps/worker/**'], rules: { 'no-restricted-imports': rule(arcgis, datomsClient) } },
+  // Its source makes no request of its own: no `fetch`, also not through the global object (P2-40 review L1).
+  {
+    files: ['apps/worker/src/**'],
+    rules: {
+      'no-restricted-globals': noFetchWorker,
+      'no-restricted-properties': noFetchPropertyWorker,
+    },
+  },
   // The DATOMS connector wraps datoms-client and implements the core interface.
   {
     files: ['packages/connectors/datoms/**'],

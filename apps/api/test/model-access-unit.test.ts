@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccessContext } from '../src/common/auth/access-context.js';
 import { AuthModule } from '../src/common/auth/auth.module.js';
 import { UnavailableException } from '../src/common/http/unavailable.js';
-import { PerUserLimitGuard } from '../src/common/rate-limit/per-user-limit.js';
+import { PerUserLimit, PerUserLimitGuard } from '../src/common/rate-limit/per-user-limit.js';
 import { TooManyRequestsException } from '../src/common/rate-limit/rate-limit.js';
 import {
   ModelHostUnavailableError,
@@ -135,6 +135,25 @@ describe('model access: the per-user limit, counted before the permission and sc
     for (let i = 0; i < 30; i++) g.canActivate(contextOf('u1'));
     refusal(() => g.canActivate(contextOf('u1')));
     expect(g.canActivate(contextOf('u2'))).toBe(true);
+  });
+
+  it('two routes that share a name must declare the same size: another size is refused when declared', () => {
+    const options = {
+      name: 'unit-test-shared-name',
+      maxPerMinute: 5,
+      code: 'model_access_rate_limited',
+      message: 'x',
+    } as const;
+    expect(() => PerUserLimit(options)).not.toThrow();
+    // The same name and size again (a second route of the same count) is fine.
+    expect(() => PerUserLimit({ ...options })).not.toThrow();
+    expect(() => PerUserLimit({ ...options, maxPerMinute: 6 })).toThrow(
+      /"unit-test-shared-name" is declared with 5 and with 6/,
+    );
+    // Another name is its own count.
+    expect(() =>
+      PerUserLimit({ ...options, name: 'unit-test-other-name', maxPerMinute: 6 }),
+    ).not.toThrow();
   });
 
   it('a route without @PerUserLimit is never counted, and a call with no user is a 401', () => {
