@@ -8,6 +8,10 @@ import { describe, expect, it } from 'vitest';
  *
  * It holds the only code of the repository that may ask Autodesk for a write scope (`src/lib/aps.ts`). So nothing
  * that is deployed may depend on it, import from it or copy it: no app, no package, no image.
+ *
+ * The repository's own guard (`packages/config/test/no-conversion.guard.test.ts`, P2-40) checks the same from the
+ * product's side, on every pull request: the bench's name is nowhere in what ships, nothing imports from tools/,
+ * tools/ is not in the workspace. This file checks the bench's side, and runs in the bench's workflow.
  */
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -51,17 +55,6 @@ describe('the model bench is never part of the product', () => {
     expect(readFileSync(path.join(repo, 'tools/model-bench/pnpm-lock.yaml'), 'utf8')).toContain(
       'web-ifc',
     );
-  });
-
-  it('is named nowhere in the product, its database, its infrastructure or its other workflows', () => {
-    const named = ['apps', 'packages', 'db', 'infra', '.github']
-      .flatMap((dir) => files(path.join(repo, dir), () => true))
-      .concat(files(repo, (name) => /^Dockerfile/.test(name)))
-      .filter((file) => !/\.(png|jpg|jpeg|gif|ico|woff2?|ttf|pdf|xlsx|docx|zip|gz)$/i.test(file))
-      .filter((file) => readFileSync(file, 'utf8').includes('model-bench'))
-      .map((file) => path.relative(repo, file).replace(/\\/g, '/'));
-    // Its own workflow is the one place.
-    expect(named).toEqual(['.github/workflows/model-bench.yml']);
   });
 
   it("never names the product's Autodesk variables and has no Autodesk SDK", () => {
@@ -109,31 +102,6 @@ describe('the model bench is never part of the product', () => {
     expect(ignored).toContain('tools');
     // No later line may bring it back.
     expect(ignored.filter((line) => line.startsWith('!') && /tools/.test(line))).toEqual([]);
-  });
-
-  it('is imported by nothing in apps/ or packages/', () => {
-    const sources = ['apps', 'packages'].flatMap((dir) =>
-      files(path.join(repo, dir), (name) => /\.(ts|tsx|mts|cts|js|mjs|cjs|jsx)$/.test(name)),
-    );
-    expect(sources.length).toBeGreaterThan(100);
-    // An import, a dynamic import or a require whose path names the bench or reaches into tools/.
-    const reachesIn =
-      /(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s+)['"`](?:@nexus\/model-bench|[^'"`]*(?:^|\/)tools\/[^'"`]*)['"`]/;
-    const offenders = sources.filter((file) => reachesIn.test(readFileSync(file, 'utf8')));
-    expect(offenders.map((file) => path.relative(repo, file))).toEqual([]);
-
-    // The check itself is checked: these are the shapes it must catch.
-    for (const line of [
-      "import { ApsClient } from '@nexus/model-bench';",
-      "import x from '../../tools/model-bench/src/lib/aps.js';",
-      "const x = await import('../../../tools/model-bench/src/lib/aps');",
-      "const x = require('../../tools/model-bench/src/lib/aps');",
-      "import '../../tools/model-bench/src/lib/aps.js';",
-    ]) {
-      expect(reachesIn.test(line), line).toBe(true);
-    }
-    expect(reachesIn.test("import { tools } from './tools.js';")).toBe(false);
-    expect(reachesIn.test("import x from '@nexus/shared';")).toBe(false);
   });
 
   it('gives the browser of a run no APS variable, and reads them in one place', () => {

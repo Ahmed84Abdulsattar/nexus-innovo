@@ -34,13 +34,9 @@ export default tseslint.config(
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
     },
   },
-  // Browser code: the web app, and the page of a developer tool under tools/ (its web/ folder).
+  { files: ['apps/web/**'], languageOptions: { globals: { ...globals.browser } } },
   {
-    files: ['apps/web/**', 'tools/*/web/**'],
-    languageOptions: { globals: { ...globals.browser } },
-  },
-  {
-    ignores: ['apps/web/**', 'tools/*/web/**'],
+    ignores: ['apps/web/**'],
     languageOptions: { globals: { ...globals.node } },
   },
   {
