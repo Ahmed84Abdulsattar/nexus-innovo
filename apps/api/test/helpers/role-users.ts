@@ -11,8 +11,10 @@ import { DB, STATEMENT_TIMEOUT_MS } from '../../src/common/db/database.module.js
 import { configureApp } from '../../src/common/http/configure-app.js';
 import { applySecurity, createHttpAdapter } from '../../src/common/http/security.js';
 import { APP_CONFIG, loadConfig } from '../../src/config/env.js';
+import { MODEL_HOST } from '../../src/modules/bim/autodesk/model-host.js';
 import { mountDocs } from '../../src/openapi/setup.js';
 import { makeKeys, signToken, TEST_ENV, type TestKeys } from './auth.js';
+import { stubModelHost } from './fake-model-host.js';
 
 /**
  * Test users for every role, signed in through the real Entra path (S7-04).
@@ -167,6 +169,9 @@ export async function createRoleUsersApp(
     .useValue(apiDb)
     .overrideProvider(JWT_KEY_RESOLVER)
     .useValue(createLocalJWKSet({ keys: [keys.publicJwk] }))
+    // Model access (P2-38) asks the model host for a token: a stub, so the matrix never calls outside.
+    .overrideProvider(MODEL_HOST)
+    .useValue(stubModelHost)
     .compile();
   const app = moduleRef.createNestApplication<NestFastifyApplication>(createHttpAdapter(config));
   const fastifyRoutes: { method: string; url: string }[] = [];
