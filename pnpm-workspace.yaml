@@ -67,6 +67,9 @@ catalog:
   vite: ^7.3.8
   vitest: ^4.1.12
   zod: ^4.6.6
+  # The secret-scan pins of infra/scripts/release-checks.test.mjs read .gitleaks.toml and the workflows as data.
+  # Their yaml is the exact `yaml` of P2-34 below (one key per package in the catalog).
+  smol-toml: ^1.9.1
   '@radix-ui/react-dialog': ^1.2.0
   '@radix-ui/react-slot': ^1.4.0
   '@radix-ui/react-tabs': ^1.1.22

@@ -359,6 +359,9 @@ catalogs:
     rxjs:
       specifier: ^7.8.2
       version: 7.8.2
+    smol-toml:
+      specifier: ^1.9.1
+      version: 1.9.1
     tailwindcss:
       specifier: ^4.3.3
       version: 4.3.3
@@ -449,6 +452,9 @@ importers:
       prettier:
         specifier: 'catalog:'
         version: 3.9.9
+      smol-toml:
+        specifier: 'catalog:'
+        version: 1.9.1
       turbo:
         specifier: 'catalog:'
         version: 2.11.7
@@ -6122,6 +6128,9 @@ packages:
 
   sonic-boom@1.4.1:
     resolution: {integrity: sha512-LRHh/A8tpW7ru89lrlkU4AszXt1dbwSjVWguGrmlxE7tawVmDBlI1PILMkXAxJTwqhgsEeTHzj36D5CmHgQmNg==}
+  smol-toml@1.9.1:
+    resolution: {integrity: sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ==}
+    engines: {node: '>= 18'}
 
   sonic-boom@4.2.1:
     resolution: {integrity: sha512-w6AxtubXa2wTXAUsZMMWERrsIRAdrK0Sc+FUytWvYAhBJLyuI4llrMIC1DtlNSdI99EI86KZum2MMq3EAZlF9Q==}
@@ -12500,6 +12509,7 @@ snapshots:
     dependencies:
       atomic-sleep: 1.0.0
       flatstr: 1.0.12
+  smol-toml@1.9.1: {}
 
   sonic-boom@4.2.1:
     dependencies:
