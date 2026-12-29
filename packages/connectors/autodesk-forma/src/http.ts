@@ -126,7 +126,7 @@ export class AutodeskHttp {
   readonly budget: RequestBudget<AutodeskEndpointClass>;
   private readonly fetchFn: typeof fetch;
   private readonly timeoutMs: number;
-  private readonly maxBudgetWaitMs: number;
+  private maxBudgetWaitMs: number;
   private readonly maxAttempts: number;
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly random: () => number;
@@ -140,6 +140,11 @@ export class AutodeskHttp {
     this.maxAttempts = Math.max(1, options.maxAttempts ?? 3);
     this.sleep = options.sleep ?? defaultSleep;
     this.random = options.random ?? Math.random;
+  }
+
+  /** Changes how long a request may wait for room in the budget from now on (0: never). */
+  setMaxBudgetWaitMs(ms: number): void {
+    this.maxBudgetWaitMs = Number.isFinite(ms) ? Math.max(0, ms) : 0;
   }
 
   /** GET an address of the APS API as JSON, with the service account's token. */

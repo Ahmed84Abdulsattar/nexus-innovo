@@ -27,4 +27,5 @@ export * from './synthetic-model-source-connector.js';
 export * from './fixtures/daily-facts.js';
 export * from './fixtures/cameras.js';
 export * from './fixtures/autodesk.js';
+export * from './fixtures/autodesk-tree.js';
 export * from './fixtures/autodesk-viewer.js';

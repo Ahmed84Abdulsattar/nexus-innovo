@@ -979,7 +979,7 @@ erDiagram
 | `0028_spatial_phase2` | Source system `bim`. `core.zone`, `core.building` and `core.level`: each unique name rule becomes a unique index among rows that are not retired (section 8.5). `core.zone` gains `created_by`, `updated_by`, `updated_at`. `integration.link_todo.entity_type` also accepts `camera`, `material_status` and `bim_source_project`. | Zones, levels |
 | `0029_bim` | Schema `bim` with `model`, `model_version`, `file`, `element_link`. Settings `bim.*`. | Model registry |
 | `0029_materials` (not built; it takes the next free number when it is, by the rule below) | Schema `materials` and its four tables. Source system `materials_sheet`. Settings `materials.*`. | Materials upload |
-| `0030_bim_source` | Source system `autodesk_forma` ("Autodesk Forma"), not enabled. Tables `bim.source_project`, `bim.source_item`, `bim.source_version` (with `derivative_state`), `bim.source_view`, `bim.source_level` (with `level_guid`), and `bim.floor_plan` as a link (ADR 0025). `bim.model_version` gains `source_version_id`. `core.level` gains `model_level_guid` (Q507). Settings `bim.source_*`. | The bim connector, floor plans |
+| `0032_bim_source` | Source system `autodesk_forma` ("Autodesk Forma"), not enabled. Tables `bim.source_project`, `bim.source_item`, `bim.source_version` (with `derivative_state`), `bim.source_view`, `bim.source_level` (with `level_guid`), and `bim.floor_plan` as a link (ADR 0025). `bim.model_version` gains `source_version_id`. `core.level` gains `model_level_guid` (Q507). Settings `bim.source_*`. | The bim connector, floor plans |
 | The P2-37 migration (ADR 0025), written as `0031_bim_delivery`: it takes the next free number when it merges. It needs only `0029_bim`. | `bim.model_version.delivery` accepts `aps_viewable` only, and `provider_ref` is exactly `{ urn, region }` (`docs/06` §3 item 23). Settings `bim.delivery_allowed` = `["aps_viewable"]` and `bim.autodesk_token_timeout_ms`. | The Autodesk viewer |
 | `0031_daily_facts` | Schemas `trips` and `manpower`, each with `daily_count` (plain tables). `integration.daily_fact_day`. Settings `trips.*` and `manpower.*`. No source system row: each vendor's row comes with its connector. | Trips, manpower |
 | `0032_media` | Schema `media` with `camera` and `stream_session` (monthly partitions). Settings `cctv.*` and `retention.stream_session_days`. **Grants `cctv.view` to `leadership`, `project_manager`, `site_user` and `viewer`** (Ahmed, 2026-12-22; ADR 0022). | CCTV |
@@ -1130,7 +1130,7 @@ The columns are added by migration `0028_spatial_phase2` (P2-05, with the change
 
 **`bim.floor_plan`**: one drawing shown for one level. It follows a drawing file in the source catalogue.
 
-**ADR 0025: a floor plan is a link.** The table is created by `0030_bim_source` (P2-28), with the catalogue it points at. The shape is:
+**ADR 0025: a floor plan is a link.** The table is created by `0032_bim_source` (P2-28), with the catalogue it points at. The shape is:
 
 - `kind` text NOT NULL, CHECK in (`link`, `pdf_copy`). `link` is what is built. `pdf_copy` is the stored PDF of the table below, built only when asked (P2-32).
 - For a `link`: `source_view_id` → `bim.source_view` (section 8.6a), NOT NULL. It names a sheet or a 2D view. `source_item_id` is the file it belongs to: a model file or a drawing file. The columns `page_no`, `format`, `plan_version`, `state`, `reject_reason`, `blob_path`, `size_bytes` and `sha256` are null: nothing is stored.
@@ -1189,7 +1189,7 @@ The columns are added by migration `0028_spatial_phase2` (P2-05, with the change
 
 **Partitioning:** none. **Retention:** every version is kept while the project is live. A retired version keeps its rows and its served blobs.
 
-### 8.6a `bim` schema: the source catalogue (migration `0030_bim_source`)
+### 8.6a `bim` schema: the source catalogue (migration `0032_bim_source`)
 
 The catalogue is a copy of what the source lists. Column names follow the Data Management API as the research describes it. They are checked against a real hub in task P2-29 before anything depends on them.
 
@@ -1246,11 +1246,11 @@ Unique: (`source_project_id`, `external_id`). Indexes: (`source_project_id`, `pa
 
 Unique: (`source_item_id`, `external_id`). No name or email of a person is stored.
 
-**Added by ADR 0025, in `0030_bim_source` (P2-28; filled by P2-39).**
+**Added by ADR 0025, in `0032_bim_source` (P2-28; filled by P2-39).**
 
 - **`bim.source_version`** gains `derivative_state` (text, as the manifest reports it) beside `has_derivative`. Nexus reads it and never asks for a conversion.
 - **`bim.source_view`**: one row per sheet or view of a tracked file. `id`, `source_item_id` (FK), `external_id` (the view's id in the manifest), `name` (as the model has it), `kind` CHECK in (`sheet`, `view`), `dimension` CHECK in (`2d`, `3d`), `first_seen_version_id`, `last_seen_version_id`, `retired_at`. Unique: (`source_item_id`, `external_id`).
-- **`bim.source_level`**: one row per level of a tracked model file. `id`, `source_item_id` (FK), `name`, `elevation` (numeric, exactly as the source reports it), `elevation_unit` (text, as reported or as the source documents it; P2-41a confirms the unit), `level_guid` (text, the level's own id inside the model, the `guid` of the level in `AECModelData.json`, as reported; Q507), `first_seen_version_id`, `last_seen_version_id`, `retired_at`. Unique among live rows: (`source_item_id`, `name`).
+- **`bim.source_level`**: one row per level of a tracked model file. `id`, `source_item_id` (FK), `name`, `elevation` (numeric, exactly as the source reports it), `elevation_unit` (text, as reported or as the source documents it; P2-41a confirms the unit), `level_guid` (text, the level's own id inside the model, the `guid` of the level in `AECModelData.json`, as reported; Q507), `first_seen_version_id`, `last_seen_version_id`, `retired_at`. **A name is not unique** (P2-28 review, Q460: a model may hold two storeys with one name, and a sync never fails on a name); levels with no guid are matched by name in worker code.
 - **`bim.source_level` is also unique by (`source_item_id`, `level_guid`) among live rows,** where `level_guid` is not null.
 - **`core.level.model_level_guid` (Q507, P2-40; in P2-28's migration):** text, nullable, copied from `bim.source_level.level_guid` when the level row is written. **The worker's column grants in `db/roles.sql` must name `model_level_guid`** (INSERT and UPDATE on `core.level` are by column), or the worker cannot write it. Null for a level that did not come from a model. **Unique per building among live rows** (a partial unique index on (`building_id`, `model_level_guid`) where it is not null and the row is not retired). It is unique only inside one model, never across models. The API sends it as `Level.modelLevelGuid`.
 - **A bim level's `external_id` is `<source item id>:<level guid>`** (`source_system = 'bim'`). `<source item id>` is **Autodesk's item id** of the model file, the value in `bim.source_item.external_id`; it is not the Nexus row id. Then a colon, and the level's guid. The guid alone repeats between models; with the file's id in front the `external_id` is unique everywhere.
@@ -1258,7 +1258,7 @@ Unique: (`source_item_id`, `external_id`). No name or email of a person is store
 - Publishing writes `core.level.elevation_m` from `elevation` only when the unit is known. With an unknown unit it stays null.
 - The worker writes these tables. The API reads them and writes none of them.
 
-**Other changes in 0030:** `bim.model_version` gains `source_version_id`. `core.level` gains `model_level_guid` (above). `bim.floor_plan` is created here, as a link (section 8.6), with `bim.source_view` and `bim.source_level`. `integration.link_todo` gains the entity type `bim_source_project`. `core.source_system` gains (`autodesk_forma`, `Autodesk Forma`), not enabled.
+**Other changes in 0032:** `bim.model_version` gains `source_version_id`. `core.level` gains `model_level_guid` (above). `bim.floor_plan` is created here, as a link (section 8.6), with `bim.source_view` and `bim.source_level`. `integration.link_todo` gains the entity type `bim_source_project`. `core.source_system` gains (`autodesk_forma`, `Autodesk Forma`), not enabled.
 
 **Settings:** `bim.source_poll_minutes` = 15, `bim.source_walk_hour_local` = 3, `bim.source_file_types` = `["rvt","ifc","nwd","dwg","pdf"]`, `bim.source_max_depth` = 12, `bim.source_budget_share` = 0.5 (the share of each Autodesk limit Nexus may use).
 
