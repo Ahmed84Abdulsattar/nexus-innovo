@@ -375,15 +375,8 @@ async function measureOne(
   }
   // Asks the browser for a screenshot, only to make it hand over the frames it holds (see `settled`). A small
   // clipped one did not do it; a whole one did.
-  let flushNote = '';
   const flush = async () => {
-    const began = Date.now();
-    const before = pixels.frames;
-    const outcome = await session
-      .send('Page.captureScreenshot', { format: 'png' })
-      .then(() => 'ok')
-      .catch((failure: unknown) => String(failure).slice(0, 80));
-    flushNote += ` [flush ${outcome} ${Date.now() - began} ms, +${pixels.frames - before} frames]`;
+    await session.send('Page.captureScreenshot', { format: 'png' }).catch(() => undefined);
   };
   const stopRecording = async () => {
     if (!recording) return;
@@ -465,8 +458,6 @@ async function measureOne(
       metrics.pixelFirstMs = first ? first.at - place.origin : null;
       metrics.pixelDrawnMs = drawn === null ? null : drawn - place.origin;
       const notes = [`${pixels.frames} frames`];
-      if (pixels.flushes > 0)
-        notes.push(`the browser held frames back ${pixels.flushes} time(s) until asked`);
       if (pixels.unreadable > 0) notes.push(`${pixels.unreadable} unreadable`);
       if (!first) notes.push('the model never covered 2 % of the viewer area');
       else if (!first.emptyBefore) notes.push('no empty viewer frame was seen before the model');
@@ -517,39 +508,14 @@ async function measureOne(
           metrics.detail['cut-pixels'] =
             `the picture did not settle in 30 s, or the recording stopped (${pixels.describe(cut.startEpochMs)})`;
         }
-        if (options.keepFrames && last === null) {
-          // TEMPORARY DIAGNOSTICS: why did the recording stop?
-          const before = pixels.frames;
-          const raf = await page.evaluate<number>(
-            'new Promise((resolve) => { let n = 0; const tick = () => { n += 1; requestAnimationFrame(tick); }; requestAnimationFrame(tick); setTimeout(() => resolve(n), 500); })',
-          );
-          const duringRaf = pixels.frames - before;
-          const shotStart = Date.now();
-          const shot = await session
-            .send('Page.captureScreenshot', { format: 'png' })
-            .then((answer) => answer.data.length)
-            .catch((failure: unknown) => String(failure));
-          const shotMs = Date.now() - shotStart;
-          const afterShot = pixels.frames - before;
-          await session.send('Page.stopScreencast').catch(() => undefined);
-          await session
-            .send('Page.startScreencast', {
-              format: 'png',
-              maxWidth: FRAME_MAX,
-              maxHeight: FRAME_MAX,
-              everyNthFrame: 1,
-            })
-            .catch(() => undefined);
-          await sleep(600);
-          metrics.detail['diag'] =
-            flushNote +
-            `rAF in 500 ms: ${raf}; frames during: ${duringRaf}; screenshot ${shot} in ${shotMs} ms; frames after shot: ${afterShot}; after restart: ${pixels.frames - before}; ${pixels.describe(cut.startEpochMs)}`;
-        }
         if (options.keepFrames) {
-          metrics.detail['flushes'] = flushNote;
           metrics.detail['pixels-load'] = pixels.describe(place.origin);
           metrics.detail['pixels-cut'] = pixels.describe(cut.startEpochMs);
         }
+      }
+      if (pixels.flushes > 0) {
+        metrics.detail['recording'] =
+          `the browser held recorded frames back ${pixels.flushes} time(s) until a screenshot was asked for; their times are their own`;
       }
       const cutMark = await page.evaluate(() => window.__bench.marks['floor-cut-done']);
       if (!cutMark) throw new Error('The floor cut finished without its mark.');

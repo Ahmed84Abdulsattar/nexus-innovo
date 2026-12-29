@@ -88,7 +88,10 @@ The runner records the browser's own frames of the page (the DevTools screencast
 - **Drawn:** the last frame that still changed. After it the picture stayed the same for the settle time (1 s on the laptop, 2 s on the mid phone).
 - **The floor cut:** from the click to the last frame that changed after it.
 
-A frame of a page that has not painted yet (white) is not counted, and the frame count and every oddity (no empty frame seen before the model, a picture that never settled) are written into the result. Times from the screen are good to about 33 ms, one recorded frame. During a run, two pixels in the corner of the header change five times a second (a compositor animation, outside the viewer area), so the browser always has a next frame to give: without it, a viewer that draws once and then rests can leave the recorder without the final picture.
+A frame of a page that has not painted yet (white) is not counted, and the frame count and every oddity (no empty frame seen before the model, a picture that never settled) are written into the result. Times from the screen are good to about 33 ms, one recorded frame. Two things keep the recording honest, and both were found the hard way in CI:
+
+- **A heartbeat.** The browser only makes a frame when the page changed, and a viewer that draws once and then rests can leave the recorder without the final picture. During a run, two pixels in the corner of the header (outside the viewer area) change 20 times a second, so there is always a next frame.
+- **A flush.** When a viewer draws a heavy picture without a pause (seen in software drawing, on the larger samples, after a floor cut), the browser holds the recorded frames back. They are not lost and they keep their own times: they arrive when a screenshot is asked for. So when no frame has come for 0.4 s, the runner asks for a screenshot. A wait in which no frame came at all counts as "not settled", never as "quiet". The result says how often this happened. The CI check runs on a small and a larger sample for this reason.
 
 ### 3.2 The metrics
 
