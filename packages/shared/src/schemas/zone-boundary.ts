@@ -14,7 +14,8 @@ import {
  *
  * Two things are put right, because they change nothing of the shape:
  * - the direction of a ring (a ring drawn the other way round is the same ring);
- * - a height (a third number of a position) is dropped, and a number is cut to 7 decimals (about a centimetre).
+ * - a height (a third number of a position) is dropped, and a number is cut to 7 decimals (about a centimetre);
+ * - a position that repeats the one before it after that cut is dropped.
  *
  * Everything else is refused: another geometry type, another member (`crs`, `bbox`: the first would say the numbers
  * are not WGS 84), a ring that is not closed, has fewer than 4 positions, has no area or crosses itself, a hole
@@ -22,7 +23,7 @@ import {
  * and a boundary over the limits.
  *
  * Pure: no database, no clock. The worker calls it; the database then checks the shape and the size
- * (`zone_boundary_chk`, migration 0034).
+ * (`zone_boundary_chk`, migration 0035).
  */
 
 export type ZonePosition = [longitude: number, latitude: number];
@@ -166,7 +167,16 @@ function ringOf(value: unknown, outer: boolean, count: { points: number }): Zone
   // Counted before the positions are read, so a huge ring costs nothing.
   if (count.points > ZONE_BOUNDARY_MAX_POINTS) throw new Refused('too_many_points');
   if (value.length < 4) throw new Refused('ring_too_short');
-  const ring = value.map(positionOf);
+  // After the cut to 7 decimals, points less than about a centimetre apart (a curved wall) can be the same
+  // position twice in a row. The second one adds nothing to the shape and is dropped.
+  const ring: ZoneRing = [];
+  for (const position of value.map(positionOf)) {
+    const before = ring[ring.length - 1];
+    if (before === undefined || before[0] !== position[0] || before[1] !== position[1]) {
+      ring.push(position);
+    }
+  }
+  if (ring.length < 4) throw new Refused('ring_too_short');
   const first = ring[0] as ZonePosition;
   const last = ring[ring.length - 1] as ZonePosition;
   if (first[0] !== last[0] || first[1] !== last[1]) throw new Refused('ring_not_closed');
@@ -177,6 +187,34 @@ function ringOf(value: unknown, outer: boolean, count: { points: number }): Zone
   return area > 0 === outer ? ring : ring.reverse();
 }
 
+/**
+ * How near a point must be to a side to count as lying ON it, in degrees. Positions are cut to 7 decimals, so a
+ * corner that sits on an oblique side of another ring can be off its line by up to that step (about a centimetre);
+ * and the middle of a side, worked out in floating point, is never exactly on it. The larger of the rounding step
+ * and a billionth of the side's length.
+ */
+const ON_TOLERANCE_DEG = 1e-7;
+const ON_TOLERANCE_RELATIVE = 1e-9;
+
+/** Which side of the line a-b the point is on: 1 left, -1 right, 0 within the tolerance of the line. */
+function sideOf(a: ZonePosition, b: ZonePosition, point: ZonePosition): -1 | 0 | 1 {
+  const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  // cross = length x the distance from the line.
+  const limit = Math.max(ON_TOLERANCE_DEG, ON_TOLERANCE_RELATIVE * length) * length;
+  const d = cross(a, b, point);
+  return d > limit ? 1 : d < -limit ? -1 : 0;
+}
+
+/** Is the point on the side a-b, within the tolerance? */
+function onSide(a: ZonePosition, b: ZonePosition, point: ZonePosition): boolean {
+  if (sideOf(a, b, point) !== 0) return false;
+  const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const limit = Math.max(ON_TOLERANCE_DEG, ON_TOLERANCE_RELATIVE * length) * length;
+  // How far along the side the point is, times the length: from 0 to length squared.
+  const along = (point[0] - a[0]) * (b[0] - a[0]) + (point[1] - a[1]) * (b[1] - a[1]);
+  return along >= -limit && along <= length * length + limit;
+}
+
 /** Do two sides cross at one point inside both? Touching at a corner or along a stretch is not a crossing. */
 function sidesCross(
   p1: ZonePosition,
@@ -184,11 +222,8 @@ function sidesCross(
   p3: ZonePosition,
   p4: ZonePosition,
 ): boolean {
-  const d1 = cross(p3, p4, p1);
-  const d2 = cross(p3, p4, p2);
-  const d3 = cross(p1, p2, p3);
-  const d4 = cross(p1, p2, p4);
-  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+  // A corner within the tolerance of the other side lies ON it: that is touching, not crossing.
+  return sideOf(p3, p4, p1) * sideOf(p3, p4, p2) < 0 && sideOf(p1, p2, p3) * sideOf(p1, p2, p4) < 0;
 }
 
 function ringsCross(a: ZoneRing, b: ZoneRing): boolean {
@@ -209,15 +244,13 @@ function ringsCross(a: ZoneRing, b: ZoneRing): boolean {
   return false;
 }
 
-/** Where a point is against a closed ring. */
+/** Where a point is against a closed ring. `on`: within the tolerance of one of its sides. */
 function placeOf(point: ZonePosition, ring: ZoneRing): 'inside' | 'on' | 'outside' {
   let inside = false;
   for (let i = 0; i < ring.length - 1; i++) {
     const a = ring[i] as ZonePosition;
     const b = ring[i + 1] as ZonePosition;
-    if (cross(a, b, point) === 0 && within(a[0], b[0], point[0]) && within(a[1], b[1], point[1])) {
-      return 'on';
-    }
+    if (onSide(a, b, point)) return 'on';
     if (a[1] > point[1] !== b[1] > point[1]) {
       const x = a[0] + ((point[1] - a[1]) * (b[0] - a[0])) / (b[1] - a[1]);
       if (x > point[0]) inside = !inside;

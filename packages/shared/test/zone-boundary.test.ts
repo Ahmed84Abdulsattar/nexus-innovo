@@ -145,6 +145,82 @@ describe('cleanZoneBoundary', () => {
     expect(reasonOf({ type: 'Polygon', coordinates: [CCW, touching] })).toBe('stored');
   });
 
+  it('drops a position that repeats the one before it, also when the cut to 7 decimals makes it so (a curved wall)', () => {
+    expect(
+      cleanZoneBoundary({
+        type: 'Polygon',
+        coordinates: [[CCW[0], CCW[1], CCW[1], CCW[2], CCW[3], CCW[0]]],
+      }),
+    ).toEqual({ ok: true, boundary: { type: 'Polygon', coordinates: [CCW] } });
+    // A quarter circle of 400 points, 3 mm apart: many are the same position after the cut.
+    const arc = Array.from({ length: 400 }, (_, i) => {
+      const a = (Math.PI / 2) * (i / 399);
+      return [55.2 + 0.0000108 * Math.cos(a), 25.0 + 0.0000108 * Math.sin(a)];
+    });
+    const result = cleanZoneBoundary({
+      type: 'Polygon',
+      coordinates: [[[55.2, 25.0], ...arc, [55.2, 25.0]]],
+    });
+    if (!result.ok) throw new Error(result.reason);
+    const ring = (result.boundary.coordinates as number[][][])[0]!;
+    expect(ring.length).toBeLessThan(402);
+    expect(ring.length).toBeGreaterThan(20);
+    for (let i = 1; i < ring.length; i++) expect(ring[i]).not.toEqual(ring[i - 1]);
+    // A ring that is one point after the cut is no ring.
+    const dot = [
+      [55.2, 25.0],
+      [55.20000001, 25.0],
+      [55.20000001, 25.00000001],
+      [55.2, 25.0],
+    ];
+    expect(reasonOf({ type: 'Polygon', coordinates: [dot] })).toBe('ring_too_short');
+  });
+
+  // Turns a ring by 30 degrees around (55.15, 25.15), with the cut to 7 decimals a source would send.
+  const turn = (ring: number[][]): number[][] => {
+    const cos = Math.cos(Math.PI / 6);
+    const sin = Math.sin(Math.PI / 6);
+    return ring.map(([x, y]) => {
+      const dx = (x as number) - 55.15;
+      const dy = (y as number) - 25.15;
+      return [round7(55.15 + dx * cos - dy * sin), round7(25.15 + dx * sin + dy * cos)];
+    });
+  };
+
+  it('keeps what only touches on an oblique side: two turned rectangles side by side, and a hole on a turned outer ring', () => {
+    // Two rectangles that share a whole side, turned.
+    expect(
+      reasonOf({ type: 'MultiPolygon', coordinates: [[turn(CCW)], [turn(shift(CCW, 0.1))]] }),
+    ).toBe('stored');
+    // The second one shares only a part of that side (a T), so its corners sit ON the first one's side, off the
+    // line by the rounding.
+    const half = [
+      [55.2, 25.12],
+      [55.3, 25.12],
+      [55.3, 25.17],
+      [55.2, 25.17],
+      [55.2, 25.12],
+    ];
+    expect(reasonOf({ type: 'MultiPolygon', coordinates: [[turn(CCW)], [turn(half)]] })).toBe(
+      'stored',
+    );
+    // A hole with one corner on the outer ring's turned side.
+    const hole = [
+      [55.1, 25.15],
+      [55.15, 25.14],
+      [55.15, 25.16],
+      [55.1, 25.15],
+    ];
+    expect(reasonOf({ type: 'Polygon', coordinates: [turn(CCW), turn(hole)] })).toBe('stored');
+    // Turned, the ones that really overlap or leave are still refused.
+    expect(
+      reasonOf({ type: 'MultiPolygon', coordinates: [[turn(CCW)], [turn(shift(CCW, 0.05))]] }),
+    ).toBe('polygons_overlap');
+    expect(reasonOf({ type: 'Polygon', coordinates: [turn(CCW), turn(shift(HOLE_CW, 0.2))] })).toBe(
+      'hole_outside',
+    );
+  });
+
   const REFUSED: [what: string, value: unknown, reason: ZoneBoundaryRefusal][] = [
     [
       'a hole outside its outer ring',
@@ -307,11 +383,6 @@ describe('cleanZoneBoundary', () => {
           ],
         ],
       },
-      'ring_crosses_itself',
-    ],
-    [
-      'the same corner twice in a row',
-      { type: 'Polygon', coordinates: [[CCW[0], CCW[1], CCW[1], CCW[2], CCW[3], CCW[0]]] },
       'ring_crosses_itself',
     ],
     [

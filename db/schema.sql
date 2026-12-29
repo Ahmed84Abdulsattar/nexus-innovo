@@ -535,7 +535,7 @@ CREATE TABLE core.zone (
   name          text NOT NULL,
   kind          text,           -- as reported, e.g. 'laydown', 'gate', 'room'
   -- The outline: NULL, or a GeoJSON Polygon or MultiPolygon in WGS 84 with exactly "type" and "coordinates", at most
-  -- 64 KB as text (migration 0034). The worker checks the geometry (closed rings, ring direction) before it stores one.
+  -- 64 KB as text (migration 0035). The worker checks the geometry (closed rings, ring direction) before it stores one.
   boundary      jsonb
                 CONSTRAINT zone_boundary_chk CHECK (
                   boundary IS NULL

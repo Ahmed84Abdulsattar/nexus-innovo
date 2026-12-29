@@ -1,7 +1,7 @@
 -- zone_boundary (P2-51; ADR 0026; docs/06 section 3; P2-31 review N4, Q539).
 --
--- Number 0034: P2-39 holds 0033 and P2-50 takes one too; the numbers are settled at merge (db:migrate runs with
--- checkOrder). It depends on 0028_spatial_phase2 only.
+-- Number 0035: P2-39 holds 0033 and P2-50's model sync holds 0034 (orchestrator, 2026-12-29). It depends on
+-- 0028_spatial_phase2 only.
 --
 -- A zone's boundary is a clean GeoJSON geometry or nothing:
 --

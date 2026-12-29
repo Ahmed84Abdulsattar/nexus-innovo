@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { SourceModelZone } from '@nexus/connectors-core';
 import { cleanZoneBoundary, type CleanZoneBoundary, type ZoneBoundaryRefusal } from '@nexus/shared';
 
@@ -9,7 +10,8 @@ import { cleanZoneBoundary, type CleanZoneBoundary, type ZoneBoundaryRefusal } f
  * - The name, the number and the kind are as the model gives them. Nothing is worked out: no status, no colour.
  * - The level is found by the model's own level reference (`core.level.model_level_guid` of the model's building).
  *   A room on a level Nexus does not know, or with no level reference, makes no zone.
- * - The boundary is stored only when it is clean geometry (`cleanZoneBoundary`) and not too far from the project.
+ * - The boundary is stored only when it is clean geometry (`cleanZoneBoundary`) and every part of it is near the
+ *   project's point. A project with no point stores no boundary (Q643).
  *   Otherwise the zone has no boundary and is still listed on its floor.
  * - A row is never deleted: a room that is gone is retired, and one that is back is live again on the SAME row.
  * - A row that did not change is not written.
@@ -58,7 +60,7 @@ export interface ZonePlanInput {
   model: { id: string; projectId: string; sourceItemExternalId: string };
   /** The live levels of the model's building: the level's id inside the model to `core.level.id`. */
   levelByGuid: ReadonlyMap<string, string>;
-  /** The project's point, when it has one: a boundary too far from it is not stored. */
+  /** The project's point. A boundary too far from it is not stored; with no point, no boundary is stored. */
   projectPoint?: { longitude: number; latitude: number };
   maxDistanceM: number;
   zones: readonly SourceModelZone[];
@@ -85,14 +87,39 @@ export interface ZonePlan {
     /** Rooms whose key is stored under another project: the row is left as it is. */
     otherProject: number;
     /** Boundaries given and not stored, by reason. */
-    boundaryRefused: Partial<Record<ZoneBoundaryRefusal | 'too_far_from_project', number>>;
+    boundaryRefused: Partial<Record<ZoneBoundaryRefusal | ZoneDistanceRefusal, number>>;
     /** True when the list may be incomplete: nothing was retired. */
     retireSkipped: boolean;
   };
 }
 
+/** Why a clean outline is not stored: where it is, not what it is. Counted over the whole run. */
+export type ZoneDistanceRefusal = 'too_far_from_project' | 'no_project_point';
+
 export const zoneExternalId = (sourceItemExternalId: string, roomId: string): string =>
   `${sourceItemExternalId}:${roomId}`;
+
+/**
+ * THE INPUTS OF A READ, besides the version (review H1). The zones of a version rest on the live levels of the
+ * model's building (a room on a level Nexus does not know makes no zone), the building, the project's point and the
+ * distance limit (an outline too far, or with no point, is not stored). When one of them changes, the same
+ * version is read again; while none changes, it is not. Order-free: the levels are sorted.
+ */
+export function zoneInputHash(input: {
+  buildingId: string;
+  levelByGuid: ReadonlyMap<string, string>;
+  projectPoint?: { longitude: number; latitude: number };
+  maxDistanceM: number;
+}): string {
+  const levels = [...input.levelByGuid].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const point = input.projectPoint
+    ? [input.projectPoint.longitude, input.projectPoint.latitude]
+    : null;
+  return createHash('sha256')
+    .update(JSON.stringify({ b: input.buildingId, l: levels, p: point, d: input.maxDistanceM }))
+    .digest('base64url')
+    .slice(0, 22);
+}
 
 const text = (value: unknown, max: number): string | undefined =>
   typeof value === 'string' && value.length >= 1 && value.length <= max ? value : undefined;
@@ -107,19 +134,22 @@ export function distanceM(a: readonly [number, number], b: readonly [number, num
   return 2 * 6_371_008.8 * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
-/** The middle of the corners of the first outer ring: enough to tell "on this site" from "somewhere else". */
-function middleOf(boundary: CleanZoneBoundary): [number, number] {
-  const ring = (
-    boundary.type === 'Polygon' ? boundary.coordinates[0] : boundary.coordinates[0]?.[0]
-  ) as [number, number][];
-  const corners = ring.slice(0, -1);
-  let x = 0;
-  let y = 0;
-  for (const [lon, lat] of corners) {
-    x += lon;
-    y += lat;
-  }
-  return [x / corners.length, y / corners.length];
+/** The middle of the corners of each part's outer ring: enough to tell "on this site" from "somewhere else". */
+function middlesOf(boundary: CleanZoneBoundary): [number, number][] {
+  const outers =
+    boundary.type === 'Polygon'
+      ? [boundary.coordinates[0]]
+      : boundary.coordinates.map((polygon) => polygon[0]);
+  return outers.map((outer) => {
+    const corners = (outer as [number, number][]).slice(0, -1);
+    let x = 0;
+    let y = 0;
+    for (const [lon, lat] of corners) {
+      x += lon;
+      y += lat;
+    }
+    return [x / corners.length, y / corners.length];
+  });
 }
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
@@ -156,7 +186,7 @@ export function planZones(input: ZonePlanInput): ZonePlan {
     boundaryRefused: {},
     retireSkipped: false,
   };
-  const refuse = (reason: ZoneBoundaryRefusal | 'too_far_from_project'): void => {
+  const refuse = (reason: ZoneBoundaryRefusal | ZoneDistanceRefusal): void => {
     counts.boundaryRefused[reason] = (counts.boundaryRefused[reason] ?? 0) + 1;
   };
 
@@ -205,13 +235,16 @@ export function planZones(input: ZonePlanInput): ZonePlan {
     let boundary: CleanZoneBoundary | null = null;
     if (zone.boundary !== undefined && zone.boundary !== null) {
       const clean = cleanZoneBoundary(zone.boundary);
+      const point = input.projectPoint;
       if (!clean.ok) refuse(clean.reason);
+      // No point to measure from: no outline. A model at a default location must never draw rooms elsewhere on
+      // the map (Q643).
+      else if (point === undefined) refuse('no_project_point');
+      // Every part is measured; one part too far drops the whole outline.
       else if (
-        input.projectPoint !== undefined &&
-        distanceM(middleOf(clean.boundary), [
-          input.projectPoint.longitude,
-          input.projectPoint.latitude,
-        ]) > input.maxDistanceM
+        middlesOf(clean.boundary).some(
+          (middle) => distanceM(middle, [point.longitude, point.latitude]) > input.maxDistanceM,
+        )
       ) {
         refuse('too_far_from_project');
       } else boundary = clean.boundary;

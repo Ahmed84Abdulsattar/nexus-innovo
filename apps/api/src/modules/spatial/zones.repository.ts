@@ -34,7 +34,7 @@ export interface ZonesRepository {
 
 /**
  * The stored boundary when it is what the contract names: a GeoJSON object of type Polygon or MultiPolygon.
- * Anything else is answered as "no outline", never passed on and never a 500. Since migration 0034 the column's
+ * Anything else is answered as "no outline", never passed on and never a 500. Since migration 0035 the column's
  * CHECK lets nothing else in; this stays as the second line. The geometry itself is the worker's to check before
  * it stores one (`cleanZoneBoundary`, P2-51).
  */

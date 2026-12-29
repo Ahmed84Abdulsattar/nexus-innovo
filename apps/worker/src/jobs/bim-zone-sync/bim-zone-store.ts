@@ -1,5 +1,5 @@
 import type { SourceModelProjectRef } from '@nexus/connectors-core';
-import type { Database, DB, ZoneWorkerInsert, ZoneWorkerUpdate } from '@nexus/db';
+import type { Database, DB, ZoneWorkerInsert } from '@nexus/db';
 import { sql, type Transaction } from 'kysely';
 import { shortTx } from '../../db/tx.js';
 import type { StoredZone, ZonePlan, ZoneRow } from './bim-zone-plan.js';
@@ -32,8 +32,29 @@ export interface CurrentModel {
   projectPoint?: { longitude: number; latitude: number };
 }
 
-/** Which version of each model was read last: `bim.model.id` to the source's version id. */
-export type ZoneSyncCursor = Record<string, string>;
+/** One read of a model whose zones are stored: the source's version id and the hash of its inputs (`zoneInputHash`). */
+export interface ZoneSyncDone {
+  v: string;
+  h: string;
+}
+
+/** A read of a version that gave nothing to store (it failed, there was no room list, the write failed), and when. */
+export interface ZoneSyncTried {
+  v: string;
+  at: string;
+}
+
+/**
+ * What the zone sync remembers, by `bim.model.id` (`integration.cursor`, job `bim-zone-sync`):
+ * - `done`: the read whose zones are stored. The same version with the same inputs is not read again; a new
+ *   version, or the same version with other inputs (the levels, the building, the project point), is;
+ * - `tried`: the version of the last read that stored nothing. That version is not read again before
+ *   `ZONE_RETRY_MS` is over. A new version is read at once.
+ */
+export interface ZoneSyncCursor {
+  done: Record<string, ZoneSyncDone>;
+  tried: Record<string, ZoneSyncTried>;
+}
 
 const json = (value: unknown): string | null => (value === null ? null : JSON.stringify(value));
 
@@ -127,7 +148,7 @@ export class BimZoneStore {
     return { models, noBuilding };
   }
 
-  /** Stored data, not trusted input: anything that is not text to text is dropped. */
+  /** Stored data, not trusted input: anything that is not of the expected shape is dropped (and read again). */
   async loadCursor(): Promise<ZoneSyncCursor> {
     const row = await this.tx((trx) =>
       trx
@@ -137,19 +158,36 @@ export class BimZoneStore {
         .where('job', '=', BIM_ZONE_SYNC_JOB)
         .executeTakeFirst(),
     );
+    const cursor: ZoneSyncCursor = { done: {}, tried: {} };
     const value: unknown = row?.value;
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
-    const done = (value as { done?: unknown }).done;
-    if (typeof done !== 'object' || done === null || Array.isArray(done)) return {};
-    const cursor: ZoneSyncCursor = {};
-    for (const [modelId, versionId] of Object.entries(done)) {
-      if (typeof versionId === 'string') cursor[modelId] = versionId;
+    const entries = (part: unknown): [string, Record<string, unknown>][] =>
+      typeof part === 'object' && part !== null && !Array.isArray(part)
+        ? Object.entries(part).filter(
+            (entry): entry is [string, Record<string, unknown>] =>
+              typeof entry[1] === 'object' && entry[1] !== null && !Array.isArray(entry[1]),
+          )
+        : [];
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return cursor;
+    const stored = value as { done?: unknown; tried?: unknown };
+    for (const [modelId, mark] of entries(stored.done)) {
+      if (typeof mark['v'] === 'string' && typeof mark['h'] === 'string') {
+        cursor.done[modelId] = { v: mark['v'], h: mark['h'] };
+      }
+    }
+    for (const [modelId, mark] of entries(stored.tried)) {
+      if (
+        typeof mark['v'] === 'string' &&
+        typeof mark['at'] === 'string' &&
+        Number.isFinite(Date.parse(mark['at']))
+      ) {
+        cursor.tried[modelId] = { v: mark['v'], at: mark['at'] };
+      }
     }
     return cursor;
   }
 
   async saveCursor(cursor: ZoneSyncCursor, at: Date): Promise<void> {
-    const value = JSON.stringify({ done: cursor });
+    const value = JSON.stringify(cursor);
     await this.tx((trx) =>
       trx
         .insertInto('integration.cursor')
@@ -161,18 +199,30 @@ export class BimZoneStore {
     );
   }
 
-  /** The live levels of a building that carry the level's id inside the model. */
-  async levelsByGuid(buildingId: string): Promise<Map<string, string>> {
+  /**
+   * The live levels of the given buildings that carry the level's id inside the model: per building, that id to
+   * `core.level.id`. One statement for the whole run.
+   */
+  async levelsOfBuildings(
+    buildingIds: readonly string[],
+  ): Promise<Map<string, Map<string, string>>> {
+    const byBuilding = new Map<string, Map<string, string>>();
+    if (buildingIds.length === 0) return byBuilding;
     const rows = await this.tx((trx) =>
       trx
         .selectFrom('core.level')
-        .select(['id', 'model_level_guid'])
-        .where('building_id', '=', buildingId)
+        .select(['id', 'building_id', 'model_level_guid'])
+        .where('building_id', '=', sql<string>`ANY(${sql.val([...buildingIds])}::uuid[])`)
         .where('retired_at', 'is', null)
         .where('model_level_guid', 'is not', null)
         .execute(),
     );
-    return new Map(rows.map((r) => [r.model_level_guid as string, r.id]));
+    for (const r of rows) {
+      const levels = byBuilding.get(r.building_id) ?? new Map<string, string>();
+      levels.set(r.model_level_guid as string, r.id);
+      byBuilding.set(r.building_id, levels);
+    }
+    return byBuilding;
   }
 
   /**
@@ -204,7 +254,8 @@ export class BimZoneStore {
               eb('project_id', '=', model.projectId),
               eb(sql<string>`bim_ref ->> 'modelId'`, '=', model.id),
             ]),
-            ...(externalIds.length > 0 ? [eb('external_id', 'in', [...externalIds])] : []),
+            // One array parameter, whatever the number of rooms.
+            eb('external_id', '=', sql<string>`ANY(${sql.val([...externalIds])}::text[])`),
           ]),
         )
         .execute(),
@@ -242,16 +293,22 @@ export class BimZoneStore {
           .values(plan.inserts.slice(i, i + INSERT_CHUNK).map(insertOf))
           .execute();
       }
-      for (const row of plan.updates) {
-        const set: ZoneWorkerUpdate = {
-          level_id: row.levelId,
-          name: row.name,
-          kind: row.kind,
-          boundary: json(row.boundary),
-          bim_ref: json(row.bimRef),
-          retired_at: null,
-        };
-        await trx.updateTable('core.zone').set(set).where('id', '=', row.id).execute();
+      // Many rows in one statement. Every value is a parameter; the casts give the VALUES list its types.
+      for (let i = 0; i < plan.updates.length; i += INSERT_CHUNK) {
+        const values = sql.join(
+          plan.updates
+            .slice(i, i + INSERT_CHUNK)
+            .map(
+              (row) =>
+                sql`(${row.id}::uuid, ${row.levelId}::uuid, ${row.name}::text, ${row.kind}::text, ${json(row.boundary)}::jsonb, ${json(row.bimRef)}::jsonb)`,
+            ),
+        );
+        await sql`
+          UPDATE core.zone AS z
+             SET level_id = v.level_id, name = v.name, kind = v.kind, boundary = v.boundary, bim_ref = v.bim_ref,
+                 retired_at = NULL
+            FROM (VALUES ${values}) AS v (id, level_id, name, kind, boundary, bim_ref)
+           WHERE z.id = v.id`.execute(trx);
       }
       for (let i = 0; i < plan.retires.length; i += INSERT_CHUNK) {
         await trx
@@ -266,38 +323,32 @@ export class BimZoneStore {
   }
 
   /**
-   * Retires every live zone of a model whose level or building is retired (Q538). The model sync retires a
-   * level's zones in the level's own transaction (`retireZonesOfLevels`); this is the net below it, one statement.
+   * THE RETIRE NET (Q538): retires every live zone of a model whose level, building, model or project is retired.
+   * The model sync (P2-50) retires a model, its building and its levels and never touches zones, so the zones are
+   * retired here, from the state, at every run. One statement, no outside call.
    */
   async retireOrphans(at: Date): Promise<number> {
     const result = await this.tx((trx) =>
-      trx
-        .updateTable('core.zone as z')
-        .set({ retired_at: at })
-        .where('z.source_system', '=', ZONE_SOURCE_SYSTEM)
-        .where('z.retired_at', 'is', null)
-        .where('z.level_id', 'is not', null)
-        .where((eb) =>
-          eb.exists(
-            eb
-              .selectFrom('core.level as l')
-              .innerJoin('core.building as b', 'b.id', 'l.building_id')
-              .select(sql<number>`1`.as('one'))
-              .whereRef('l.id', '=', 'z.level_id')
-              .where((or) =>
-                or.or([or('l.retired_at', 'is not', null), or('b.retired_at', 'is not', null)]),
-              ),
-          ),
-        )
-        .executeTakeFirst(),
+      sql`
+        UPDATE core.zone AS z
+           SET retired_at = ${at}
+         WHERE z.source_system = ${ZONE_SOURCE_SYSTEM}
+           AND z.retired_at IS NULL
+           AND (
+             EXISTS (SELECT 1 FROM core.level l JOIN core.building b ON b.id = l.building_id
+                      WHERE l.id = z.level_id AND (l.retired_at IS NOT NULL OR b.retired_at IS NOT NULL))
+             OR EXISTS (SELECT 1 FROM bim.model m
+                         WHERE m.id::text = z.bim_ref ->> 'modelId' AND m.retired_at IS NOT NULL)
+             OR EXISTS (SELECT 1 FROM core.project p WHERE p.id = z.project_id AND p.retired_at IS NOT NULL)
+           )`.execute(trx),
     );
-    return Number(result.numUpdatedRows);
+    return Number(result.numAffectedRows ?? 0);
   }
 }
 
 /**
- * For the writer that retires a level (the model sync, P2-50): call it in the SAME transaction, with the levels
- * it retires, so a live zone never points to a retired level (Q538). Returns the zones retired.
+ * For a writer that retires levels and wants their zones retired in the SAME transaction. Nothing requires it:
+ * the zones step retires them from the state at its next run (`retireOrphans`, Q538). Returns the zones retired.
  */
 export async function retireZonesOfLevels(
   trx: Transaction<DB>,

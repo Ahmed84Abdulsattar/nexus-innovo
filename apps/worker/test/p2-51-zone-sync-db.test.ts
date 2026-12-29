@@ -64,11 +64,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
     };
   };
 
+  /**
+   * One run of the step, 15 minutes after the last (or `afterMs`). `budgetWaits` gets the wait each read was
+   * given, as the job's `callOptions` would set it on the connector.
+   */
   const run = (
-    options: { maxDistanceM?: number; setBudgetWait?: (ms: number) => void } = {},
+    options: { maxDistanceM?: number; budgetWaits?: number[]; afterMs?: number } = {},
   ): Promise<BimSourceStepResult> => {
-    clock += 15 * 60_000;
-    return new BimZoneSyncStep({ reader, log: (line) => lines.push(line), ...options }).run({
+    const { budgetWaits, afterMs, ...stepOptions } = options;
+    clock += afterMs ?? 15 * 60_000;
+    return new BimZoneSyncStep({ reader, log: (line) => lines.push(line), ...stepOptions }).run({
       db,
       // The step reads rooms through its own reader; it never uses the model source connector.
       connector: {} as ModelSourceConnector,
@@ -76,8 +81,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
       run: context(),
       settings: {} as BimSourceSettings,
       startedAt: new Date(clock),
+      callOptions: (baseTimeoutMs = 30_000) => {
+        budgetWaits?.push(60_000);
+        return { timeoutMs: baseTimeoutMs + 60_000, budgetWaitMs: 60_000 };
+      },
     });
   };
+  const DAY = 24 * 60 * 60_000;
 
   interface ZoneRow {
     id: string;
@@ -337,7 +347,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
     expect((await zone('r1'))!.retired).toBe(true);
   });
 
-  it('a model with no rooms: no zones and no error; a version with no room list changes nothing and is asked again', async () => {
+  it('a model with no rooms: no zones and no error; a version with no room list changes nothing and is asked again a day later', async () => {
     const v1 = await nextVersion();
     reader.setZones(v1, []);
     expect(await run()).toMatchObject({ read: 0, written: 0, calls: 1 });
@@ -356,9 +366,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
     expect(lines).toEqual([
       { event: 'nexus.bim_zone.not_shown', modelId, reason: 'not_converted' },
     ]);
-    // Asked again at the next run, and written once the list is there.
+    // Not asked again at the next run, but a day after the last try, and written once the list is there.
     reader.setZones(v3, []);
-    await run();
+    expect(await run()).toMatchObject({ calls: 0 });
+    expect(reader.calls.filter((c) => c.versionExternalId === v3)).toHaveLength(1);
+    await run({ afterMs: DAY });
     expect(reader.calls.filter((c) => c.versionExternalId === v3)).toHaveLength(2);
     expect((await zone('r1'))!.retired).toBe(true);
   });
@@ -460,20 +472,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
       { event: 'nexus.bim_zone.not_shown', reason: 'boundary_too_far_from_project', count: 2 },
     ]);
 
-    // A project with no point is not checked.
+    // A project with no point stores no outline at all, near or far (Q643): one line a run counts them.
     await admin.query(`UPDATE core.project SET latitude = NULL, longitude = NULL WHERE id = $1`, [
       projectId,
     ]);
-    reader.setZones(await nextVersion(), [
-      {
-        externalId: 'r2',
-        name: 'Far',
-        levelGuid: G1,
-        boundary: { type: 'Polygon', coordinates: [far] },
-      },
-    ]);
+    lines = [];
     await run();
-    expect((await zone('r2'))!.boundary).toEqual({ type: 'Polygon', coordinates: [far] });
+    expect((await zones()).map((z) => [z.name, z.boundary === null]).sort()).toEqual([
+      ['Far too', true],
+      ['Far', true],
+      ['Near', true],
+    ]);
+    expect(lines).toEqual([
+      { event: 'nexus.bim_zone.not_shown', reason: 'boundary_no_project_point', count: 3 },
+    ]);
   });
 
   it('a list that may be incomplete retires nothing', async () => {
@@ -524,10 +536,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
     ]);
     expect(await zones()).toHaveLength(1);
 
-    // The budget refuses: the step is cut, and the model is read at a later run.
+    // A day later, the budget refuses: the step is cut, and the model is read at the next run, with no back-off.
     reader.fail(first, new RequestBudgetExceededError('derivative', 'per_minute', clock + 60_000));
     const waits: number[] = [];
-    const cut = await run({ setBudgetWait: (ms) => waits.push(ms) });
+    const cut = await run({ budgetWaits: waits, afterMs: DAY });
     expect(cut.cut).toBe(true);
     expect(cut.written).toBe(0);
     expect(waits).toEqual([60_000]);
@@ -543,9 +555,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
     ]);
     await run();
 
-    // The net: a level retired by somebody who did not retire its zones.
+    // The net: a level retired by somebody who did not retire its zones. The levels changed, so the version is
+    // read again; its room on that level is already retired.
     await admin.query(`UPDATE core.level SET retired_at = now() WHERE id = $1`, [levels[G1]]);
-    expect(await run()).toMatchObject({ written: 1, calls: 0 });
+    expect(await run()).toMatchObject({ written: 1, calls: 1 });
     expect((await zones()).map((z) => [z.key, z.retired])).toEqual([
       [`${FILE}:r1`, true],
       [`${FILE}:r2`, false],
@@ -622,18 +635,232 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
     expect(lines).toEqual([]);
   });
 
-  it('the cursor forgets a model that is gone', async () => {
+  it('the cursor holds the version and the hash of its inputs, and forgets a model that is gone', async () => {
     reader.setZones(await nextVersion(), []);
     await run();
     const cursor = async () =>
       (
-        await rows<{ value: { done: Record<string, string> } }>(
+        await rows<{ value: unknown }>(
           `SELECT value FROM integration.cursor WHERE job = 'bim-zone-sync'`,
         )
       )[0]?.value;
-    expect(await cursor()).toEqual({ done: { [modelId]: 'synthetic-version-1' } });
+    expect(await cursor()).toEqual({
+      done: { [modelId]: { v: 'synthetic-version-1', h: expect.stringMatching(/^[\w-]{22}$/) } },
+      tried: {},
+    });
     await admin.query(`UPDATE bim.model SET retired_at = now() WHERE id = $1`, [modelId]);
     await run();
-    expect(await cursor()).toEqual({ done: {} });
+    expect(await cursor()).toEqual({ done: {}, tried: {} });
+  });
+
+  it('a cursor of another shape is read as empty: every model is read again', async () => {
+    reader.setZones(await nextVersion(), []);
+    await admin.query(
+      `INSERT INTO integration.cursor (source_system, job, value) VALUES ($1, 'bim-zone-sync', $2)`,
+      [
+        SOURCE,
+        JSON.stringify({
+          done: { [modelId]: 'synthetic-version-1' },
+          tried: { [modelId]: { v: 1 } },
+        }),
+      ],
+    );
+    expect(await run()).toMatchObject({ calls: 1 });
+  });
+  describe('the same version is read again when its inputs change, and only then (review H1)', () => {
+    it('levels that arrive after the first read: the zones appear at the next run', async () => {
+      const v1 = await nextVersion();
+      reader.setZones(v1, [
+        { externalId: 'r1', name: 'Store', levelGuid: G1 },
+        { externalId: 'r2', name: 'Roof plant', levelGuid: 'level-guid-roof' },
+      ]);
+      await run();
+      expect((await zones()).map((z) => z.key)).toEqual([`${FILE}:r1`]);
+
+      // P2-50 writes the roof level later, for the same version.
+      await admin.query(
+        `INSERT INTO core.level (building_id, name, sort_order, source_system, external_id, model_level_guid)
+         VALUES ($1, 'Roof', 9, 'bim', $2, 'level-guid-roof')`,
+        [buildingId, `${FILE}:level-guid-roof`],
+      );
+      expect(await run()).toMatchObject({ read: 2, written: 1, calls: 1 });
+      expect((await zones()).map((z) => [z.key, z.level, z.retired])).toEqual([
+        [`${FILE}:r1`, G1, false],
+        [`${FILE}:r2`, 'level-guid-roof', false],
+      ]);
+      // Nothing changes: no read.
+      expect(await run()).toEqual({ read: 0, written: 0, calls: 0 });
+      expect(reader.calls.map((c) => c.versionExternalId)).toEqual([v1, v1]);
+    });
+
+    it('a level retired then revived: its zones are retired, then live again on the same rows', async () => {
+      const v1 = await nextVersion();
+      reader.setZones(v1, [
+        { externalId: 'r1', name: 'Store', levelGuid: G1 },
+        { externalId: 'r2', name: 'Office', levelGuid: G2 },
+      ]);
+      await run();
+      const first = (await zone('r1'))!;
+
+      await admin.query(`UPDATE core.level SET retired_at = now() WHERE id = $1`, [levels[G1]]);
+      await run();
+      expect((await zone('r1'))!.retired).toBe(true);
+
+      await admin.query(`UPDATE core.level SET retired_at = NULL WHERE id = $1`, [levels[G1]]);
+      expect(await run()).toMatchObject({ written: 1, calls: 1 });
+      const back = (await zone('r1'))!;
+      expect([back.id, back.retired, back.level]).toEqual([first.id, false, G1]);
+      expect((await zone('r2'))!.retired).toBe(false);
+      expect(await run()).toMatchObject({ calls: 0 });
+      expect(reader.calls).toHaveLength(3);
+    });
+
+    it('the project point moves: far outlines are checked again', async () => {
+      const far = SQUARE.map(([x, y]) => [(x as number) + 1, y as number]);
+      reader.setZones(await nextVersion(), [
+        {
+          externalId: 'r1',
+          name: 'Far',
+          levelGuid: G1,
+          boundary: { type: 'Polygon', coordinates: [far] },
+        },
+      ]);
+      await run();
+      expect((await zone('r1'))!.boundary).toBeNull();
+
+      // The project's point was wrong; it is put where the model is.
+      await admin.query(`UPDATE core.project SET longitude = 56.2 WHERE id = $1`, [projectId]);
+      expect(await run()).toMatchObject({ written: 1, calls: 1 });
+      expect((await zone('r1'))!.boundary).toEqual({ type: 'Polygon', coordinates: [far] });
+      expect(await run()).toMatchObject({ calls: 0 });
+    });
+
+    it('nothing changes: no second read, however many runs', async () => {
+      reader.setZones(await nextVersion(), syntheticRooms(3, [G1, G2]));
+      await run();
+      // A level of another building, and a level of this one with no model id, are not inputs.
+      const other = await one(
+        `INSERT INTO core.building (project_id, name, source_system, external_id)
+         VALUES ($1, 'Elsewhere', 'bim', 'file-elsewhere') RETURNING id`,
+        [projectId],
+      );
+      await admin.query(
+        `INSERT INTO core.level (building_id, name, sort_order, source_system, external_id, model_level_guid)
+         VALUES ($1, 'Other', 0, 'bim', 'file-elsewhere:g', 'g')`,
+        [other],
+      );
+      for (let i = 0; i < 3; i++) expect(await run()).toEqual({ read: 0, written: 0, calls: 0 });
+      expect(reader.calls).toHaveLength(1);
+    });
+  });
+
+  it('a model whose write fails is logged and tried again a day later; the models after it are still synced (review M1)', async () => {
+    const b = await addModel(projectId, sourceProjectId, `${FILE}-b`, ['gb']);
+    const c = await addModel(projectId, sourceProjectId, `${FILE}-c`, ['gc']);
+    await nextVersion();
+    await publish(b.model, projectId, 'synthetic-b-1', 1);
+    await publish(c.model, projectId, 'synthetic-c-1', 1);
+    const versionOf = new Map([
+      [modelId, ['synthetic-version-1', G1]],
+      [b.model, ['synthetic-b-1', 'gb']],
+      [c.model, ['synthetic-c-1', 'gc']],
+    ]);
+    for (const [version, guid] of versionOf.values()) {
+      reader.setZones(version!, [{ externalId: 'r1', name: 'Store', levelGuid: guid! }]);
+    }
+    // The models are read in the order of their ids: the second one's write fails.
+    const order = [modelId, b.model, c.model].sort();
+    const failing = order[1]!;
+    await admin.query(`
+      CREATE FUNCTION p2_51_test_fail_zone() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.bim_ref ->> 'modelId' = '${failing}' THEN RAISE EXCEPTION 'a detail of the database'; END IF;
+        RETURN NEW;
+      END $$`);
+    await admin.query(
+      `CREATE TRIGGER fail_zone BEFORE INSERT ON core.zone FOR EACH ROW EXECUTE FUNCTION p2_51_test_fail_zone()`,
+    );
+    try {
+      const result = await run();
+      expect(result).toMatchObject({ read: 3, written: 2, calls: 3 });
+      expect(result.cut).toBeUndefined();
+      expect(lines).toEqual([
+        { event: 'nexus.bim_zone.write_failed', modelId: failing, reason: expect.any(String) },
+      ]);
+      expect(JSON.stringify(lines)).not.toContain('detail');
+      const stored = await rows<{ model: string }>(
+        `SELECT bim_ref ->> 'modelId' AS model FROM core.zone ORDER BY 1 COLLATE "C"`,
+      );
+      expect(stored.map((r) => r.model)).toEqual([order[0], order[2]]);
+      // Not tried again at the next run.
+      expect(await run()).toMatchObject({ calls: 0 });
+    } finally {
+      await admin.query(`DROP TRIGGER fail_zone ON core.zone`);
+      await admin.query(`DROP FUNCTION p2_51_test_fail_zone()`);
+    }
+    // A day later, it is.
+    expect(await run({ afterMs: DAY })).toMatchObject({ written: 1, calls: 1 });
+    expect(await zones()).toHaveLength(3);
+  });
+
+  describe('a read that stores nothing backs off for a day; a budget refusal does not (review M2)', () => {
+    const cases: [string, (version: string) => void][] = [
+      ['a read that fails', (v) => reader.fail(v, new Error('down'))],
+      ['no room list', (v) => reader.setNothing(v, 'not_converted')],
+      ['too many rooms', (v) => reader.setZones(v, syntheticRooms(20_001, [G1]))],
+    ];
+    for (const [what, make] of cases) {
+      it(what, async () => {
+        const v1 = await nextVersion();
+        make(v1);
+        expect(await run()).toMatchObject({ written: 0, calls: 1 });
+        expect(await run()).toMatchObject({ calls: 0 });
+        expect(await run({ afterMs: DAY - 30 * 60_000 })).toMatchObject({ calls: 0 });
+        reader.setZones(v1, [{ externalId: 'r1', name: 'Store', levelGuid: G1 }]);
+        expect(await run({ afterMs: 30 * 60_000 })).toMatchObject({ written: 1, calls: 1 });
+        // A new version is read at once, whatever the last try.
+        const v2 = await nextVersion();
+        make(v2);
+        await run();
+        const v3 = await nextVersion();
+        reader.setZones(v3, []);
+        expect(await run()).toMatchObject({ written: 1, calls: 1 });
+        expect((await zone('r1'))!.retired).toBe(true);
+      });
+    }
+
+    it('a budget refusal', async () => {
+      const v1 = await nextVersion();
+      reader.fail(v1, new RequestBudgetExceededError('derivative', 'per_minute', clock + 60_000));
+      expect(await run()).toMatchObject({ cut: true, calls: 0 });
+      reader.setZones(v1, [{ externalId: 'r1', name: 'Store', levelGuid: G1 }]);
+      expect(await run()).toMatchObject({ written: 1, calls: 1 });
+    });
+  });
+
+  it('the net retires the zones of a retired model and of a retired project (review L3)', async () => {
+    const b = await addModel(projectId, sourceProjectId, `${FILE}-b`, ['gb']);
+    reader.setZones(await nextVersion(), [{ externalId: 'r1', name: 'Store', levelGuid: G1 }]);
+    await publish(b.model, projectId, 'synthetic-b-1', 1);
+    reader.setZones('synthetic-b-1', [{ externalId: 'r1', name: 'Store', levelGuid: 'gb' }]);
+    await run();
+    const live = async () =>
+      (
+        await rows<{ key: string }>(
+          `SELECT external_id AS key FROM core.zone WHERE retired_at IS NULL ORDER BY 1 COLLATE "C"`,
+        )
+      ).map((r) => r.key);
+    expect(await live()).toEqual([`${FILE}-b:r1`, `${FILE}:r1`]);
+
+    // A retired model, its building and levels still live.
+    await admin.query(`UPDATE bim.model SET retired_at = now() WHERE id = $1`, [b.model]);
+    expect(await run()).toMatchObject({ written: 1, calls: 0 });
+    expect(await live()).toEqual([`${FILE}:r1`]);
+
+    // A retired project.
+    await admin.query(`UPDATE core.project SET retired_at = now() WHERE id = $1`, [projectId]);
+    expect(await run()).toMatchObject({ written: 1, calls: 0 });
+    expect(await live()).toEqual([]);
+    expect(await zones()).toHaveLength(2);
   });
 });
