@@ -185,10 +185,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('CSV export: client abort (S
           // Read nothing, and do not leave: without the limit this would hold the slot for good. With Brotli the
           // first byte may not have been sent at the limit; the cut then ends the request before its response.
           const res = await send(bigBody(), accept).catch(() => null);
+          // Listened for from the start: a response with little in it (a compressed one) may be closed by the cut
+          // while this test is still waiting for the slot.
+          let closed: Promise<void> | undefined;
           if (res) {
             expect(res.statusCode).toBe(200);
             res.pause();
             res.on('error', () => undefined); // the cut is an aborted response on this side
+            const response = res;
+            closed = response.closed
+              ? Promise.resolve()
+              : new Promise<void>((resolve) => response.once('close', () => resolve()));
           }
           // A client that reads nothing does not see the cut. The server does: the slot is freed at the limit,
           // and not before.
@@ -200,7 +207,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('CSV export: client abort (S
           expect(Date.now() - started).toBeGreaterThanOrEqual(350);
           // When the client reads on, the file ends early and is not whole.
           if (res) {
-            const closed = new Promise<void>((resolve) => res.once('close', () => resolve()));
             res.resume();
             await closed;
             expect(res.complete).toBe(false);
