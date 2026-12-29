@@ -373,14 +373,17 @@ async function measureOne(
   } catch {
     // A browser without the screencast: the pixel numbers stay "not measured".
   }
-  // Asks the browser for a small screenshot, only to make it hand over the frames it holds (see `settled`).
+  // Asks the browser for a screenshot, only to make it hand over the frames it holds (see `settled`). A small
+  // clipped one did not do it; a whole one did.
+  let flushNote = '';
   const flush = async () => {
-    await session
-      .send('Page.captureScreenshot', {
-        format: 'png',
-        clip: { x: 0, y: 0, width: 8, height: 8, scale: 1 },
-      })
-      .catch(() => undefined);
+    const began = Date.now();
+    const before = pixels.frames;
+    const outcome = await session
+      .send('Page.captureScreenshot', { format: 'png' })
+      .then(() => 'ok')
+      .catch((failure: unknown) => String(failure).slice(0, 80));
+    flushNote += ` [flush ${outcome} ${Date.now() - began} ms, +${pixels.frames - before} frames]`;
   };
   const stopRecording = async () => {
     if (!recording) return;
@@ -539,9 +542,11 @@ async function measureOne(
             .catch(() => undefined);
           await sleep(600);
           metrics.detail['diag'] =
+            flushNote +
             `rAF in 500 ms: ${raf}; frames during: ${duringRaf}; screenshot ${shot} in ${shotMs} ms; frames after shot: ${afterShot}; after restart: ${pixels.frames - before}; ${pixels.describe(cut.startEpochMs)}`;
         }
         if (options.keepFrames) {
+          metrics.detail['flushes'] = flushNote;
           metrics.detail['pixels-load'] = pixels.describe(place.origin);
           metrics.detail['pixels-cut'] = pixels.describe(cut.startEpochMs);
         }
