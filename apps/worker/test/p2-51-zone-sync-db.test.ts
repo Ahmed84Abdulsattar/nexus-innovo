@@ -10,7 +10,9 @@ import type { BimSourceStepResult } from '../src/jobs/bim-source-sync/bim-source
 import {
   retireOrphanStatements,
   retireZonesOfLevels,
-  storedZonesQuery,
+  storedZonesByKeyQuery,
+  storedZonesOfModelQuery,
+  ZONE_KEY_LOOKUP_CHUNK,
 } from '../src/jobs/bim-zone-sync/bim-zone-store.js';
 import {
   BimZoneSyncStep,
@@ -956,13 +958,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
           WHERE external_id = 'scale-file-1:r1001'`,
       )
     )[0]!;
-    // A read of that model: its 1,000 room keys.
-    const keys = Array.from({ length: 1000 }, (_, i) => `scale-file-1:r${1001 + i}`);
-    const read = await scans(
-      storedZonesQuery(db, { id: someModel.model, projectId: someModel.project }, keys).compile(),
+    // A read of that model: its zones, and the keys that are not among them, a chunk at a time.
+    const ofModel = await scans(
+      storedZonesOfModelQuery(db, { id: someModel.model, projectId: someModel.project }).compile(),
     );
-    noZoneScan('storedZones', read);
-    expect(read.join('\n')).toContain('zone_bim_model_idx');
+    noZoneScan('the zones of a model', ofModel);
+    expect(ofModel.join('; ')).toContain('zone_bim_model_idx');
+    const keys = Array.from(
+      { length: ZONE_KEY_LOOKUP_CHUNK },
+      (_, i) => `scale-file-2:r${2001 + i}`,
+    );
+    noZoneScan('the zones under keys', await scans(storedZonesByKeyQuery(db, keys).compile()));
 
     for (const [index, statement] of retireOrphanStatements(new Date(clock)).entries()) {
       noZoneScan(`retire statement ${index}`, await scans(statement.compile(db)));

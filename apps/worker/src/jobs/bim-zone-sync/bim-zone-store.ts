@@ -226,17 +226,31 @@ export class BimZoneStore {
   }
 
   /**
-   * The zones a plan needs: every zone of the model in its project, live or retired, and every zone stored under
-   * one of the read keys (the unique key is over all projects). By `zone_bim_model_idx` and the unique key.
+   * The zones a plan needs: every zone of the model in its project, live or retired (`zone_bim_model_idx`), and
+   * every zone stored under one of the read keys that is not among them (the unique key is over all projects: a
+   * key can be under another project). The second read is usually empty (only new rooms are not among the
+   * model's zones), and it asks `ZONE_KEY_LOOKUP_CHUNK` keys at a time, so each part stays an index read: with a
+   * thousand keys in one list the planner rightly reads the whole table instead.
    */
   async storedZones(
     model: { id: string; projectId: string },
     externalIds: readonly string[],
   ): Promise<StoredZone[]> {
-    const rows = await this.tx((trx) => storedZonesQuery(trx, model, externalIds).execute());
-    // A zone of the model under one of the read keys comes from both parts: once is enough.
-    const byId = new Map(rows.map((r) => [r.id, r]));
-    return [...byId.values()].map((r) => ({
+    const rows = await this.tx(async (trx) => {
+      const ofModel = await storedZonesOfModelQuery(trx, model).execute();
+      const known = new Set(ofModel.map((r) => r.external_id));
+      const missing = [...new Set(externalIds)].filter((key) => !known.has(key));
+      for (let i = 0; i < missing.length; i += ZONE_KEY_LOOKUP_CHUNK) {
+        ofModel.push(
+          ...(await storedZonesByKeyQuery(
+            trx,
+            missing.slice(i, i + ZONE_KEY_LOOKUP_CHUNK),
+          ).execute()),
+        );
+      }
+      return ofModel;
+    });
+    return rows.map((r) => ({
       id: r.id,
       projectId: r.project_id,
       externalId: r.external_id as string,
@@ -317,42 +331,41 @@ export class BimZoneStore {
 /** `core.zone.source_system` as a constant of the statement, so the partial index `zone_bim_model_idx` applies. */
 const BIM = sql.lit(ZONE_SOURCE_SYSTEM);
 
-/**
- * The read of `storedZones`, on its own so its plan can be tested (EXPLAIN). Two parts, each on its own index: the
- * zones of the model in its project (`zone_bim_model_idx`), and the zones under the read keys (the unique key of
- * `source_system` and `external_id`). As one `OR` the planner may not use both, and then reads every zone. A row in
- * both parts comes twice; the caller keeps one.
- */
-export function storedZonesQuery(
-  db: Kysely<DB>,
-  model: { id: string; projectId: string },
-  externalIds: readonly string[],
-) {
-  const columns = [
-    'id',
-    'project_id',
-    'external_id',
-    'level_id',
-    'name',
-    'kind',
-    'boundary',
-    'bim_ref',
-    'retired_at',
-  ] as const;
+/** Keys asked in one read of `storedZonesByKeyQuery`: few enough that the planner keeps to the unique key. */
+export const ZONE_KEY_LOOKUP_CHUNK = 100;
+
+const STORED_ZONE_COLUMNS = [
+  'id',
+  'project_id',
+  'external_id',
+  'level_id',
+  'name',
+  'kind',
+  'boundary',
+  'bim_ref',
+  'retired_at',
+] as const;
+
+/** The zones of one model in its project, live or retired, by `zone_bim_model_idx`. On its own for EXPLAIN. */
+export function storedZonesOfModelQuery(db: Kysely<DB>, model: { id: string; projectId: string }) {
   return db
     .selectFrom('core.zone')
-    .select(columns)
+    .select(STORED_ZONE_COLUMNS)
     .where('source_system', '=', BIM)
     .where('project_id', '=', model.projectId)
-    .where(sql<string>`bim_ref ->> 'modelId'`, '=', model.id)
-    .unionAll(
-      db
-        .selectFrom('core.zone')
-        .select(columns)
-        .where('source_system', '=', BIM)
-        // One array parameter, whatever the number of rooms.
-        .where('external_id', '=', sql<string>`ANY(${sql.val([...externalIds])}::text[])`),
-    );
+    .where(sql<string>`bim_ref ->> 'modelId'`, '=', model.id);
+}
+
+/** The zones stored under some keys, in any project, by the unique key. On its own for EXPLAIN. */
+export function storedZonesByKeyQuery(db: Kysely<DB>, externalIds: readonly string[]) {
+  return (
+    db
+      .selectFrom('core.zone')
+      .select(STORED_ZONE_COLUMNS)
+      .where('source_system', '=', BIM)
+      // One array parameter.
+      .where('external_id', '=', sql<string>`ANY(${sql.val([...externalIds])}::text[])`)
+  );
 }
 
 /**
