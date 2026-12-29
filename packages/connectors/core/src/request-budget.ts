@@ -116,12 +116,23 @@ export interface RateLimitedOptions {
  */
 export class RequestBudgetExceededError extends Error {
   override readonly name = 'RequestBudgetExceededError';
+  /**
+   * True when the call WAS waiting for room and its signal aborted during that wait (a call timeout, the end of the
+   * run). It is still the budget that stopped the request, not the source: the caller treats it as a refusal. The
+   * signal's reason is the `cause`.
+   */
+  readonly waitAborted: boolean;
   constructor(
     readonly endpointClass: string,
     readonly reason: RequestBudgetRefusal,
     readonly retryAtMs: number,
+    options: { waitAborted?: boolean; cause?: unknown } = {},
   ) {
-    super(`request budget: class ${endpointClass} refused (${reason})`);
+    super(
+      `request budget: class ${endpointClass} refused (${reason})`,
+      options.cause !== undefined ? { cause: options.cause } : undefined,
+    );
+    this.waitAborted = options.waitAborted === true;
   }
 }
 
@@ -248,8 +259,11 @@ export class RequestBudget<C extends string = string> {
    * Counts one request. When the class has room now, it returns at once. When it has none, it waits until room
    * appears, but only if that moment is at most `maxWaitMs` after this call started; otherwise it throws
    * `RequestBudgetExceededError` without waiting (with the default `maxWaitMs` of 0: on every refusal). If another
-   * caller took the room while this one waited, the check is made again against the same total. It rejects with
-   * the signal's reason when the signal aborts, before or during the wait. A refused or aborted call counts nothing.
+   * caller took the room while this one waited, the check is made again against the same total. A signal that is
+   * already aborted rejects with the signal's reason. A signal that aborts DURING THE WAIT rejects with
+   * `RequestBudgetExceededError` (`waitAborted`, the signal's reason as its cause): the request was stopped by the
+   * budget, and the caller must be able to tell that from a source that did not answer. A refused or aborted call
+   * counts nothing.
    */
   async acquire(endpointClass: C, options: AcquireOptions = {}): Promise<void> {
     const state = this.state(endpointClass);
@@ -266,7 +280,14 @@ export class RequestBudget<C extends string = string> {
       if (decision.retryAtMs - startedAt > maxWaitMs) {
         throw new RequestBudgetExceededError(endpointClass, decision.reason, decision.retryAtMs);
       }
-      await sleep(decision.waitMs, options.signal);
+      try {
+        await sleep(decision.waitMs, options.signal);
+      } catch (cause) {
+        throw new RequestBudgetExceededError(endpointClass, decision.reason, decision.retryAtMs, {
+          waitAborted: true,
+          cause,
+        });
+      }
     }
   }
 

@@ -226,12 +226,14 @@ export async function runBimSourceSync(
    * Before every read of the source: the connector may wait for budget room for about a minute, bounded by what
    * the run has left; the call's own timeout is that wait plus one read.
    */
-  const callOptions = (): { timeoutMs: number } => {
+  const callOptions = (
+    baseTimeoutMs: number = CALL_TIMEOUT_MS,
+  ): { timeoutMs: number; budgetWaitMs: number } => {
     const setWait = deps.source.setBudgetWait;
-    if (!setWait) return { timeoutMs: CALL_TIMEOUT_MS };
+    if (!setWait) return { timeoutMs: baseTimeoutMs, budgetWaitMs: 0 };
     const wait = Math.max(0, Math.min(BUDGET_WAIT_MS, ctx.remainingMs() - RUN_RESERVE_MS));
     setWait(wait);
-    return { timeoutMs: CALL_TIMEOUT_MS + wait };
+    return { timeoutMs: baseTimeoutMs + wait, budgetWaitMs: wait };
   };
   const cursorBefore = await store.loadCursor();
   const cursor: BimSourceCursor = { ...cursorBefore };
@@ -667,6 +669,7 @@ export async function runBimSourceSync(
     run: ctx,
     settings,
     startedAt,
+    callOptions,
   };
   const runStep = async (step: BimSourceSyncStep): Promise<void> => {
     if (mustStop('steps')) {

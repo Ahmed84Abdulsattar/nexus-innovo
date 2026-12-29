@@ -1,3 +1,4 @@
+import type { SourceModelVersionDetail } from '../../src/model-source-connector.js';
 /**
  * SYNTHETIC answers shaped like the Autodesk Platform Services Data Management API (JSON:API documents: hubs,
  * projects, top folders, folder contents, item versions), as the phase 2 research describes it (05 section 8.6a).
@@ -35,7 +36,16 @@ export interface AutodeskShapedFixture {
   versionsByItem: Record<string, AutodeskDocument>;
   /** The stored bytes of a version, keyed by the version id, as text. */
   bytesByVersion: Record<string, string>;
+  /**
+   * What is inside a version (P2-39), keyed by the version id, in the source-neutral form a connector returns. A
+   * version with no entry has not been converted by the source. The Autodesk shapes behind it (the manifest and
+   * `AECModelData.json`) are in `autodesk-viewer.ts`, and the real connector's mapping is tested on those.
+   */
+  detailByVersion?: Record<string, SyntheticVersionDetail>;
 }
+
+/** `SourceModelVersionDetail` without the request count, which the synthetic connector fills in. */
+export type SyntheticVersionDetail = Omit<SourceModelVersionDetail, 'attempts'>;
 
 const doc = (data: AutodeskResource[], next?: string): AutodeskDocument => ({
   jsonapi: { version: '1.0' },

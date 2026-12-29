@@ -244,6 +244,17 @@ const envSchema = z
      * is set to compress them instead (Q580): one place compresses, never both.
      */
     RESPONSE_COMPRESSION: z.preprocess(blankToUndefined, z.enum(['on', 'off']).default('on')),
+    /**
+     * The longest a CSV export may take to send, in seconds (export-send-limit.ts). The largest export is
+     * 50,000 rows of about 250 bytes, 12.5 MB: 100 seconds at 1 Mbit/s uncompressed. The default of 230 s still
+     * finishes at about 435 kbit/s. It must stay below the request timeout of the ingress (believed to be about
+     * 240 s on Azure Container Apps, to be confirmed on the first deploy), so a cut always comes from Nexus,
+     * with its log line (docs/04, Q580).
+     */
+    EXPORT_MAX_SEND_SECONDS: z.preprocess(
+      blankToUndefined,
+      z.coerce.number().int().min(10).max(3600).default(230),
+    ),
     // Whitespace-only counts as unset, so it cannot satisfy the required-outside-local check.
     TRUST_PROXY: z.preprocess(
       (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
@@ -501,6 +512,10 @@ export interface AppConfig {
         managedIdentityClientId: string | undefined;
       }
     | undefined;
+  explorer: {
+    /** The longest a CSV export may take to send (`EXPORT_MAX_SEND_SECONDS`, default 230). */
+    exportMaxSendSeconds: number;
+  };
   arcgis: {
     /** A credential (referrer-restricted, but still): never log it. Undefined when not configured. */
     apiKey: string | undefined;
@@ -602,6 +617,7 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
             connectionString: telemetryString.connectionString,
             managedIdentityClientId: e.AZURE_CLIENT_ID?.toLowerCase(),
           },
+    explorer: { exportMaxSendSeconds: e.EXPORT_MAX_SEND_SECONDS },
     arcgis: {
       apiKey: e.ARCGIS_API_KEY,
       buildingShapes: {
