@@ -3,6 +3,8 @@ packages:
   - packages/*
   - packages/connectors/*
   - db
+  # tools/ is NOT here on purpose: a developer tool is a project of its own, with its own lockfile, so no
+  # install of the product can ever resolve or build it (P2-60, P2-40b).
 
 # A version must be 7 days old (in minutes) before pnpm takes it into the lockfile (security review M2).
 # Renovate waits 7 days too, but its monthly refresh of the lockfile and a developer's `pnpm update` do not

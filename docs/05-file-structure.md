@@ -7,7 +7,7 @@ nexus/
 ├── CLAUDE.md                         # rules for every agent (short); points to docs/
 ├── README.md                         # how to run locally
 ├── package.json                      # root scripts: dev, build, lint, test, typecheck, db:*
-├── pnpm-workspace.yaml               # apps/*, packages/*
+├── pnpm-workspace.yaml               # apps/*, packages/*, packages/connectors/*, db (never tools/)
 ├── turbo.json
 ├── tsconfig.base.json                # strict TS settings shared by all packages
 ├── eslint.config.js
@@ -31,6 +31,7 @@ nexus/
 │   ├── workflows/
 │   │   ├── ci.yml                    # lint, typecheck, test, build, contract tests on every PR; secret scan, `pnpm audit`, actionlint
 │   │   ├── e2e.yml                   # the three Playwright suites of apps/web on every PR and push to main (mock, nav, real API in three shards; docs/14)
+│   │   ├── model-bench.yml           # P2-60: route B smoke of tools/model-bench on PRs that touch it; the measurement by hand. No secret
 │   │   ├── deploy-dev.yml            # build, scan and release to dev (by hand until three releases by hand went well, Q290)
 │   │   ├── deploy-prod.yml           # promotes the digests of a dev release; manual approval (ADR 0008)
 │   │   ├── build-web.yml             # reusable: web build for one environment, no Azure rights
@@ -355,9 +356,24 @@ nexus/
 │   │                                 # later: frontDoor (only after Q20)
 │   └── env/                          # dev.bicepparam, prod.bicepparam (two cloud environments, ADR 0008)
 │
-└── tests/
-    ├── load/                         # k6 scripts: api-1000-users.js, worker-5000-assets
-    └── contract/                     # DATOMS contract checks (run against live API in CI on schedule)
+├── tests/
+│   ├── load/                         # k6 scripts: api-1000-users.js, worker-5000-assets
+│   └── contract/                     # DATOMS contract checks (run against live API in CI on schedule)
+│
+└── tools/                            # developer tools. Each is a project of its own, OUTSIDE the pnpm workspace, with its own lockfile.
+    │                                 # NEVER deployed, in no image, and nothing in apps/, packages/ or db/ may depend on one
+    └── model-bench/                  # P2-60, @nexus/model-bench: the model route bake-off (docs/proposals/phase2/model-route-bakeoff.md).
+        │                             # Shows one building through the Autodesk viewer (route A) and through That Open Fragments
+        │                             # (route B) and measures both the same way. Port 8790. models/ and out/ are git-ignored
+        ├── src/lib/                  # samples.ts (public samples and their licences), ifc-index.ts (the floor list), convert.ts (IFC to
+        │                             # Fragments), aps.ts (route A's one-time step: THE ONLY CODE WITH AN AUTODESK WRITE SCOPE, ADR 0025
+        │                             # decision 2, and the RVT to IFC spike), cert.ts (the HTTPS certificate, made at start, never written),
+        │                             # server.ts, proxy.ts (the link of every run, and its byte count per host), pixels.ts (the times read
+        │                             # from the screen), runner.ts, stats.ts, report.ts
+        ├── src/cli/                  # models:fetch, convert, aps:prepare, serve, bench, smoke (one file each)
+        ├── web/                      # the bench page: main.ts (shared controls), cut.ts (the floor cut rule of both routes),
+        │                             # route-a.ts (Autodesk viewer 7, the only file that uses Autodesk.*), route-b.ts (That Open Components)
+        └── test/                     # unit tests; fake-aps.ts (a fake Autodesk); dev-only.test.ts (nothing deployed depends on the bench)
 ```
 
 ## Frontend routes
@@ -393,4 +409,5 @@ nexus/
 | `db/**` | Backend developer | database |
 | `infra/**`, `.github/**` | Backend developer (until DevOps hire) | devops |
 | `packages/shared/**` | Both (PR needs both reviews) | any, with architect review |
+| `tools/**` | Backend developer (developer tools, never deployed) | general agent, with devops review |
 | `docs/**` | Both | architect |

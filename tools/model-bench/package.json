@@ -1,0 +1,40 @@
+{
+  "name": "@nexus/model-bench",
+  "version": "0.0.0",
+  "private": true,
+  "description": "P2-60: the model route bake-off. A developer tool that shows one building through the Autodesk viewer (route A) and through That Open Fragments (route B) and measures both the same way. Never deployed, never in an image.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && vite build",
+    "lint": "eslint -c eslint.bench.config.js .",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "models:fetch": "tsc -p tsconfig.build.json && node .cli-build/src/cli/fetch-models.js",
+    "convert": "tsc -p tsconfig.build.json && node .cli-build/src/cli/convert.js",
+    "aps:prepare": "tsc -p tsconfig.build.json && node .cli-build/src/cli/aps-prepare.js",
+    "aps:ifc-export": "tsc -p tsconfig.build.json && node .cli-build/src/cli/aps-ifc-export.js",
+    "serve": "pnpm run build && node .cli-build/src/cli/serve.js",
+    "bench": "pnpm run build && node .cli-build/src/cli/bench.js",
+    "smoke": "pnpm run build && node .cli-build/src/cli/smoke.js"
+  },
+  "dependencies": {
+    "@thatopen/components": "3.6.1",
+    "@thatopen/fragments": "3.6.2",
+    "camera-controls": "3.1.2",
+    "three": "0.187.0",
+    "web-ifc": "0.0.81"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@playwright/test": "1.64.0",
+    "@types/node": "22.20.5",
+    "@types/three": "0.187.0",
+    "eslint": "9.39.5",
+    "globals": "17.13.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.71.1",
+    "vite": "7.3.8",
+    "vitest": "4.1.12"
+  },
+  "packageManager": "pnpm@12.10.1"
+}

@@ -24,3 +24,7 @@ tests/load/worker-5000-assets/out
 packages/datoms-client/.cli-build/
 # Playwright run results (gitignored)
 apps/web/e2e/results/
+# Model bench (P2-60): CLI build output, downloaded samples and results (all gitignored)
+tools/model-bench/.cli-build/
+tools/model-bench/models/
+tools/model-bench/out/

@@ -227,22 +227,36 @@ describe('no code path can start a conversion at Autodesk', { timeout: 60_000 },
  */
 describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_000 }, () => {
   const NAME = 'model-bench';
-  /** Where what runs, ships and deploys lives. */
-  const SHIPS = /^(apps|packages|db|infra|\.github)\//;
+  /**
+   * Where what runs, ships and deploys lives: the folders, and the root files that start a script, a build or a
+   * container. A root script that started the bench would make it one command away from every developer's
+   * product checkout, with the product's environment.
+   */
+  const SHIPS =
+    /^((apps|packages|db|infra|\.github|scripts)\/|package\.json$|turbo\.json$|docker-compose[^/]*\.ya?ml$)/;
+  /** The tools folder as a path part in a Dockerfile: `COPY tools ./tools`, `./tools/x`, a line that ends in it. */
+  const TOOLS_IN_DOCKERFILE = /(^|[\s/])tools(\/|\s|$)/m;
   const isDockerfile = (name: string): boolean => /(^|\/)Dockerfile[^/]*$/.test(name);
   /** A quoted text that reaches into the tools folder: `../../tools/x`, `tools/x`, `/repo/tools/…`. */
   const INTO_TOOLS = /['"`]([^'"`\n]*\/)?tools\/[^'"`\n]*['"`]/;
   /**
    * Files that name the folder to keep it out: this file, and the lint boundary test (a made-up `tools/…` path).
-   * When P2-60's own CI workflow for the bench lives in `.github/`, it is listed here, alone, with that reason.
-   * infra/scripts/release-checks.test.mjs (P2-SYNC-MAIN): the ops test holds a copy of every allow-list of the
+   *
+   * And ONE workflow, P2-60's own: `.github/workflows/model-bench.yml`. It is the bench's CI (its typecheck, its
+   * unit tests, a smoke run and a by-hand measurement of route B on public samples). The bench is outside the
+   * workspace, so no other workflow checks it. It installs only the bench's own lockfile, has no `secrets.`
+   * reference (the test below keeps it so), deploys nothing and builds no image.
+   *
+   * And infra/scripts/release-checks.test.mjs (P2-SYNC-MAIN): the ops test holds a copy of every allow-list of the
    * secret scan (.gitleaks.toml), and one list names a test file of the bench (a made-up model id). It names the
    * file to pin that list to it; it imports nothing from the folder, and the ops tests ship nowhere.
    */
+  const BENCH_WORKFLOW = '.github/workflows/model-bench.yml';
   const KEEPERS = new Set([
     'packages/config/test/no-conversion.guard.test.ts',
     'packages/config/test/boundaries.test.ts',
     'infra/scripts/release-checks.test.mjs',
+    BENCH_WORKFLOW,
   ]);
 
   it('the exception is one exact folder: a sibling path or a folder of the same name elsewhere still fails', () => {
@@ -282,10 +296,16 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
     expect(ignored.filter((line) => /^!.*tools/.test(line))).toEqual([]);
     const dockerfiles = all.filter(isDockerfile);
     expect(dockerfiles.length).toBeGreaterThanOrEqual(3);
-    expect(dockerfiles.filter((name) => /\btools\b/.test(read(name)))).toEqual([]);
+    for (const line of ['COPY tools ./tools', 'COPY ./tools/x /x', 'RUN ls tools', 'ADD tools']) {
+      expect(TOOLS_IN_DOCKERFILE.test(line), line).toBe(true);
+    }
+    for (const line of ['RUN apt-get install build-tools-x', 'RUN npm i devtools', '# no-tools']) {
+      expect(TOOLS_IN_DOCKERFILE.test(line), line).toBe(false);
+    }
+    expect(dockerfiles.filter((name) => TOOLS_IN_DOCKERFILE.test(read(name)))).toEqual([]);
   });
 
-  it('its name is nowhere in the apps, the packages, the database, the templates, the workflows or a Dockerfile', () => {
+  it('its name is nowhere in the apps, the packages, the database, the templates, the scripts, the root manifests, the workflows or a Dockerfile', () => {
     const where = all.filter((name) => SHIPS.test(name) || isDockerfile(name));
     expect(where.length).toBeGreaterThan(500);
     expect(where).toEqual(
@@ -293,10 +313,32 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
         '.github/workflows/ci.yml',
         'infra/main.bicep',
         'apps/api/Dockerfile',
+        'package.json',
+        'turbo.json',
+        'docker-compose.yml',
+        'scripts/dev-local.mjs',
       ]),
     );
     const naming = where.filter((name) => !KEEPERS.has(name) && read(name).includes(NAME));
     expect(naming).toEqual([]);
+  });
+
+  it("the bench's own workflow, the one named exception in .github, holds no secret and deploys nothing", () => {
+    const workflow = read(BENCH_WORKFLOW);
+    expect(workflow).not.toMatch(/\$\{\{\s*secrets\./);
+    expect(workflow).not.toMatch(/\bAUTODESK_[A-Z0-9_]+|\bAPS_[A-Z0-9_]+\s*:/);
+    expect(workflow).not.toMatch(/docker|azure\/|az |deploy/i);
+    // It installs the bench's own lockfile only, never the product's.
+    expect(workflow).toMatch(/pnpm --dir tools\/model-bench install --frozen-lockfile/);
+    expect(workflow).not.toMatch(/^\s*-?\s*run:\s*pnpm install/m);
+    // Every checkout leaves no token behind in .git/config (review M2 of PR #25): the jobs push nothing.
+    const checkouts = workflow.match(/uses:\s*actions\/checkout@/g) ?? [];
+    const withoutToken =
+      workflow.match(
+        /uses:\s*actions\/checkout@[^\n]*\n(?:\s*#[^\n]*\n)*\s*with:\s*\n(?:\s+[\w-]+:[^\n]*\n)*?\s+persist-credentials:\s*false\b/g,
+      ) ?? [];
+    expect(checkouts.length).toBeGreaterThanOrEqual(2);
+    expect(withoutToken.length).toBe(checkouts.length);
   });
 
   it('no file of an app or a package imports from the tools folder, and none depends on it', () => {
@@ -337,8 +379,19 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
     const NEXUS_VARIABLE = /\bAUTODESK_[A-Z0-9_]+/;
     expect(NEXUS_VARIABLE.test('process.env.AUTODESK_CLIENT_SECRET')).toBe(true);
     expect(NEXUS_VARIABLE.test('process.env.APS_CLIENT_SECRET')).toBe(false);
-    // No file yet until P2-60 lands; the rule holds from its first file on.
-    const naming = all.filter((name) => isExcepted(name) && NEXUS_VARIABLE.test(read(name)));
-    expect(naming).toEqual([]);
+    // Code and configuration only (`CODE`), tests included: a sample model or a picture is never read as text.
+    const own = all.filter((name) => isExcepted(name) && CODE.test(name));
+    expect(own.length).toBeGreaterThan(20);
+    expect(own.filter((name) => NEXUS_VARIABLE.test(read(name)))).toEqual([]);
+  });
+
+  it('no sample model of the tooling can be committed: its model and result folders are git-ignored', () => {
+    const ignore = read('tools/model-bench/.gitignore').split(/\r?\n/);
+    for (const folder of ['models/', 'out/', '.cli-build/', 'dist/'])
+      expect(ignore).toContain(folder);
+    // And no model file is tracked or would be added, wherever it is put under the tooling.
+    const MODEL_FILE =
+      /\.(ifc|ifczip|ifcxml|frag|rvt|nwd|nwc|dwg|glb|gltf|svf2?|fbx|obj|skp|3dm)$/i;
+    expect(all.filter((name) => isExcepted(name) && MODEL_FILE.test(name))).toEqual([]);
   });
 });
