@@ -246,18 +246,33 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
    * unit tests, a smoke run and a by-hand measurement of route B on public samples). The bench is outside the
    * workspace, so no other workflow checks it. It installs only the bench's own lockfile, has no `secrets.`
    * reference (the test below keeps it so), deploys nothing and builds no image.
-   *
-   * And infra/scripts/release-checks.test.mjs (P2-SYNC-MAIN): the ops test holds a copy of every allow-list of the
-   * secret scan (.gitleaks.toml), and one list names a test file of the bench (a made-up model id). It names the
-   * file to pin that list to it; it imports nothing from the folder, and the ops tests ship nowhere.
    */
   const BENCH_WORKFLOW = '.github/workflows/model-bench.yml';
   const KEEPERS = new Set([
     'packages/config/test/no-conversion.guard.test.ts',
     'packages/config/test/boundaries.test.ts',
-    'infra/scripts/release-checks.test.mjs',
     BENCH_WORKFLOW,
   ]);
+  /**
+   * Exact texts that may name the bench in another file, each once, and nothing else of that file may (P2-SYNC-MAIN):
+   * - infra/scripts/release-checks.test.mjs holds a copy of every allow-list of the secret scan (.gitleaks.toml).
+   *   Two of them name a file of the bench by its exact path: a test file (a made-up model id) and its lockfile
+   *   (package checksums). The ops test imports nothing from the folder and ships nowhere.
+   * - weekly-scan.yml audits the bench's own lockfile every week. `pnpm audit` installs nothing and runs none of
+   *   the bench's code.
+   */
+  const NAMED: Readonly<Record<string, readonly string[]>> = {
+    'infra/scripts/release-checks.test.mjs': [
+      "['tools/model-bench/test/aps-hardening.test.ts'],",
+      "exact('tools/model-bench/pnpm-lock.yaml'),",
+    ],
+    '.github/workflows/weekly-scan.yml': [
+      'run: pnpm --dir tools/model-bench audit --audit-level=high\n',
+    ],
+  };
+  /** The file without its allowed texts. */
+  const unnamed = (name: string): string =>
+    (NAMED[name] ?? []).reduce((text, allowed) => text.split(allowed).join(''), read(name));
 
   it('the exception is one exact folder: a sibling path or a folder of the same name elsewhere still fails', () => {
     const orders =
@@ -319,8 +334,22 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
         'scripts/dev-local.mjs',
       ]),
     );
-    const naming = where.filter((name) => !KEEPERS.has(name) && read(name).includes(NAME));
+    const naming = where.filter((name) => !KEEPERS.has(name) && unnamed(name).includes(NAME));
     expect(naming).toEqual([]);
+  });
+
+  it('the texts allowed elsewhere are each in their file once: no more, and none gone', () => {
+    for (const [name, texts] of Object.entries(NAMED)) {
+      for (const text of texts) {
+        expect(read(name).split(text).length - 1, `${name}: ${text}`).toBe(1);
+        expect(text, text).toContain(NAME);
+      }
+    }
+    // A second mention next to an allowed one is still found.
+    const extra = `${NAMED['.github/workflows/weekly-scan.yml']?.[0] ?? ''}# see tools/model-bench\n`;
+    expect(extra.split(NAMED['.github/workflows/weekly-scan.yml']?.[0] ?? '-').join('')).toContain(
+      NAME,
+    );
   });
 
   it("the bench's own workflow, the one named exception in .github, holds no secret and deploys nothing", () => {
