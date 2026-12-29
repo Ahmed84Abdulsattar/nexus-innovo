@@ -296,13 +296,19 @@ const EVERY_NTH_FRAME = 1;
  * or when no frame at all arrived after the wait began: the page's heartbeat makes one every 50 ms, so a wait
  * without a frame says the recording stopped, not that the picture is quiet.
  */
-async function settled(pixels: PixelWatch, quietMs: number, maxMs: number): Promise<boolean> {
+async function settled(
+  pixels: PixelWatch,
+  quietMs: number,
+  maxMs: number,
+  flush: () => Promise<void>,
+): Promise<boolean> {
   const started = Date.now();
   // A browser without the recording: nothing to read, so only the wait itself.
   if (pixels.frames === 0) {
     await sleep(quietMs);
     return true;
   }
+  let flushedAt = 0;
   for (;;) {
     const alive = pixels.lastArrived > started;
     const quietSince = Math.max(pixels.lastChangeArrived, started);
@@ -315,6 +321,14 @@ async function settled(pixels: PixelWatch, quietMs: number, maxMs: number): Prom
       return true;
     }
     if (Date.now() - started > maxMs) return false;
+    // No frame for a while, though the page's heartbeat changes it 20 times a second: the browser is holding
+    // recorded frames back. Seen in software drawing, when a viewer draws a heavy picture without a pause: the
+    // frames (with their true times) came only when a screenshot was asked for. So ask for one.
+    if (Date.now() - pixels.lastArrived > 400 && Date.now() - flushedAt > 1000) {
+      await flush();
+      flushedAt = Date.now();
+      pixels.flushes += 1;
+    }
     await sleep(50);
   }
 }
@@ -359,6 +373,15 @@ async function measureOne(
   } catch {
     // A browser without the screencast: the pixel numbers stay "not measured".
   }
+  // Asks the browser for a small screenshot, only to make it hand over the frames it holds (see `settled`).
+  const flush = async () => {
+    await session
+      .send('Page.captureScreenshot', {
+        format: 'png',
+        clip: { x: 0, y: 0, width: 8, height: 8, scale: 1 },
+      })
+      .catch(() => undefined);
+  };
   const stopRecording = async () => {
     if (!recording) return;
     recording = false;
@@ -432,13 +455,15 @@ async function measureOne(
       .join(', ');
 
     // The viewer says it is done. The screen decides: wait until the picture has stopped changing.
-    const loadSettled = await settled(pixels, quietMs, 60_000);
+    const loadSettled = await settled(pixels, quietMs, 60_000, flush);
     if (recording) {
       const first = pixels.firstGeometry(place.origin);
       const drawn = first ? pixels.lastChange(first.at - 1) : null;
       metrics.pixelFirstMs = first ? first.at - place.origin : null;
       metrics.pixelDrawnMs = drawn === null ? null : drawn - place.origin;
       const notes = [`${pixels.frames} frames`];
+      if (pixels.flushes > 0)
+        notes.push(`the browser held frames back ${pixels.flushes} time(s) until asked`);
       if (pixels.unreadable > 0) notes.push(`${pixels.unreadable} unreadable`);
       if (!first) notes.push('the model never covered 2 % of the viewer area');
       else if (!first.emptyBefore) notes.push('no empty viewer frame was seen before the model');
@@ -478,7 +503,7 @@ async function measureOne(
       // The main cut number: clip and hide, no animation, read from the screen.
       const cut = await page.evaluate((index) => window.__bench.cutFloor(index, 0), floor);
       metrics.floorCutViewerMs = cut.ms;
-      const cutSettled = await settled(pixels, quietMs, 30_000);
+      const cutSettled = await settled(pixels, quietMs, 30_000, flush);
       if (recording) {
         const last = pixels.lastChange(cut.startEpochMs);
         metrics.floorCutMs = last === null ? null : last - cut.startEpochMs;
@@ -528,7 +553,7 @@ async function measureOne(
 
       // The second number: the same cut with the storeys above lifting away.
       if (options.animationMs > 0) {
-        await settled(pixels, quietMs, 30_000);
+        await settled(pixels, quietMs, 30_000, flush);
         const lift = await page.evaluate(([index, ms]) => window.__bench.cutFloor(index, ms), [
           floor,
           options.animationMs,

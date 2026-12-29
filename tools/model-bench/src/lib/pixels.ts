@@ -224,6 +224,8 @@ export class PixelWatch {
   lastChangeArrived = 0;
   /** When the newest frame of any kind arrived (this process's clock). 0 before the first. */
   lastArrived = 0;
+  /** How often the runner had to ask the browser for the frames it held back. */
+  flushes = 0;
   frames = 0;
   /** Frames that could not be read. More than a few means the numbers of this run are not to be used. */
   unreadable = 0;
