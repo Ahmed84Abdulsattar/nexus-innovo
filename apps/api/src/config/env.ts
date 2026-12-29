@@ -150,12 +150,14 @@ const envSchema = z
     RESPONSE_COMPRESSION: z.preprocess(blankToUndefined, z.enum(['on', 'off']).default('on')),
     /**
      * The longest a CSV export may take to send, in seconds (export-send-limit.ts). The largest export is
-     * 50,000 rows of about 250 bytes, 12.5 MB: 100 seconds at 1 Mbit/s uncompressed. The default leaves six
-     * times that. Keep the idle timeout of anything in front of the API at or above it (Q580).
+     * 50,000 rows of about 250 bytes, 12.5 MB: 100 seconds at 1 Mbit/s uncompressed. The default of 230 s still
+     * finishes at about 435 kbit/s. It must stay below the request timeout of the ingress (believed to be about
+     * 240 s on Azure Container Apps, to be confirmed on the first deploy), so a cut always comes from Nexus,
+     * with its log line (docs/04, Q580).
      */
     EXPORT_MAX_SEND_SECONDS: z.preprocess(
       blankToUndefined,
-      z.coerce.number().int().min(10).max(3600).default(600),
+      z.coerce.number().int().min(10).max(3600).default(230),
     ),
     // Whitespace-only counts as unset, so it cannot satisfy the required-outside-local check.
     TRUST_PROXY: z.preprocess(
@@ -320,7 +322,7 @@ export interface AppConfig {
     rateLimit: { userPerMinute: number; ipPerMinute: number };
   };
   explorer: {
-    /** The longest a CSV export may take to send (`EXPORT_MAX_SEND_SECONDS`, default 600). */
+    /** The longest a CSV export may take to send (`EXPORT_MAX_SEND_SECONDS`, default 230). */
     exportMaxSendSeconds: number;
   };
   arcgis: {

@@ -212,11 +212,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('CSV export: client abort (S
             expect(res.complete).toBe(false);
           }
 
-          // One line: the user's id and the limit. Nothing of the query.
+          // One line: the user's id, the limit and the bytes sent. Nothing of the query.
           const lines = cutLines(warn);
           expect(lines).toHaveLength(1);
           expect(lines[0]).toContain(`user=${me}`);
           expect(lines[0]).toContain('after_ms=400');
+          expect(lines[0]).toMatch(/ sent_bytes=\d+:/);
           expect(lines[0]).not.toContain(asset);
           expect(lines[0]).not.toMatch(/p[0-7]|5m|previous_period/);
         } finally {
@@ -243,8 +244,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('CSV export: client abort (S
       const sendLimit = fx.app.get(ExportSendLimit, { strict: false });
       const before = sendLimit.maxSendMs;
       const warn = vi.spyOn(Logger.prototype, 'warn');
-      // Long enough for the whole file on a slow CI machine, short enough to wait past it below.
-      sendLimit.maxSendMs = 4_000;
+      // About 8 MB over loopback takes well under 1 s, so 2 s is enough on a slow CI machine and short enough to
+      // wait past below.
+      sendLimit.maxSendMs = 2_000;
       try {
         const res = await send(bigBody(), undefined);
         const chunks: Buffer[] = [];
@@ -260,7 +262,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('CSV export: client abort (S
         // The file ends with a whole row.
         expect(bytes.subarray(-2).toString()).toBe('\r\n');
         // Past the limit: the timer was cleared when the response closed, so nothing is cut and nothing logged.
-        await new Promise((r) => setTimeout(r, 4_500));
+        await new Promise((r) => setTimeout(r, 2_500));
         expect(cutLines(warn)).toEqual([]);
         expect(slotTaken()).toBe(false);
       } finally {
