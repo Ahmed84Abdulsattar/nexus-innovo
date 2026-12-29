@@ -264,10 +264,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('open visibility (ADR 0024)'
             payload: {},
             headers: { authorization: `Bearer ${p.token}` },
           });
-          if (res.statusCode !== 403) notRefused.push(`${method} ${urlOf(h)}`);
+          if (res.statusCode !== 403) notRefused.push(`${method} ${h.path.replace(/^\/v1/, '')}`);
         }
         expect(checked, p.key).toBeGreaterThan(12);
-        expect(notRefused, p.key).toEqual(['POST /v1/data-issues']);
+        // Model access (P2-38) is a read made with POST: it needs `project.read`, which everyone holds
+        // (ADR 0024), and it writes nothing in Nexus.
+        expect(notRefused.sort(), p.key).toEqual([
+          'POST /data-issues',
+          'POST /projects/:projectId/models/:modelId/access',
+        ]);
       }
       // And it wrote nothing: an empty report does not pass validation.
       const reports = await admin.query(`SELECT 1 FROM events.data_issue`);

@@ -19,11 +19,11 @@ const BUILT: readonly string[] = [
   '/v1/projects/{projectId}/buildings',
   '/v1/projects/{projectId}/models',
   '/v1/projects/{projectId}/zones',
+  // P2-38: the viewer token. A POST; the plan's 200 is "one of two forms", and both are in the built answer.
+  '/v1/projects/{projectId}/models/{modelId}/access',
 ];
 /** In the plan, not built yet, on purpose. A path here must NOT be in openapi.json; the task that builds it moves it. */
 const NOT_BUILT_YET: readonly string[] = [
-  // P2-38: the viewer token.
-  '/v1/projects/{projectId}/models/{modelId}/access',
   // Waits for P2-43 (ADR 0026).
   '/v1/projects/{projectId}/models/{modelId}/element-links',
 ];
@@ -182,7 +182,7 @@ describe('built phase 2 routes against docs/proposals/phase2/openapi-phase2.yaml
     );
   });
 
-  it.each(BUILT)("GET %s: the operation and the form of its answer are the plan's", (path) => {
+  it.each(BUILT)("%s: the operation and the form of its answer are the plan's", (path) => {
     const mine = built.paths[path];
     const theirs = plan.paths[path];
     expect(theirs, 'the path is in the plan').toBeDefined();
