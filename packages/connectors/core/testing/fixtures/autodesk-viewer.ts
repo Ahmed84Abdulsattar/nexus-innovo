@@ -4,7 +4,8 @@
  *   `AECModelData.json`;
  * - `AECModelData.json` itself, the level list of a Revit model;
  * - a two-legged TOKEN answer;
- * - a 429 answer with `Retry-After`.
+ * - a 429 answer with `Retry-After`;
+ * - a manifest whose conversion FAILED at Autodesk, and the 404 of a version that has NO manifest (P2-40 part 2).
  *
  * Made up for tests: Autodesk sent none of it, and every id, URN, name and token is invented. The shapes follow the
  * phase 2 research (`08-autodesk-viewer-drawings-captures.md`), and they are checked against real Autodesk in the
@@ -250,6 +251,52 @@ export const AUTODESK_SHAPED_MANIFEST_IN_PROGRESS: AutodeskManifest = {
       children: [],
     },
   ],
+};
+
+/**
+ * A manifest of a file whose conversion FAILED at Autodesk (its own conversion: Nexus ordered none). Nothing can be
+ * shown, and Nexus does not ask for it again in another way or order a new one: the version stays not current.
+ * `messages` is Autodesk's own text about the failure; Nexus never shows it and never stores it.
+ */
+export const AUTODESK_SHAPED_MANIFEST_FAILED: AutodeskManifest & {
+  derivatives: (AutodeskManifest['derivatives'][number] & {
+    messages: { type: string; code: string; message: string }[];
+  })[];
+} = {
+  ...AUTODESK_SHAPED_MANIFEST,
+  status: 'failed',
+  progress: 'complete',
+  hasThumbnail: 'false',
+  derivatives: [
+    {
+      name: 'Synthetic Tower.rvt',
+      outputType: 'svf2',
+      status: 'failed',
+      progress: 'complete',
+      hasThumbnail: 'false',
+      messages: [
+        {
+          type: 'error',
+          code: 'SYNTHETIC-CONVERSION-FAILED',
+          message: 'Synthetic: the conversion failed.',
+        },
+      ],
+      children: [],
+    },
+  ],
+};
+
+/**
+ * The answer for a version that has NO manifest: Autodesk never converted it. A fake gives this for the manifest
+ * address. Nexus reads it as "no viewable yet" and waits; it never orders a conversion to make one.
+ */
+export const AUTODESK_SHAPED_MANIFEST_NOT_FOUND: AutodeskHttpAnswer = {
+  status: 404,
+  headers: { 'Content-Type': 'application/json' },
+  body: {
+    developerMessage: 'Synthetic: the requested resource does not exist.',
+    errorCode: 'SYNTHETIC-404',
+  },
 };
 
 const level = (

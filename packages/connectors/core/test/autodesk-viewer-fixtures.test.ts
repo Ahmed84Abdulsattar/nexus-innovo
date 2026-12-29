@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   AUTODESK_SHAPED_AEC_MODEL_DATA,
   AUTODESK_SHAPED_MANIFEST,
+  AUTODESK_SHAPED_MANIFEST_FAILED,
   AUTODESK_SHAPED_MANIFEST_IN_PROGRESS,
+  AUTODESK_SHAPED_MANIFEST_NOT_FOUND,
   AUTODESK_SHAPED_RATE_LIMITED,
   AUTODESK_SHAPED_TOKEN_ANSWER,
   AUTODESK_VIEWER_IDS,
@@ -76,6 +78,41 @@ describe('the synthetic Autodesk viewer fixtures (P2-40)', () => {
     for (const derivative of AUTODESK_SHAPED_MANIFEST_IN_PROGRESS.derivatives) {
       expect(derivative.status).toBe('inprogress');
       expect(derivative.children).toEqual([]);
+    }
+  });
+
+  it('a failed manifest is of the same file, shows nothing, and carries only the text of Autodesk', () => {
+    expect(AUTODESK_SHAPED_MANIFEST_FAILED.status).toBe('failed');
+    // The same file version as the finished one: a test can swap one for the other.
+    expect(AUTODESK_SHAPED_MANIFEST_FAILED.urn).toBe(AUTODESK_SHAPED_MANIFEST.urn);
+    expect(AUTODESK_SHAPED_MANIFEST_FAILED.region).toBe(AUTODESK_SHAPED_MANIFEST.region);
+    expect(AUTODESK_SHAPED_MANIFEST_FAILED.derivatives).toHaveLength(1);
+    for (const derivative of AUTODESK_SHAPED_MANIFEST_FAILED.derivatives) {
+      expect(derivative.status).toBe('failed');
+      expect(derivative.children).toEqual([]);
+      expect(derivative.messages.map((m) => m.type)).toEqual(['error']);
+      // Marked, so a test can look for Autodesk's text in an answer or a log of Nexus.
+      expect(derivative.messages[0]?.code).toMatch(/^SYNTHETIC-/);
+    }
+  });
+
+  it('a version with no manifest is a 404 with a marked body', () => {
+    expect(AUTODESK_SHAPED_MANIFEST_NOT_FOUND.status).toBe(404);
+    expect(JSON.stringify(AUTODESK_SHAPED_MANIFEST_NOT_FOUND.body)).toContain('SYNTHETIC-404');
+  });
+
+  it('no manifest fixture names a job, an output to make or a write: they are answers of a read', () => {
+    for (const fixture of [
+      AUTODESK_SHAPED_MANIFEST,
+      AUTODESK_SHAPED_MANIFEST_IN_PROGRESS,
+      AUTODESK_SHAPED_MANIFEST_FAILED,
+      AUTODESK_SHAPED_MANIFEST_NOT_FOUND,
+    ]) {
+      const keys = [...keysOf(fixture)].map((key) => key.toLowerCase());
+      // The keys of a job order (the body of the conversion call), which no fixture and no code of Nexus has.
+      for (const key of ['input', 'output', 'formats', 'destination', 'acceptedjobs', 'result']) {
+        expect(keys, key).not.toContain(key);
+      }
     }
   });
 
