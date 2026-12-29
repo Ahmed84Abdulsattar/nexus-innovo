@@ -124,6 +124,10 @@ export async function createRouteA(
   let hiddenDbIds: number[] = [];
   let home: { position: Av; target: Av } | null = null;
   let treeReady: Promise<Av> | null = null;
+  /** How the camera was framed, for the results (review H2). */
+  let cameraNote = 'not framed yet';
+  /** What the levels extension put into the viewer area, for the pixel check (Q559 item 13). */
+  let levelsOverlay = 'not loaded (the floor list is storeys.json)';
 
   const emea = (entry.region ?? 'US').toUpperCase() !== 'US';
   const svf2 = (entry.format ?? 'svf2').toLowerCase() !== 'svf';
@@ -226,6 +230,8 @@ export async function createRouteA(
       edges: read('edgeRendering'),
       progressive: `${read('progressiveRendering')} for the load, off for the orbit`,
       background: `#${VIEWER_BACKGROUND.hex.toString(16)}`,
+      camera: cameraNote,
+      levelsOverlay,
     };
   }
 
@@ -313,22 +319,61 @@ export async function createRouteA(
     // Loading a model can bring its own light preset, and a preset brings its own background.
     applyQuality();
 
+    // FRAMED NOW, BEFORE THE GEOMETRY STREAMS IN (review H2): the model's box is known when the document node
+    // is loaded, and route B frames before its first tile too. Framing after the load would make route A's
+    // first pictures a different view, and its "drawn" moment would include a camera jump.
+    readCoordinates();
+    frameWholeModel();
+    const framedBox = boxOf();
+    const framedView = viewOf();
+    cameraNote =
+      'framed from the model box when loadDocumentNode resolved, before the geometry streamed';
+
     await orFail(
       within(geometryLoaded, LOAD_TIMEOUT_MS, 'Autodesk did not finish loading in time.'),
     );
     applyQuality();
     first('GEOMETRY_LOADED_EVENT');
+    // Framed again only when it must be, and the result says why: the box grew while the geometry came in, or
+    // the viewer moved the camera by itself (to check at the first real run, Q559 item 14).
+    readCoordinates();
+    const why: string[] = [];
+    if (!sameNumbers(framedBox, boxOf(), framedBox.scale)) why.push('the model box changed');
+    if (!sameNumbers(framedView, viewOf(), framedBox.scale))
+      why.push('the viewer moved the camera itself');
+    if (why.length > 0) {
+      frameWholeModel();
+      cameraNote = `framed before the geometry, and FRAMED AGAIN after GEOMETRY_LOADED_EVENT: ${why.join('; ')}`;
+      host.log(`route A camera: ${cameraNote}`);
+    }
     await drawn();
     host.mark('model-loaded', 'GEOMETRY_LOADED_EVENT and a complete frame');
 
-    readCoordinates();
     await readLevels(doc);
-    frameWholeModel();
     home = {
       position: viewer.navigation.getPosition().clone(),
       target: viewer.navigation.getTarget().clone(),
     };
     host.mark('floors-ready', indexed ? 'storeys.json, cut plane' : 'Autodesk.AEC.LevelsExtension');
+  }
+
+  /** The model box as numbers, and its diagonal as the scale of "the same". */
+  function boxOf(): { values: number[]; scale: number } {
+    const box = model.getBoundingBox();
+    const values = [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z].map(Number);
+    return { values, scale: Math.max(boxSize(box, new THREE.Vector3()).length(), 1) };
+  }
+
+  /** The camera's position and target as numbers. */
+  function viewOf(): { values: number[] } {
+    const p = viewer.navigation.getPosition();
+    const t = viewer.navigation.getTarget();
+    return { values: [p.x, p.y, p.z, t.x, t.y, t.z].map(Number) };
+  }
+
+  /** Equal to 1 % of the model's size: a box that grew by a rounding error is the same box. */
+  function sameNumbers(a: { values: number[] }, b: { values: number[] }, scale: number): boolean {
+    return a.values.every((value, i) => Math.abs(value - (b.values[i] ?? NaN)) <= scale * 0.01);
   }
 
   function readCoordinates(): void {
@@ -356,9 +401,19 @@ export async function createRouteA(
     // A model that Autodesk converted from Revit carries its levels: ask the levels extension for them.
     try {
       await doc.downloadAecModelData?.();
+      // Q559 item 13: the extension must draw nothing over the viewer area (no floor selector, no level plane),
+      // or the pixel check would take it for geometry. What it adds to the viewer's element is counted here.
+      const before = host.container.querySelectorAll('*').length;
       const extension = await viewer.loadExtension('Autodesk.AEC.LevelsExtension', {
         doNotCreateUI: true,
       });
+      await frames(2);
+      const added = host.container.querySelectorAll('*').length - before;
+      levelsOverlay =
+        added === 0
+          ? 'loaded; it added no element to the viewer area'
+          : `loaded; IT ADDED ${added} ELEMENT(S) TO THE VIEWER AREA: check the frames before trusting the pixel check (Q559)`;
+      host.log(`route A levels extension: ${levelsOverlay}`);
       const floors: Av[] = extension?.floorSelector?.floorData ?? [];
       // TO CHECK AT THE FIRST REAL RUN (Q559): `zMin` is taken as a height in the viewer's own coordinates,
       // that is, with the global offset already taken off. If the levels come out shifted by the offset, it is not.

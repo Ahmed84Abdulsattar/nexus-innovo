@@ -18,6 +18,13 @@ import { Transform, type TransformCallback } from 'node:stream';
  *   the page, its workers or a WebSocket asked for). What the page itself saw (DevTools) is kept as a second
  *   opinion only: it misses what workers load.
  *
+ * - THE LOCAL ORIGIN IS NOT ON THIS MACHINE IN THE PRODUCT. Route B's files come from the bench's own server on
+ *   localhost; in the product they would come from Nexus in Azure UAE North. So a connection to localhost gets
+ *   `originRttMs` more round trip than the profile's (default 20 ms, an ESTIMATE until a real round trip from a
+ *   site to UAE North is measured: Q550). Route A's connections go to Autodesk over the real internet, so they
+ *   already pay the real distance on top of the profile: that asymmetry is written into every result and into
+ *   the report (section 4, fairness note 11).
+ *
  * It listens on 127.0.0.1 and lives for one measurement run.
  */
 
@@ -29,15 +36,34 @@ export interface NetworkProfile {
   rttMs: number;
 }
 
+/** The extra round trip of the local origin (route B), standing in for Nexus in Azure UAE North. An estimate. */
+export const DEFAULT_ORIGIN_RTT_MS = 20;
+
+export interface ProxyOptions {
+  /** Added to the profile's round trip for connections to this machine (`localhost`, `127.0.0.1`, `::1`). */
+  originRttMs?: number;
+}
+
+/** A host of this machine: the bench's own server, which stands in for Nexus. */
+export function isLocalHost(host: string): boolean {
+  const name = host.replace(/^\[|\]$/g, '').toLowerCase();
+  return name === 'localhost' || name === '::1' || /^127\./.test(name);
+}
+
 const SLICE_BYTES = 8 * 1024;
 
-/** One shared budget: `take(bytes)` resolves when those bytes may pass. */
-class RateLimit {
+/** One shared budget: `take(bytes)` resolves when those bytes may pass. Exported for its test. */
+export class RateLimit {
   #nextFree = 0;
   readonly #msPerByte: number;
 
   constructor(bitsPerSecond: number) {
     this.#msPerByte = 8000 / bitsPerSecond;
+  }
+
+  /** Forgets the bytes still queued from an earlier run, so a new run starts with an empty link. */
+  reset(): void {
+    this.#nextFree = 0;
   }
 
   take(bytes: number): Promise<void> {
@@ -76,6 +102,8 @@ class Shaper extends Transform {
       const wait = release - performance.now();
       if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
       for (let offset = 0; offset < chunk.length; offset += SLICE_BYTES) {
+        // A closed connection takes no more of the shared budget: checked before and after the wait.
+        if (this.destroyed) return;
         const slice = chunk.subarray(offset, offset + SLICE_BYTES);
         await this.#limit.take(slice.length);
         if (this.destroyed) return;
@@ -100,16 +128,24 @@ export interface HostBytes {
 export interface ThrottlingProxy {
   /** `http://127.0.0.1:<port>`, for Chromium's `--proxy-server`. */
   url: string;
+  /** The extra round trip given to the local origin, in milliseconds. */
+  originRttMs: number;
   /** What has crossed since the last `resetUsage()`, by host. A copy. */
   usage(): Record<string, HostBytes>;
+  /** Starts a new count, and empties both rate limits of what an earlier run left queued. */
   resetUsage(): void;
   close(): Promise<void>;
 }
 
-export async function startThrottlingProxy(profile: NetworkProfile): Promise<ThrottlingProxy> {
+export async function startThrottlingProxy(
+  profile: NetworkProfile,
+  options: ProxyOptions = {},
+): Promise<ThrottlingProxy> {
   const down = new RateLimit(profile.downloadBps);
   const up = new RateLimit(profile.uploadBps);
-  const half = profile.rttMs / 2;
+  const originRttMs = Math.max(0, options.originRttMs ?? DEFAULT_ORIGIN_RTT_MS);
+  /** The round trip of a connection to this host: the profile's, plus the origin's for this machine. */
+  const rttOf = (host: string) => profile.rttMs + (isLocalHost(host) ? originRttMs : 0);
   let usage = new Map<string, HostBytes>();
   /** A counter for one direction of one host. It follows `resetUsage()`: an open connection keeps counting. */
   const counter = (host: string, direction: keyof HostBytes) => (bytes: number) => {
@@ -138,6 +174,7 @@ export async function startThrottlingProxy(profile: NetworkProfile): Promise<Thr
       return;
     }
     const hostKey = `${target.hostname}:${target.port || 80}`;
+    const half = rttOf(target.hostname) / 2;
     const headers = { ...req.headers };
     delete headers['proxy-connection'];
     const upstream = httpRequest(
@@ -164,6 +201,8 @@ export async function startThrottlingProxy(profile: NetworkProfile): Promise<Thr
   server.on('connect', (req, client: Socket, head: Buffer) => {
     const [host = '', port = '443'] = (req.url ?? '').split(':');
     const hostKey = `${host}:${port}`;
+    const rtt = rttOf(host);
+    const half = rtt / 2;
     const remote = connect(Number(port), host, () => {
       // The answer to CONNECT waits one round trip, as opening a connection does on a slow link.
       setTimeout(() => {
@@ -171,7 +210,7 @@ export async function startThrottlingProxy(profile: NetworkProfile): Promise<Thr
         if (head.length > 0) remote.write(head);
         client.pipe(new Shaper(up, half, counter(hostKey, 'up'))).pipe(remote);
         remote.pipe(new Shaper(down, half, counter(hostKey, 'down'))).pipe(client);
-      }, profile.rttMs);
+      }, rtt);
     });
     track(remote);
     remote.on('error', () => client.destroy());
@@ -188,9 +227,12 @@ export async function startThrottlingProxy(profile: NetworkProfile): Promise<Thr
   const port = typeof address === 'object' && address ? address.port : 0;
   return {
     url: `http://127.0.0.1:${port}`,
+    originRttMs,
     usage: () => Object.fromEntries([...usage].map(([host, bytes]) => [host, { ...bytes }])),
     resetUsage: () => {
       usage = new Map();
+      down.reset();
+      up.reset();
     },
     close: () =>
       new Promise<void>((resolve) => {

@@ -326,6 +326,14 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
     // It installs the bench's own lockfile only, never the product's.
     expect(workflow).toMatch(/pnpm --dir tools\/model-bench install --frozen-lockfile/);
     expect(workflow).not.toMatch(/^\s*-?\s*run:\s*pnpm install/m);
+    // Every checkout leaves no token behind in .git/config (review M2 of PR #25): the jobs push nothing.
+    const checkouts = workflow.match(/uses:\s*actions\/checkout@/g) ?? [];
+    const withoutToken =
+      workflow.match(
+        /uses:\s*actions\/checkout@[^\n]*\n(?:\s*#[^\n]*\n)*\s*with:\s*\n(?:\s+[\w-]+:[^\n]*\n)*?\s+persist-credentials:\s*false\b/g,
+      ) ?? [];
+    expect(checkouts.length).toBeGreaterThanOrEqual(2);
+    expect(withoutToken.length).toBe(checkouts.length);
   });
 
   it('no file of an app or a package imports from the tools folder, and none depends on it', () => {

@@ -7,9 +7,10 @@ name: model-bench
 # `secrets.` reference and must never get one.
 #
 # - smoke: on a pull request that touches the bench, when its code changes (opened, pushed to, reopened).
-#   It runs the typecheck and the unit tests, converts two public samples, opens each in headless Chromium through the bench's proxy and over
-#   HTTPS, and checks the marks, the pixel check, the byte count and the CPU slowdown of workers. A few
-#   minutes. A label put on the pull request does not run it again.
+#   It audits the bench's dependencies (high and critical advisories fail), runs its lint, typecheck and unit
+#   tests, converts two public samples, opens each in headless Chromium through the bench's proxy and over
+#   HTTPS (on the laptop profile cold and warm, and one mid-phone cold run), and checks the marks, the pixel
+#   check, that the viewer area never moved, the byte count and the CPU slowdown of workers. A few minutes. A label put on the pull request does not run it again.
 # - measure: by hand (workflow_dispatch), or on a pull request OF THIS REPOSITORY with the label
 #   `bench-measure` (when that label is put on, and on every push while it is there). Never for a pull
 #   request from a fork: a long job is not started by code nobody here has read. The full route B
@@ -54,6 +55,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        # The job pushes nothing: no token is left in .git/config for a later step to read.
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -64,9 +68,13 @@ jobs:
       - run: pnpm --dir tools/model-bench install --frozen-lockfile
       - name: Chromium for Playwright
         run: pnpm --dir tools/model-bench exec playwright install --with-deps chromium
+      # The bench's own lockfile is not in the product's audit: a high or critical advisory fails here.
+      - name: Audit the bench's dependencies
+        run: pnpm --dir tools/model-bench audit --audit-level=high
       # The bench is in no turbo run of the product, so its own checks run here.
-      - name: Typecheck and unit tests
+      - name: Lint, typecheck and unit tests
         run: |
+          pnpm --dir tools/model-bench lint
           pnpm --dir tools/model-bench typecheck
           pnpm --dir tools/model-bench test
       # A public sample (CC BY 4.0), pinned to a commit and a SHA-256 in tools/model-bench/src/lib/samples.ts.
@@ -102,6 +110,9 @@ jobs:
       BENCH_RUNS: ${{ inputs.runs || '5' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        # The job pushes nothing: no token is left in .git/config for a later step to read.
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:

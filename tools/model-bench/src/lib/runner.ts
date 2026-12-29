@@ -1,7 +1,13 @@
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
-import { chromium, type Browser, type BrowserContext, type CDPSession } from '@playwright/test';
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type CDPSession,
+  type Page,
+} from '@playwright/test';
 import { withoutApsVariables } from './aps.js';
 import { PixelWatch } from './pixels.js';
 import {
@@ -111,6 +117,17 @@ export interface RunMetrics {
   gpuRssBytes: number | null;
   orbitFps: number | null;
   orbitP95FrameMs: number | null;
+  /**
+   * Frames the recording took per second, from its first frame to its last (review L4). The browser makes a
+   * frame only when the page changed, so a viewer that draws more frames gives the recorder more work: the
+   * recording does not cost both routes the same, and this number says by how much they differ.
+   */
+  recordedFps: number | null;
+  /**
+   * Set when the viewer area (`#view`) changed size or place after the runner read where it is (review H1). The
+   * pixel check then read the wrong part of the frames, so the run is left out of the medians and counted.
+   */
+  viewChanged: string | null;
   /** Which signals the viewer's marks came from, the viewer's quality settings, and notes of the pixel check. */
   detail: Record<string, string>;
 }
@@ -148,6 +165,13 @@ export interface RunnerOptions {
   /** The storey to cut, by its name or its number in the floor list (0 is the lowest). The same on both routes. */
   floor?: string;
   /**
+   * The extra round trip of the local origin (route B), standing in for Nexus in Azure UAE North
+   * (`proxy.ts`, `DEFAULT_ORIGIN_RTT_MS` when not given). An estimate until it is measured from a site (Q550).
+   */
+  originRttMs?: number;
+  /** False: the cold runs only (the smoke check's mid-phone run). Default true. */
+  warm?: boolean;
+  /**
    * For the smoke check only: called at the end of a run with every frame the browser showed, so a failed
    * check can keep them for a person to look at. A measurement run does not set it.
    */
@@ -173,6 +197,8 @@ export interface BrowserInfo {
   headed: boolean;
   /** Present for a profile with a CPU slowdown. */
   throttle?: ThrottleCheck;
+  /** The extra round trip the local origin (route B) was given at the proxy, in milliseconds. */
+  originRttMs?: number;
 }
 
 /** Which kind of bytes a request carried. */
@@ -278,6 +304,8 @@ const emptyMetrics = (): RunMetrics => ({
   gpuRssBytes: null,
   orbitFps: null,
   orbitP95FrameMs: null,
+  recordedFps: null,
+  viewChanged: null,
   detail: {},
 });
 
@@ -403,12 +431,15 @@ async function measureOne(
       polling: 100,
     });
     // Where the viewer area is on the page, and when the navigation started on the clock the frames use.
+    // `readAt` and `px` are kept: at the end of the run the area must still be where it was read (review H1).
     const place = await page.evaluate<{
       origin: number;
       left: number;
       top: number;
       width: number;
       height: number;
+      readAt: number;
+      px: { left: number; top: number; width: number; height: number };
     }>(`(() => {
       const rect = document.getElementById('view').getBoundingClientRect();
       return {
@@ -417,6 +448,8 @@ async function measureOne(
         top: rect.top / innerHeight,
         width: rect.width / innerWidth,
         height: rect.height / innerHeight,
+        readAt: performance.now(),
+        px: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
       };
     })()`);
     pixels.setArea(place);
@@ -444,6 +477,8 @@ async function measureOne(
     metrics.detail['settings'] = Object.entries(state.settings)
       .map(([name, value]) => `${name}=${value}`)
       .join(', ');
+    // How the viewer framed the model, and whether it had to frame it again after the load (review H2).
+    if (state.settings['camera']) metrics.detail['camera'] = state.settings['camera'];
 
     // The viewer says it is done. The screen decides: wait until the picture has stopped changing.
     const loadSettled = await settled(pixels, quietMs, 60_000, flush);
@@ -532,7 +567,12 @@ async function measureOne(
       }
     }
 
-    // Recording frames costs the browser a little: it is off while frames are counted.
+    // Did the viewer area keep the size and place the pixel check used? (review H1)
+    metrics.viewChanged = await viewChangedSince(page, place.readAt, place.px);
+    if (metrics.viewChanged) metrics.detail['view'] = metrics.viewChanged;
+
+    // Recording frames costs the browser: it is off while the orbit's frames are counted.
+    metrics.recordedFps = pixels.framesPerSecond();
     await stopRecording();
     const orbit = await page.evaluate((ms) => window.__bench.orbit(ms), options.orbitMs);
     metrics.orbitFps = orbit.fps;
@@ -549,6 +589,32 @@ async function measureOne(
     .keepFrames?.(`${benchCase.modelId}-${benchCase.route}-${profile.id}`, pixels.kept)
     .catch(() => undefined);
   return { metrics, engine, error };
+}
+
+/**
+ * Whether the viewer area changed size (the page's ResizeObserver log, `__bench.viewSizes`) or place (read now)
+ * since the runner read it at `readAt`. A sentence for the result when it did; `null` when it did not.
+ */
+async function viewChangedSince(
+  page: Page,
+  readAt: number,
+  read: { left: number; top: number; width: number; height: number },
+): Promise<string | null> {
+  return page.evaluate<string | null>(`(() => {
+    const read = ${JSON.stringify(read)};
+    const readAt = ${JSON.stringify(readAt)};
+    const off = (a, b) => Math.abs(a - b) > 0.5;
+    const resized = (one) => off(one.width, read.width) || off(one.height, read.height);
+    const changes = (window.__bench.viewSizes || []).filter((one) => one.at >= readAt && resized(one));
+    const now = document.getElementById('view').getBoundingClientRect();
+    const moved = off(now.left, read.left) || off(now.top, read.top);
+    if (changes.length === 0 && !moved && !resized(now)) return null;
+    const size = (one) => Math.round(one.width) + '×' + Math.round(one.height);
+    return 'the viewer area changed after it was read: ' + size(read) + ' at ' + Math.round(read.left) + ',' +
+      Math.round(read.top) + ' became ' + size(now) + ' at ' + Math.round(now.left) + ',' + Math.round(now.top) +
+      ' (' + changes.length + ' size change(s), the first ' +
+      (changes[0] ? Math.round(changes[0].at - readAt) + ' ms after the read' : 'not seen') + ')';
+  })()`);
 }
 
 /**
@@ -891,7 +957,10 @@ export async function runProfile(
   cases: readonly BenchCase[],
   options: RunnerOptions,
 ): Promise<ProfileResult> {
-  const proxy = await startThrottlingProxy(profile.network);
+  const proxy = await startThrottlingProxy(
+    profile.network,
+    options.originRttMs === undefined ? {} : { originRttMs: options.originRttMs },
+  );
   const records: RunRecord[] = [];
   try {
     // What this machine's browser is, and whether its CPU slowdown reaches workers.
@@ -908,7 +977,12 @@ export async function runProfile(
         return String(extension ? gl.getParameter(extension.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
       })()`);
       await context.close();
-      info = { chromium: probe.version(), webglRenderer, headed: options.headed };
+      info = {
+        chromium: probe.version(),
+        webglRenderer,
+        headed: options.headed,
+        originRttMs: proxy.originRttMs,
+      };
       if (profile.cpuSlowdown > 1) {
         info.throttle = await checkCpuThrottle(probe, options.baseUrl, profile.cpuSlowdown);
         options.onProgress?.(
@@ -939,7 +1013,8 @@ export async function runProfile(
       const drawn = result.metrics.pixelDrawnMs ?? result.metrics.modelLoadedMs;
       options.onProgress?.(
         `  ${benchCase.modelId} · route ${benchCase.route.toUpperCase()} · ${profile.id} · ${cache} ${run}: ` +
-          (result.error ?? `drawn in ${drawn === null ? '—' : Math.round(drawn)} ms`),
+          (result.error ?? `drawn in ${drawn === null ? '—' : Math.round(drawn)} ms`) +
+          (result.metrics.viewChanged ? ` (LEFT OUT: ${result.metrics.viewChanged})` : ''),
       );
     };
     /** Run 1 in the given order, run 2 reversed, and so on. */
@@ -975,7 +1050,7 @@ export async function runProfile(
         }
       }
 
-      if (live.length === 0) continue;
+      if (live.length === 0 || options.warm === false) continue;
       const browser = await launch(options, proxy);
       try {
         const contexts = new Map<BenchCase, BrowserContext>();

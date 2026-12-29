@@ -452,6 +452,7 @@ export async function createRouteB(host: ViewerHost): Promise<BenchViewer> {
       edges: 'off',
       progressive: 'no: every frame is complete',
       background: `#${VIEWER_BACKGROUND.hex.toString(16)}`,
+      camera: 'framed from the model box before the first tile',
     };
   }
 

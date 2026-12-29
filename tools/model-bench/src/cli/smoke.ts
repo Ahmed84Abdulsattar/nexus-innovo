@@ -3,13 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { convertIfc, modelOutDir } from '../lib/convert.js';
 import { modelIdFromFile, RESULTS_DIR } from '../lib/paths.js';
-import {
-  checkCpuThrottle,
-  launch,
-  PROFILES,
-  runProfile,
-  type RunnerOptions,
-} from '../lib/runner.js';
+import { PROFILES, runProfile, type RunnerOptions } from '../lib/runner.js';
 import { resolveIfcArgument } from '../lib/samples-on-disk.js';
 import { startBenchServer } from '../lib/server.js';
 
@@ -21,9 +15,11 @@ import { startBenchServer } from '../lib/server.js';
  * - the three marks fire (`geometry-first-visible`, `model-loaded`, `floor-cut-done`);
  * - the pixel check sees the same things on the screen (first geometry, drawn, the cut);
  * - the proxy counted the bytes, and the warm load did not download the model again;
- * - the CPU slowdown really slows a worker (the busy-loop check);
- * - the orbit draws frames.
- * One cold load and one warm load, no numbers kept.
+ * - the busy-loop check of the CPU slowdown runs (whether a worker is slowed is reported, not required);
+ * - the orbit draws frames;
+ * - the viewer area kept its size and place for the whole run (review H1), which the MID-PHONE layout is where
+ *   it broke: so there is one mid-phone cold run as well.
+ * On the laptop, one cold load and one warm load; on the mid phone, one cold load. No numbers kept.
  */
 async function main(): Promise<void> {
   const target = process.argv[2];
@@ -50,7 +46,8 @@ async function main(): Promise<void> {
   const keptFrames = new Map<string, { at: number; png: Uint8Array }[]>();
   const server = await startBenchServer({ port: 0 });
   const profile = PROFILES['laptop'];
-  if (!profile) throw new Error('The laptop profile is missing.');
+  const phone = PROFILES['mid-phone'];
+  if (!profile || !phone) throw new Error('The laptop or the mid-phone profile is missing.');
   const options: RunnerOptions = {
     baseUrl: server.url,
     spkiSha256: server.spkiSha256,
@@ -69,28 +66,34 @@ async function main(): Promise<void> {
   };
   try {
     await server.prewarm();
-    const { info, records: runs } = await runProfile(profile, [{ modelId, route: 'b' }], options);
+    const { info, records: laptopRuns } = await runProfile(
+      profile,
+      [{ modelId, route: 'b' }],
+      options,
+    );
     console.log(`Chromium ${info.chromium}, WebGL: ${info.webglRenderer}`);
 
-    // The mid-phone profile slows the CPU four times. Does that reach a worker in this browser?
-    const browser = await launch(options, null);
-    try {
-      const check = await checkCpuThrottle(browser, server.url, 4);
-      console.log(
-        `  CPU slowdown 4×, busy loop: page ${check.pageRatio ?? '—'}×, worker ${check.workerRatio ?? '—'}× (${check.note})`,
-      );
+    // One mid-phone cold run: the narrow layout and the CPU slowdown. Its busy-loop check says whether the
+    // slowdown reaches a worker in this browser.
+    const phoneResult = await runProfile(phone, [{ modelId, route: 'b' }], {
+      ...options,
+      warm: false,
+    });
+    const check = phoneResult.info.throttle;
+    if (!check) {
+      problems.push('the mid-phone profile ran without its busy-loop check');
+    } else {
       if (check.pageRatio === null || check.pageRatio < 2.4)
         problems.push(`the CPU slowdown did not slow the page (${check.note})`);
       // Whether a worker is slowed is reported, not required: it is the browser's answer, written into every
       // result of a measurement (`BrowserInfo.throttle`). The check itself must have run.
       if (check.workerRatio === null)
         problems.push(`the worker busy-loop check did not run (${check.note})`);
-    } finally {
-      await browser.close();
     }
+    const runs = [...laptopRuns, ...phoneResult.records];
 
     for (const run of runs) {
-      const where = `${run.cache} run`;
+      const where = `${run.profile} ${run.cache} run`;
       const number = (value: number | null) => (value === null ? '—' : String(Math.round(value)));
       console.log(
         `  ${where}: screen: first ${number(run.pixelFirstMs)} ms, drawn ${number(run.pixelDrawnMs)} ms, ` +
@@ -131,12 +134,14 @@ async function main(): Promise<void> {
       ) {
         problems.push(`${where}: first geometry came after "loaded"`);
       }
+      if (run.viewChanged) problems.push(`${where}: ${run.viewChanged}`);
+      if (run.recordedFps === null) problems.push(`${where}: no frame rate of the recording`);
       if (run.bytesModel <= 0 && run.cache === 'cold')
         problems.push(`${where}: no model bytes were counted`);
       if (!run.orbitFps || run.orbitFps <= 0) problems.push(`${where}: the orbit drew no frames`);
     }
-    const cold = runs.find((run) => run.cache === 'cold');
-    const warm = runs.find((run) => run.cache === 'warm');
+    const cold = laptopRuns.find((run) => run.cache === 'cold');
+    const warm = laptopRuns.find((run) => run.cache === 'warm');
     if (cold && warm && warm.bytesModel >= cold.bytesModel) {
       problems.push('the warm run downloaded the model again: the cache headers do not work');
     }

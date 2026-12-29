@@ -16,3 +16,9 @@ dist/
 *.dwg
 *.glb
 *.gltf
+*.svf
+*.svf2
+*.fbx
+*.obj
+*.skp
+*.3dm

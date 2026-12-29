@@ -26,9 +26,19 @@ import { DOWNLOADS_DIR, isModelId, RESULTS_DIR } from '../lib/paths.js';
  * - Prints the result on standard output; the steps go to standard error. No credential, token or cookie is
  *   printed or written.
  */
+/**
+ * The value after `--name`. A value that starts with `--` is the next flag, not a value: `--id --confirm` must
+ * not take "--confirm" as the model id and then start the paid job without the confirmation (review N3).
+ */
 function flag(name: string): string | undefined {
   const index = process.argv.indexOf(`--${name}`);
-  return index >= 0 ? process.argv[index + 1] : undefined;
+  if (index < 0) return undefined;
+  const value = process.argv[index + 1];
+  if (value === undefined || value.startsWith('--')) {
+    console.error(`--${name} needs a value.`);
+    process.exit(2);
+  }
+  return value;
 }
 
 async function main(): Promise<void> {

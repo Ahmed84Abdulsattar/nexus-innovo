@@ -1,7 +1,13 @@
 import { createServer, request, type Server } from 'node:http';
 import { connect } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { startThrottlingProxy, type ThrottlingProxy } from '../src/lib/proxy.js';
+import {
+  DEFAULT_ORIGIN_RTT_MS,
+  isLocalHost,
+  RateLimit,
+  startThrottlingProxy,
+  type ThrottlingProxy,
+} from '../src/lib/proxy.js';
 
 const PAYLOAD = Buffer.alloc(100_000, 7);
 let origin: Server;
@@ -137,5 +143,73 @@ describe('the proxy every measurement run goes through', () => {
       req.end();
     });
     expect(status).toBe(400);
+  });
+
+  it('gives the local origin (route B) its extra round trip, 20 ms unless told otherwise', () => {
+    expect(DEFAULT_ORIGIN_RTT_MS).toBe(20);
+    expect(proxy.originRttMs).toBe(20);
+    for (const host of ['localhost', '127.0.0.1', '127.1.2.3', '::1', '[::1]', 'LOCALHOST'])
+      expect(isLocalHost(host), host).toBe(true);
+    for (const host of [
+      'developer.api.autodesk.com',
+      'cdn.derivative.autodesk.com',
+      '10.0.0.1',
+      'localhost.example',
+    ])
+      expect(isLocalHost(host), host).toBe(false);
+  });
+});
+
+describe('the local origin stands in for Nexus in Azure UAE North (review M1)', () => {
+  /** Milliseconds until the proxy answers a CONNECT to the local origin. */
+  async function connectTime(tunnel: ThrottlingProxy): Promise<number> {
+    const { hostname, port } = new URL(tunnel.url);
+    const start = performance.now();
+    await new Promise<void>((resolve, reject) => {
+      const socket = connect(Number(port), hostname, () => {
+        socket.write(`CONNECT 127.0.0.1:${originPort} HTTP/1.1\r\nHost: x\r\n\r\n`);
+      });
+      socket.on('data', () => {
+        socket.destroy();
+        resolve();
+      });
+      socket.on('error', reject);
+    });
+    return performance.now() - start;
+  }
+
+  it('adds the origin round trip to a connection to this machine', async () => {
+    const near = await startThrottlingProxy(
+      { downloadBps: 1e9, uploadBps: 1e9, rttMs: 0 },
+      { originRttMs: 0 },
+    );
+    const far = await startThrottlingProxy(
+      { downloadBps: 1e9, uploadBps: 1e9, rttMs: 0 },
+      { originRttMs: 250 },
+    );
+    try {
+      expect(far.originRttMs).toBe(250);
+      expect(await connectTime(far)).toBeGreaterThan(240);
+      expect(await connectTime(near)).toBeLessThan(240);
+    } finally {
+      await near.close();
+      await far.close();
+    }
+  });
+});
+
+describe('the shared rate limit (review L3)', () => {
+  it('forgets what an earlier run left queued when it is reset', async () => {
+    const limit = new RateLimit(8_000_000); // 1 MB/s
+    void limit.take(400_000); // 0.4 s of queue
+    const start = performance.now();
+    limit.reset();
+    await limit.take(1000);
+    expect(performance.now() - start).toBeLessThan(150);
+    // Without the reset, the queue is waited for.
+    void limit.take(400_000);
+    const queued = performance.now();
+    await limit.take(1000);
+    expect(performance.now() - queued).toBeGreaterThan(300);
   });
 });

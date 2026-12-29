@@ -1,5 +1,6 @@
 import type { ApsEntry } from './catalogue.js';
 import type { ConvertRecord } from './convert.js';
+import type { AutodeskLink } from './link.js';
 import type { BrowserInfo, DeviceProfile, RunRecord } from './runner.js';
 import { formatSummary, formatValue, markdownTable, summarise } from './stats.js';
 
@@ -25,7 +26,14 @@ export interface BenchResults {
     software: boolean;
     /** The storey that was asked for with `--floor`. `null`: each route cut its own default storey. */
     floor: string | null;
+    /** The extra round trip of the local origin (route B) at the proxy: an estimate of Azure UAE North (Q550). */
+    originRttMs: number;
   };
+  /**
+   * The real link to Autodesk's hosts on the day, unshaped (straight from Node): measured in every session that
+   * ran route A. Route A pays it on top of the profile; route B pays `settings.originRttMs` instead.
+   */
+  autodeskLink?: AutodeskLink;
   conversions: ConvertRecord[];
   /** Route A, by model: the URN's region and format, and the IFC loader when the bench started the conversion. */
   routeA: Record<string, Omit<ApsEntry, 'urn'>>;
@@ -51,6 +59,11 @@ const METRICS: readonly {
   { title: 'JS heap, workers', unit: 'bytes', value: (run) => run.heapWorkersBytes },
   { title: 'Buffers, workers', unit: 'bytes', value: (run) => run.buffersWorkersBytes },
   { title: 'Orbit FPS', unit: 'fps', value: (run) => run.orbitFps },
+  {
+    title: 'Frames recorded per second (the cost of the recording)',
+    unit: 'fps',
+    value: (run) => run.recordedFps,
+  },
   {
     title: 'Second opinion: first geometry (viewer)',
     unit: 'ms',
@@ -97,6 +110,30 @@ export function resultsToMarkdown(results: BenchResults): string {
             : ' **THE WORKERS WERE NOT SLOWED: the times of this profile flatter the viewer that works more in workers.**'),
       );
     }
+  }
+  lines.push(
+    `- **Distance to the origin:** route B's files come from this machine; the proxy gives them ` +
+      `${results.settings.originRttMs} ms of round trip more than the profile, an estimate standing in for Nexus ` +
+      'in Azure UAE North until a round trip from a site is measured (Q550). Route A comes from Autodesk over ' +
+      'the real internet and pays that distance on top of the profile (below).',
+  );
+  const link = results.autodeskLink;
+  if (link) {
+    const hosts = link.hosts
+      .map(
+        (one) =>
+          `${one.host} ${one.rttMs === null ? `— (${one.error ?? 'no answer'})` : `${one.rttMs} ms`}`,
+      )
+      .join(', ');
+    const rate = link.throughput;
+    lines.push(
+      `- **The real link to Autodesk** (unshaped, straight from this machine, ${link.measuredAt.slice(0, 16).replace('T', ' ')} UTC): ` +
+        `TCP round trip (median of 5) ${hosts}; download rate ` +
+        (rate.mbitPerSecond === null
+          ? `— (${rate.error ?? 'not measured'})`
+          : `${rate.mbitPerSecond} Mbit/s (${formatValue(rate.bytes, 'bytes')} of the viewer script)`) +
+        '.',
+    );
   }
   lines.push(
     '',
@@ -161,8 +198,10 @@ export function resultsToMarkdown(results: BenchResults): string {
     lines.push(`## ${modelId} · ${profile} · ${cache}`, '');
     const columns = keys.sort().map((key) => {
       const runs = cases.get(key) ?? [];
-      const good = runs.filter((run) => run.error === null);
-      return { route: key.split('|')[3] ?? '', runs, good };
+      // A run whose viewer area moved after the runner read it (review H1) is left out, and counted below.
+      const good = runs.filter((run) => run.error === null && !run.viewChanged);
+      const moved = runs.filter((run) => run.error === null && Boolean(run.viewChanged));
+      return { route: key.split('|')[3] ?? '', runs, good, moved };
     });
     lines.push(
       markdownTable(
@@ -177,6 +216,12 @@ export function resultsToMarkdown(results: BenchResults): string {
     for (const column of columns) {
       const failed = column.runs.find((run) => run.error !== null);
       if (failed) lines.push(`- Route ${column.route.toUpperCase()} failed: ${failed.error}`);
+      if (column.moved.length > 0) {
+        lines.push(
+          `- **Route ${column.route.toUpperCase()}: ${column.moved.length} run(s) left out of the medians: the viewer ` +
+            `area changed size or place after the runner read it** (first: ${column.moved[0]?.viewChanged ?? '—'}).`,
+        );
+      }
       const first = column.good[0];
       if (!first) continue;
       const name = `Route ${column.route.toUpperCase()}`;
@@ -195,7 +240,7 @@ export function resultsToMarkdown(results: BenchResults): string {
         lines.push(`- ${name} bytes down by host (first run): ${hosts.join(', ')}`);
       const notes = new Set(
         column.good.flatMap((run) =>
-          ['pixels', 'cut-pixels', 'workers']
+          ['pixels', 'cut-pixels', 'workers', 'camera']
             .map((key) => run.detail[key])
             .filter((note): note is string => Boolean(note))
             // The frame count differs in every run and is not a warning.

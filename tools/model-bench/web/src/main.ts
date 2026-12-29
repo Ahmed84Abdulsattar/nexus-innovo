@@ -37,6 +37,11 @@ interface BenchApi {
   benchFloor: number;
   /** The viewer's quality settings, for the results. */
   settings: Record<string, string>;
+  /**
+   * Every size the viewer area (`#view`) has had, with its `performance.now()` time (a ResizeObserver). The runner
+   * reads where the area is once; a run in which it changed size after that is left out of the medians (H1).
+   */
+  viewSizes: { at: number; width: number; height: number }[];
   /** The number of the storey with this name (case ignored), or of this number in the list. -1: no such storey. */
   findFloor(wanted: string): number;
   floorName(index: number): string | null;
@@ -61,8 +66,10 @@ const routeParam = params.get('route');
 const route: RouteId | null = routeParam === 'a' || routeParam === 'b' ? routeParam : null;
 const modelId = params.get('model');
 const animationMs = Math.max(0, Number(params.get('anim') ?? 600) || 0);
-// A measurement run asks for the heartbeat (style.css): the browser then always has a next frame to give.
+// A measurement run asks for the heartbeat (style.css): the browser then always has a next frame to give. It
+// also fixes the layout (`.measured` in style.css): filling in the floor list must not move the viewer area.
 if (params.has('beat')) {
+  document.documentElement.classList.add('measured');
   const beat = document.createElement('div');
   beat.id = 'beat';
   document.body.append(beat);
@@ -94,6 +101,7 @@ const api: BenchApi = {
   floors: 0,
   benchFloor: -1,
   settings: {},
+  viewSizes: [],
   findFloor: (wanted) => {
     const storeys = need().storeys();
     const text = wanted.trim();
@@ -120,6 +128,11 @@ const api: BenchApi = {
   },
 };
 window.__bench = api;
+
+new ResizeObserver(() => {
+  const rect = viewEl.getBoundingClientRect();
+  api.viewSizes.push({ at: performance.now(), width: rect.width, height: rect.height });
+}).observe(viewEl);
 
 function need(): BenchViewer {
   if (!viewer || !api.ready) throw new Error('The viewer is not ready.');

@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { takeApsClient } from '../lib/aps.js';
 import { listModels, readApsEntry, readConvertRecord } from '../lib/catalogue.js';
+import { measureAutodeskLink } from '../lib/link.js';
 import { RESULTS_DIR } from '../lib/paths.js';
+import { DEFAULT_ORIGIN_RTT_MS } from '../lib/proxy.js';
 import { resultsToMarkdown, type BenchResults } from '../lib/report.js';
 import {
   PROFILES,
@@ -29,6 +31,8 @@ import { startBenchServer } from '../lib/server.js';
  *   --software          force software WebGL (CI)
  *   --label NAME        the name of the result files (default: the date and time)
  *   --urn URN           with one model and route a: use this URN (a real Forma model)
+ *   --origin-rtt MS     the extra round trip of route B's origin (this machine) at the proxy, standing in for
+ *                       Nexus in Azure UAE North (default 20: an estimate until it is measured from a site, Q550)
  *
  * Writes `out/results/<label>.json` and `.md`, and prints the markdown.
  */
@@ -67,6 +71,10 @@ async function main(): Promise<void> {
   const floor = flag('floor');
   if (floor !== undefined && !/^[\w .,()+\-/]{1,80}$/u.test(floor))
     throw new Error('--floor is a storey name or a number.');
+  const originRtt = flag('origin-rtt');
+  if (originRtt !== undefined && !/^\d{1,4}$/.test(originRtt))
+    throw new Error('--origin-rtt is a whole number of milliseconds.');
+  const originRttMs = originRtt === undefined ? DEFAULT_ORIGIN_RTT_MS : Number(originRtt);
   const label = flag('label') ?? new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
   if (!/^[A-Za-z0-9._-]+$/.test(label))
     throw new Error('--label may hold letters, digits, dots and dashes only.');
@@ -113,6 +121,7 @@ async function main(): Promise<void> {
     runs: Math.max(1, Number(flag('runs') ?? 10) || 10),
     animationMs: Math.max(0, Number(flag('anim') ?? 600) || 0),
     ...(floor === undefined ? {} : { floor }),
+    originRttMs,
     orbitMs: 5000,
     headed: has('headed'),
     software: has('software'),
@@ -138,6 +147,7 @@ async function main(): Promise<void> {
       orbitMs: options.orbitMs,
       software: options.software,
       floor: floor ?? null,
+      originRttMs,
     },
     conversions: [],
     routeA: {},
@@ -172,6 +182,15 @@ async function main(): Promise<void> {
       const done = await runProfile(profile, cases, options);
       results.browsers[profile.id] = done.info;
       results.runs.push(...done.records);
+    }
+    // The real, unshaped link to the Autodesk hosts route A used, in this session (review M1). Route B's
+    // origin is this machine and gets `originRttMs` at the proxy instead.
+    const routeARuns = results.runs.filter((run) => run.route === 'a');
+    if (routeARuns.length > 0) {
+      console.error('Measuring the real link to Autodesk (unshaped)…');
+      results.autodeskLink = await measureAutodeskLink(
+        routeARuns.flatMap((run) => Object.keys(run.wireByHost)),
+      );
     }
   } finally {
     await server.close();

@@ -226,6 +226,9 @@ export class PixelWatch {
   /** How often the runner had to ask the browser for the frames it held back. */
   flushes = 0;
   frames = 0;
+  /** The browser's time of the first frame recorded, and of the last (whether read yet or not). 0 before. */
+  firstFrameAt = 0;
+  lastFrameAt = 0;
   /** Frames that could not be read. More than a few means the numbers of this run are not to be used. */
   unreadable = 0;
   /** For a check that failed: keep every frame as it came, so a person can look at them. Off in a measurement. */
@@ -234,6 +237,16 @@ export class PixelWatch {
 
   constructor(rules: PixelRules = DEFAULT_RULES) {
     this.#rules = rules;
+  }
+
+  /**
+   * Frames recorded per second, from the first frame to the last. The browser makes a frame only when the page
+   * changed, so this says how much drawing work the recording itself had to encode (review L4): a viewer that
+   * draws more frames costs the recorder more. `null` with fewer than two frames.
+   */
+  framesPerSecond(): number | null {
+    const span = this.lastFrameAt - this.firstFrameAt;
+    return this.frames < 2 || span <= 0 ? null : (this.frames - 1) / (span / 1000);
   }
 
   setArea(area: RelativeRect): void {
@@ -246,6 +259,8 @@ export class PixelWatch {
   /** `at` is when the browser showed the frame, in milliseconds since the Unix epoch. */
   push(at: number, png: Uint8Array): void {
     this.frames += 1;
+    if (this.firstFrameAt === 0 || at < this.firstFrameAt) this.firstFrameAt = at;
+    this.lastFrameAt = Math.max(this.lastFrameAt, at);
     if (!this.#area) this.#waiting.push({ at, png });
     else this.#read(at, png);
   }
