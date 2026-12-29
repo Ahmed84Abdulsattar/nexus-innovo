@@ -311,6 +311,11 @@ export async function runBimSourceSync(
     );
     const liveBefore = [...stored.values()].filter((p) => p.retired_at === null).length;
     const seen = new Set<string>();
+    /**
+     * Projects whose code this list reports differently from the stored one (another valid code, or none): the
+     * value it reported. Counted as a miss only when the whole list was complete (review M2).
+     */
+    const jobNumberMisses = new Map<string, string | null>();
     let reachedLast = false;
     let complete = false;
     let invalid = 0;
@@ -329,9 +334,9 @@ export async function runBimSourceSync(
           hub_name: optionalText(project.hubName, MAX_NAME),
           name: project.name,
           region: optionalText(project.region, MAX_REGION),
-          // The key a project is linked by (P2-50, Q490): as reported. One too long for the column is "none".
-          job_number: optionalText(project.jobNumber?.trim(), MAX_JOB_NUMBER),
         };
+        // The key a project is linked by (P2-50, Q490). Missing, too long or not plain text: UNKNOWN, not "none".
+        const jobNumber = validJobNumber(project.jobNumber);
         const known = stored.get(project.externalId);
         if (!known) {
           const id = randomUUID();
@@ -340,11 +345,14 @@ export async function runBimSourceSync(
             source_system: connector.sourceSystem,
             external_id: project.externalId,
             ...want,
+            job_number: jobNumber ?? null,
           });
           stored.set(project.externalId, {
             id,
             external_id: project.externalId,
             ...want,
+            job_number: jobNumber ?? null,
+            job_number_misses: 0,
             missed_reads: 0,
             retired_at: null,
           });
@@ -361,7 +369,20 @@ export async function runBimSourceSync(
         if (known.hub_name !== want.hub_name) set.hub_name = want.hub_name;
         if (known.name !== want.name) set.name = want.name;
         if (known.region !== want.region) set.region = want.region;
-        if (known.job_number !== want.job_number) set.job_number = want.job_number;
+        // A link is never lost on one read (review M2). A code where none was stored is taken at once; the stored
+        // code read again resets the miss count; another code, or none, is a miss, counted after the list (below).
+        if (jobNumber !== undefined && known.job_number === null) {
+          set.job_number = jobNumber;
+          known.job_number = jobNumber;
+        } else if (jobNumber === known.job_number) {
+          if (known.job_number_misses !== 0) {
+            set.job_number_misses = 0;
+            known.job_number_misses = 0;
+          }
+          jobNumberMisses.delete(known.id);
+        } else if (known.job_number !== null) {
+          jobNumberMisses.set(known.id, jobNumber ?? null);
+        }
         const revived = known.retired_at !== null;
         if (revived) {
           // Listed again: live again, and its tree (retired with it) is read at once, which revives what is there.
@@ -401,6 +422,8 @@ export async function runBimSourceSync(
       if (liveBefore > 0) emptyReads.projects += 1;
     } else if (retireAfter !== null) {
       details.projects.retired = await store.missProjects([...seen], retireAfter, startedAt);
+      // The same rule as for a project that is gone: N complete lists in a row before a code changes.
+      details.projects.updated += await store.missJobNumbers(jobNumberMisses, retireAfter);
     }
   };
 
@@ -711,6 +734,7 @@ export async function runBimSourceSync(
       const result = await step.run(stepContext);
       details.calls += result.calls ?? 0;
       if (result.notShown) notShown = [...(notShown ?? []), ...result.notShown];
+      if (result.warnings) warnings.push(...result.warnings);
       details.steps.push({
         name: step.name,
         status: result.cut ? 'cut' : 'ok',
@@ -951,6 +975,18 @@ function dedupe(warnings: readonly BimSourceSyncWarning[]): BimSourceSyncWarning
     seen.add(key);
     return true;
   });
+}
+
+/**
+ * A project code as the link of Q490 takes it: the reported text without the spaces around it, 1 to 100 characters
+ * and no control character. Anything else (missing, empty, too long) is UNKNOWN (`undefined`): it is never stored
+ * as "no code", so one bad read does not take a link away (review M2).
+ */
+export function validJobNumber(value: string | undefined): string | undefined {
+  const text = value?.trim();
+  if (text === undefined || text.length < 1 || text.length > MAX_JOB_NUMBER) return undefined;
+  // eslint-disable-next-line no-control-regex
+  return /[\u0000-\u001f\u007f]/.test(text) ? undefined : text;
 }
 
 function validProject(project: SourceModelProject): boolean {

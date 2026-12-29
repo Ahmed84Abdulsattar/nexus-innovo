@@ -1,6 +1,6 @@
 import type { ModelSourceConnector, RequestBudget } from '@nexus/connectors-core';
 import type { Database } from '@nexus/db';
-import type { SyncNotShownItem } from '@nexus/shared';
+import type { BimSourceSyncWarning, SyncNotShownItem } from '@nexus/shared';
 import type { JobRunContext } from '../../common/job-runner.js';
 import type { BimSourceSettings } from './bim-source-settings.js';
 
@@ -99,6 +99,11 @@ export interface BimSourceStepResult {
    * stores them in the run's details. A step that has no such list leaves it out.
    */
   notShown?: readonly SyncNotShownItem[];
+  /**
+   * Warnings of the step for the run's details (P2-50: `model_files_failed`, `source_project_ambiguous`). A run with
+   * a warning is `partial`, so integration health shows it.
+   */
+  warnings?: readonly BimSourceSyncWarning[];
 }
 
 export interface BimSourceSyncSteps {

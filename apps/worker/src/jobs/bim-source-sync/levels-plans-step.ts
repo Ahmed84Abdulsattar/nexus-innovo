@@ -435,6 +435,11 @@ export interface FloorPlanLinkResult {
  *   any more, the level or the view was retired) is RETIRED; the new one is inserted, or the same link that was
  *   retired before is made live again (`retired_at = NULL`). A link is never pointed at another view.
  * - Only links of files of this source system are touched.
+ * - THE PLANS OF A FILE WAIT WITH ITS FLOORS (P2-50 review M1). While a file's model shows a version that is not
+ *   the newest live version of the file, or that the catalogue has not read to the end, `bim.source_level` may hold
+ *   what was read of ANOTHER version (P2-39 writes the newest version, also a partial read). The links of such a
+ *   file are neither made nor taken away: they stay those of the version shown, like its `core.level` rows (the
+ *   model sync leaves them alone too). A file with no model, or whose model shows nothing, is not held back.
  */
 export async function linkFloorPlans(
   trx: Transaction<DB>,
@@ -445,7 +450,21 @@ export async function linkFloorPlans(
   const only = sourceItemId ?? null;
   // What should be linked: (Nexus level, view), from live rows only. One definition, used by the three writes.
   const wanted = sql`
-    WITH wanted_plan AS (
+    WITH pending AS (
+    SELECT i.id AS source_item_id
+      FROM bim.source_item i
+      JOIN bim.source_project p ON p.id = i.source_project_id
+      JOIN bim.model m ON m.source_system = p.source_system AND m.external_id = i.external_id
+                      AND m.project_id = p.project_id AND m.retired_at IS NULL
+      JOIN bim.model_version mv ON mv.model_id = m.id AND mv.status = 'ready'
+      LEFT JOIN LATERAL (SELECT n.external_id, n.detail_read_at
+                           FROM bim.source_version n
+                          WHERE n.source_item_id = i.id AND n.retired_at IS NULL
+                          ORDER BY n.version_no DESC, n.external_id COLLATE "C" DESC LIMIT 1) n ON true
+     WHERE p.source_system = ${sourceSystem}
+       AND (${only}::uuid IS NULL OR i.id = ${only}::uuid)
+       AND (n.external_id IS DISTINCT FROM mv.source_version_id OR n.detail_read_at IS NULL)),
+    wanted_plan AS (
     SELECT DISTINCT ON (l.id) l.id AS level_id, b.project_id, sl.plan_view_id AS source_view_id, sl.source_item_id
       FROM bim.source_level sl
       JOIN bim.source_item i ON i.id = sl.source_item_id AND i.retired_at IS NULL
@@ -457,12 +476,14 @@ export async function linkFloorPlans(
      WHERE p.source_system = ${sourceSystem}
        AND sl.retired_at IS NULL AND sl.level_guid IS NOT NULL
        AND (${only}::uuid IS NULL OR sl.source_item_id = ${only}::uuid)
+       AND sl.source_item_id NOT IN (SELECT source_item_id FROM pending)
      ORDER BY l.id, sl.id)`;
 
   const retired = await sql`${wanted}
     UPDATE bim.floor_plan f SET retired_at = ${at}::timestamptz
      WHERE f.retired_at IS NULL
        AND (${only}::uuid IS NULL OR f.source_item_id = ${only}::uuid)
+       AND f.source_item_id NOT IN (SELECT source_item_id FROM pending)
        AND EXISTS (SELECT 1 FROM bim.source_item i JOIN bim.source_project p ON p.id = i.source_project_id
                     WHERE i.id = f.source_item_id AND p.source_system = ${sourceSystem})
        AND NOT EXISTS (SELECT 1 FROM wanted_plan w
@@ -533,7 +554,7 @@ async function dueVersions(
                              sv.first_seen_at
                         FROM bim.source_version sv
                        WHERE sv.source_item_id = i.id AND sv.retired_at IS NULL
-                       ORDER BY sv.version_no DESC LIMIT 1) v ON true
+                       ORDER BY sv.version_no DESC, sv.external_id COLLATE "C" DESC LIMIT 1) v ON true
        WHERE p.source_system = ${sourceSystem}
          AND p.retired_at IS NULL AND i.retired_at IS NULL AND i.tracked
          AND v.detail_read_at IS NULL

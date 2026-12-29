@@ -82,12 +82,13 @@ const EXPECTED_GRANTS = [
     who: 'nexus_worker bim.source_project', sel: true, whole_table: false, del: false,
     // job_number: migration 0034_bim_model_sync (P2-50), the key a source project is linked by.
     insert_cols: 'id source_system external_id hub_external_id hub_name name region job_number',
-    update_cols: 'hub_external_id hub_name name region project_id walk_requested_at last_walk_at last_walk_complete walk_started_at last_walk_attempt_at walk_failed_runs missed_reads retired_at job_number',
+    update_cols: 'hub_external_id hub_name name region project_id walk_requested_at last_walk_at last_walk_complete walk_started_at last_walk_attempt_at walk_failed_runs missed_reads retired_at job_number job_number_misses',
   },
   {
     who: 'nexus_worker bim.source_item', sel: true, whole_table: false, del: false,
     insert_cols: 'id source_project_id external_id parent_id kind name path file_type latest_version_no',
-    update_cols: 'parent_id name path file_type latest_version_no tracked walk_seen_at walk_listed_at missed_reads retired_at',
+    // model_sync_failed_at: migration 0034 (P2-50 review L4).
+    update_cols: 'parent_id name path file_type latest_version_no tracked walk_seen_at walk_listed_at missed_reads retired_at model_sync_failed_at',
   },
   {
     who: 'nexus_worker bim.source_version', sel: true, whole_table: false, del: false,

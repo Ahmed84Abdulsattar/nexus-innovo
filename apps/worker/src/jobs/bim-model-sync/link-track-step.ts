@@ -10,14 +10,17 @@ export const MODEL_LINK_TRACK_STEP_NAME = 'model-link-track';
 
 export interface ModelLinkTrackOptions {
   /** Told once per run what the step did. Counts only. */
-  onSummary?: (summary: ProjectLinkResult & { tracked: number }) => void;
+  onSummary?: (
+    summary: Omit<ProjectLinkResult, 'ambiguous'> & { tracked: number; ambiguous: number },
+  ) => void;
 }
 
 /**
  * P2-50: the `markTracked` step of `bim-source-sync` (it runs after the folder walks and before the version lists,
  * so the files it marks are polled, and read by the step of P2-39, in the same run).
  *
- *   1. It links each source project to its Nexus project by the key of Q490 (`linkSourceProjects`).
+ *   1. It links each source project to its Nexus project by the key of Q490 (`linkSourceProjects`). A second
+ *      source project with the code of a project that is already fed is a warning, `source_project_ambiguous`.
  *   2. It marks the files to show by the rule of Q491 (`markModelFiles`). Nobody else marks a file.
  *
  * It reads and writes the catalogue only: no request, nothing per user. Both writes are in one short transaction,
@@ -34,8 +37,21 @@ export function createModelLinkTrackStep(options: ModelLinkTrackOptions = {}): B
         const tracked = await markModelFiles(trx, sourceSystem);
         return { ...links, tracked };
       });
-      options.onSummary?.(result);
-      return { read: 0, written: result.linked + result.unlinked + result.tracked };
+      options.onSummary?.({ ...result, ambiguous: result.ambiguous.length });
+      return {
+        read: 0,
+        written: result.linked + result.unlinked + result.tracked,
+        // A newcomer that reports the code of a project another source project feeds (review M2).
+        ...(result.ambiguous.length > 0
+          ? {
+              warnings: result.ambiguous.map((a) => ({
+                code: 'source_project_ambiguous' as const,
+                kept: a.kept,
+                others: a.others,
+              })),
+            }
+          : {}),
+      };
     },
   };
 }

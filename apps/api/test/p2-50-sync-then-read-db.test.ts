@@ -1,0 +1,166 @@
+import { AutodeskShapedTree, SyntheticModelSourceConnector } from '@nexus/connectors-core/testing';
+import { createDatabase, type Database } from '@nexus/db';
+import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
+import { buildingListSchema, modelListSchema } from '@nexus/shared';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDbApp, type DbApp } from './helpers/db-app.js';
+
+/**
+ * P2-50, the Tests line of the task: "a sync, then a read through P2-09". The worker's real steps (link and track,
+ * P2-39's levels and plans, the model sync) run inside `bim-source-sync` against the synthetic tree of the test kit,
+ * as the role `nexus_worker`; then the viewer read routes of P2-09 answer from what they wrote. Nothing names a real
+ * project: every name and code is made up.
+ */
+const SOURCE = 'autodesk_forma';
+const CODE = 'JOB-P2-50-READ';
+
+describe.skipIf(testDatabaseAdminUrl === undefined)(
+  'P2-50 sync, then a read through the P2-09 routes (PostgreSQL)',
+  () => {
+    let testDb: TestDatabase;
+    let admin: pg.Client;
+    let worker: Database;
+    let t: DbApp;
+    let projectId: string;
+    let fileId: string;
+
+    beforeAll(async () => {
+      testDb = await createTestDatabase({ seed: true });
+      admin = new pg.Client({ connectionString: testDb.adminUrl });
+      await admin.connect();
+      projectId = (
+        await admin.query<{ id: string }>(
+          `INSERT INTO core.project (name, code) VALUES ('P2-50 read project', $1) RETURNING id`,
+          [CODE],
+        )
+      ).rows[0]!.id;
+
+      const tree = new AutodeskShapedTree();
+      const source = tree.addProject('P2-50 source project', { jobNumber: CODE });
+      fileId = tree.addFile(source.topFolderId, 'Tower.rvt', 1);
+      tree.setDetail(tree.newestVersionId(fileId), {
+        derivativeState: 'success',
+        converted: true,
+        views: [
+          { externalId: 'view-3d', name: '{3D}', dimension: '3d', kind: 'view' },
+          { externalId: 'sheet-a100', name: 'A-100', dimension: '2d', kind: 'sheet' },
+        ],
+        hasLevelData: true,
+        levels: [
+          { guid: 'lvl-b1', name: 'B1', elevation: -3.5, height: 3.5 },
+          { guid: 'lvl-00', name: 'Level 00', elevation: 0, height: 4 },
+        ],
+        elevationUnit: 'm',
+        planTies: [{ levelGuid: 'lvl-00', viewExternalId: 'sheet-a100', via: 'sheet' }],
+        invalidRows: 0,
+        complete: true,
+      });
+      const connector = new SyntheticModelSourceConnector({
+        fixture: tree.fixture,
+        sourceSystem: SOURCE,
+      });
+
+      // The worker's own code, as it runs in the worker (the precedent: admin-integrations-db.test.ts).
+      const { runBimSourceSync } =
+        await import('../../worker/src/jobs/bim-source-sync/bim-source-sync.js');
+      const { createLevelsPlansStep } =
+        await import('../../worker/src/jobs/bim-source-sync/levels-plans-step.js');
+      const { createModelLinkTrackStep } =
+        await import('../../worker/src/jobs/bim-model-sync/link-track-step.js');
+      const { createModelSyncStep } =
+        await import('../../worker/src/jobs/bim-model-sync/model-sync-step.js');
+      worker = createDatabase({
+        url: testDb.adminUrl,
+        applicationName: 'test-worker',
+        sessionRole: 'nexus_worker',
+        poolMax: 2,
+      });
+      const controller = new AbortController();
+      const outcome = await runBimSourceSync(
+        {
+          db: worker,
+          source: { connector },
+          steps: {
+            markTracked: createModelLinkTrackStep(),
+            afterVersions: [createLevelsPlansStep(connector), createModelSyncStep(connector)],
+          },
+          memory: { budgetRestored: false },
+        },
+        {
+          signal: controller.signal,
+          deadlineAt: Date.now() + 600_000,
+          remainingMs: () => 600_000,
+          timedOut: false,
+          call: async (fn) => fn(controller.signal),
+        },
+      );
+      expect(outcome.status).toBe('ok');
+
+      t = await createDbApp(testDb.adminUrl, {
+        RATE_LIMIT_USER_PER_MINUTE: '100000',
+        RATE_LIMIT_IP_PER_MINUTE: '100000',
+      });
+    }, 180_000);
+
+    afterAll(async () => {
+      await t?.app.close();
+      await worker?.destroy();
+      await admin?.end();
+      await testDb?.drop();
+    });
+
+    it('GET /buildings lists the synced building, its levels with elevationSource model, and the plan of the floor the model ties one to', async () => {
+      const res = await t.get(`/v1/projects/${projectId}/buildings`, 'admin');
+      expect(res.statusCode, res.body).toBe(200);
+      const [building, ...others] = buildingListSchema.parse(res.json()).items;
+      expect(others).toEqual([]);
+      expect(building).toMatchObject({ name: 'Tower.rvt' });
+      expect(
+        building!.levels.map((l) => ({
+          name: l.name,
+          elevationM: l.elevationM,
+          elevationSource: l.elevationSource,
+          heightM: l.heightM,
+          modelLevelGuid: l.modelLevelGuid,
+          hasPlan: l.plan !== null,
+        })),
+      ).toEqual([
+        {
+          name: 'B1',
+          elevationM: -3.5,
+          elevationSource: 'model',
+          heightM: 3.5,
+          modelLevelGuid: 'lvl-b1',
+          hasPlan: false,
+        },
+        {
+          name: 'Level 00',
+          elevationM: 0,
+          elevationSource: 'model',
+          heightM: 4,
+          modelLevelGuid: 'lvl-00',
+          hasPlan: true,
+        },
+      ]);
+      expect(building!.levels[0]!.planMissing).not.toBeNull();
+    });
+
+    it('GET /models lists the synced model with its current version, delivered by the source viewer', async () => {
+      const res = await t.get(`/v1/projects/${projectId}/models`, 'admin');
+      expect(res.statusCode, res.body).toBe(200);
+      const [model, ...others] = modelListSchema.parse(res.json()).items;
+      expect(others).toEqual([]);
+      expect(model).toMatchObject({
+        name: 'Tower.rvt',
+        kind: 'building',
+        currentVersion: { versionNo: 1, delivery: 'aps_viewable' },
+      });
+      const stored = await admin.query<{ id: string; building_id: string }>(
+        `SELECT id, building_id FROM bim.model WHERE external_id = $1`,
+        [fileId],
+      );
+      expect(model!.id).toBe(stored.rows[0]!.id);
+    });
+  },
+);

@@ -19,17 +19,31 @@ export interface ProjectLinkResult {
   linked: number;
   /** Source projects whose link was taken away: their code no longer matches exactly one Nexus project. */
   unlinked: number;
+  /**
+   * Nexus projects that one source project feeds and another live source project reports the code of (review M2):
+   * the source's own project ids, the one that keeps the link first. At most 10 others each.
+   */
+  ambiguous: { kept: string; others: string[] }[];
 }
+
+/** Most other source project ids one `source_project_ambiguous` warning names. */
+const MAX_AMBIGUOUS_OTHERS = 10;
 
 /**
  * Q490 (suggested answer, not confirmed): a live source project feeds the live Nexus project whose
  * `core.project.code` is EXACTLY EQUAL to the code the source reports for it (`bim.source_project.job_number`).
  *
  * - No code at the source, or no Nexus project with that code: not linked.
- * - Two Nexus projects with that code, or two live source projects of this source with that code: none of them is
- *   linked. A key that names two things names nothing; no name is compared and no first one is taken.
- * - The link FOLLOWS the key at every run. When the code changes, or a second match appears, the link is taken
- *   away, and the models it fed are retired by the model sync (and come back, on the same rows, with the link).
+ * - Two Nexus projects with that code: none of them is linked. A key that names two things names nothing; no name
+ *   is compared and no first one is taken.
+ * - Two live source projects of this source with that code (review M2, Q602): the one that ALREADY feeds the Nexus
+ *   project keeps the link, and the newcomer is not linked (`ambiguous`, a warning of the run). When neither fed it
+ *   before, neither is linked.
+ * - The link FOLLOWS the stored key at every run. The stored key itself changes only after
+ *   `catalogue.retire_after_misses` complete project lists in a row reported another code or none (the project
+ *   list of `bim-source-sync`), so one bad read never unlinks. A change on the Nexus side (the project's code, a
+ *   second Nexus project with it, a retired project) takes effect at once. The models an unlinked project fed are
+ *   retired by the model sync (and come back, on the same rows, with the link).
  *
  * A retired source project keeps the link it had: nothing reads it.
  */
@@ -39,15 +53,16 @@ export async function linkSourceProjects(
 ): Promise<ProjectLinkResult> {
   const changed = await sql<{ linked: boolean }>`
     WITH want AS (
-      SELECT sp.id, CASE WHEN m.n = 1 AND s.n = 1 THEN m.project_id END AS project_id
+      SELECT sp.id,
+             CASE WHEN m.n = 1 AND (sp.project_id = m.project_id OR o.n = 0) THEN m.project_id END AS project_id
         FROM bim.source_project sp
         LEFT JOIN LATERAL (SELECT count(*)::int AS n, min(p.id::text)::uuid AS project_id
                              FROM core.project p
                             WHERE p.retired_at IS NULL AND p.code = sp.job_number) m ON true
         LEFT JOIN LATERAL (SELECT count(*)::int AS n
-                             FROM bim.source_project o
-                            WHERE o.source_system = sp.source_system AND o.retired_at IS NULL
-                              AND o.job_number = sp.job_number) s ON true
+                             FROM bim.source_project x
+                            WHERE x.source_system = sp.source_system AND x.retired_at IS NULL
+                              AND x.job_number = sp.job_number AND x.id <> sp.id) o ON true
        WHERE sp.source_system = ${sourceSystem} AND sp.retired_at IS NULL)
     UPDATE bim.source_project sp
        SET project_id = want.project_id
@@ -55,7 +70,25 @@ export async function linkSourceProjects(
      WHERE sp.id = want.id AND sp.project_id IS DISTINCT FROM want.project_id
     RETURNING sp.project_id IS NOT NULL AS linked`.execute(trx);
   const linked = changed.rows.filter((row) => row.linked).length;
-  return { linked, unlinked: changed.rows.length - linked };
+  // After the update: a linked project, and the live projects of this source with its code that are not linked.
+  const ambiguous = await sql<{ kept: string; others: string[] }>`
+    SELECT k.external_id AS kept,
+           array_agg(x.external_id ORDER BY x.external_id COLLATE "C") AS others
+      FROM bim.source_project k
+      JOIN core.project p ON p.id = k.project_id AND p.retired_at IS NULL AND p.code = k.job_number
+      JOIN bim.source_project x ON x.source_system = k.source_system AND x.retired_at IS NULL
+                               AND x.job_number = k.job_number AND x.id <> k.id
+     WHERE k.source_system = ${sourceSystem} AND k.retired_at IS NULL
+     GROUP BY k.external_id
+     ORDER BY k.external_id COLLATE "C"`.execute(trx);
+  return {
+    linked,
+    unlinked: changed.rows.length - linked,
+    ambiguous: ambiguous.rows.map((row) => ({
+      kept: row.kept,
+      others: row.others.slice(0, MAX_AMBIGUOUS_OTHERS),
+    })),
+  };
 }
 
 /**

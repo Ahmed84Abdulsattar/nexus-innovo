@@ -620,6 +620,20 @@ export const bimSourceSyncWarningSchema = z.discriminatedUnion('code', [
   z.object({ code: z.literal('versions_failed'), count: z.number().int().min(1) }),
   /** A step of another task (mark tracked, levels and views) threw. Its name is a fixed code of the worker. */
   z.object({ code: z.literal('step_failed'), step: z.string().regex(/^[a-z0-9_-]{1,64}$/) }),
+  /**
+   * P2-50 (review M3): model files whose rows the database refused, in this run or in an earlier one whose 24 hour
+   * back-off has not ended yet. What they showed before stays. Count only.
+   */
+  z.object({ code: z.literal('model_files_failed'), count: z.number().int().min(1) }),
+  /**
+   * P2-50 (review M2): source projects that report the code of a Nexus project that another source project already
+   * feeds. The link stays where it was (`kept`), the others are not linked. The source's own project ids.
+   */
+  z.object({
+    code: z.literal('source_project_ambiguous'),
+    kept: z.string().min(1).max(500),
+    others: z.array(z.string().min(1).max(500)).min(1).max(10),
+  }),
 ]);
 export type BimSourceSyncWarning = z.infer<typeof bimSourceSyncWarningSchema>;
 

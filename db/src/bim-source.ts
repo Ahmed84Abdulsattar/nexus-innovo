@@ -46,6 +46,7 @@ export type BimSourceProjectWorkerUpdate = Pick<
   | 'missed_reads'
   | 'retired_at'
   | 'job_number'
+  | 'job_number_misses'
 >;
 
 /** A folder or a file. A folder has no `file_type` and no `latest_version_no`. A new item is never tracked. */
@@ -71,6 +72,7 @@ export type BimSourceItemWorkerUpdate = Pick<
   | 'walk_listed_at'
   | 'missed_reads'
   | 'retired_at'
+  | 'model_sync_failed_at'
 >;
 
 /** A version of a file. `has_derivative` and `derivative_state` are read from the source, never requested. */

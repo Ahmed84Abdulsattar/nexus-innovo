@@ -1,3 +1,4 @@
+import type { ModelViewableRefSource } from '@nexus/connectors-core';
 import {
   AutodeskShapedTree,
   SyntheticModelSourceConnector,
@@ -11,6 +12,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { JobRunContext } from '../src/common/job-runner.js';
 import { createModelLinkTrackStep } from '../src/jobs/bim-model-sync/link-track-step.js';
 import {
+  MODEL_SYNC_RETRY_MS,
   MODEL_SYNC_STEP_NAME,
   createModelSyncStep,
   type ModelSyncSummary,
@@ -85,7 +87,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
       call: async (fn) => fn(controller.signal),
     };
   };
-  const run = (): Promise<BimSourceSyncOutcome> =>
+  /** One run of the job with the three steps. `refs`: where the model sync finds a viewer reference. */
+  const run = (refs: ModelViewableRefSource = connector): Promise<BimSourceSyncOutcome> =>
     runBimSourceSync(
       {
         db,
@@ -94,7 +97,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
           markTracked: createModelLinkTrackStep(),
           afterVersions: [
             createLevelsPlansStep(connector),
-            createModelSyncStep(connector, {
+            createModelSyncStep(refs, {
               onSummary: (s) => summaries.push(s),
               onError: (e) => errors.push(e),
             }),
@@ -782,5 +785,391 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
     }
     // And the worker itself never deletes.
     await expect(db.deleteFrom('bim.model').execute()).rejects.toMatchObject({ code: '42501' });
+  });
+
+  // ---- the fixes of the review (FIX FIRST, 2026-12-29) -----------------------------------------------------------
+
+  const setMisses = (n: number) =>
+    admin.query(
+      `UPDATE core.setting SET value = $1::jsonb WHERE key = 'catalogue.retire_after_misses'`,
+      [JSON.stringify(n)],
+    );
+  const liveLevels = async (file: string) =>
+    (await levels(file)).filter((l) => !l.retired).map((l) => ({ id: l.id, name: l.name }));
+  const line = (
+    projectId: string | null,
+    kind: SyncNotShownItem['kind'],
+    reason: SyncNotShownItem['reason'],
+    name = 'Tower.rvt',
+  ): SyncNotShownItem => ({ kind, projectId, name, reason });
+
+  it('M1: a newer version read only in part changes no floor and no plan; then, read to the end, it is shown with its floors', async () => {
+    const m = await linked();
+    tree.setDetail(newest(m.file), tower('m'));
+    await run();
+    const before = { levels: await levels(m.file), plans: await livePlans() };
+
+    // Version 2: a new floor, no roof, and Level 00's plan on another sheet. The read drops a row.
+    const v2 = tree.addVersion(m.file);
+    const two = tower('m');
+    two.levels = [...two.levels.slice(0, 3), { guid: 'lvl-02', name: 'Level 02', elevation: 37 }];
+    two.planTies = [{ levelGuid: G.l00, viewExternalId: V.sheet01, via: 'sheet' }];
+    tree.setDetail(v2, { ...two, complete: false });
+    nextTick();
+    const partial = await run();
+    // P2-39 wrote what it read into the catalogue...
+    expect(
+      await rows(
+        `SELECT 1 FROM bim.source_level WHERE level_guid = 'lvl-02' AND retired_at IS NULL`,
+      ),
+    ).toHaveLength(1);
+    // ...but the floors and plans are still those of version 1, the one the viewer opens.
+    expect((await versions(m.file)).map((v) => [v.no, v.status])).toEqual([[1, 'ready']]);
+    expect(await levels(m.file)).toEqual(before.levels);
+    expect(await livePlans()).toEqual(before.plans);
+    expect(partial.details.notShown).toEqual(
+      expect.arrayContaining([
+        line(m.nexus.id, 'model_version', 'viewable_not_finished'),
+        line(m.nexus.id, 'model_file', 'levels_pending_newer_version'),
+      ]),
+    );
+
+    // Read to the end at its next try (a day later): version 2 is shown, with its own floors and plan.
+    tree.setDetail(v2, two);
+    nextDay();
+    const done = await run();
+    expect((await versions(m.file)).map((v) => [v.no, v.status])).toEqual([
+      [1, 'superseded'],
+      [2, 'ready'],
+    ]);
+    expect((await liveLevels(m.file)).map((l) => l.name)).toEqual([
+      'B1',
+      'Level 00',
+      'Level 01',
+      'Level 02',
+    ]);
+    expect(await livePlans()).toEqual([{ level: 'Level 00', view: V.sheet01 }]);
+    expect(done.details.notShown).not.toContainEqual(
+      expect.objectContaining({ reason: 'levels_pending_newer_version' }),
+    );
+  });
+
+  it('M1 scenario B (rollback): the source takes the newest version away; the one before is current at once (Q612), and its floors come back when it is read again', async () => {
+    const m = await linked();
+    tree.setDetail(newest(m.file), tower());
+    await run();
+    const v1Levels = await liveLevels(m.file);
+    const v1Id = newest(m.file);
+    const v1Row = (await versions(m.file))[0]!;
+
+    const v2 = tree.addVersion(m.file);
+    const two = tower();
+    two.levels = [...two.levels.slice(0, 3), { guid: 'lvl-02', name: 'Level 02', elevation: 37 }];
+    tree.setDetail(v2, two);
+    nextTick();
+    await run();
+    const v2Levels = await levels(m.file);
+    expect(v2Levels.filter((l) => !l.retired).map((l) => l.name)).toEqual([
+      'B1',
+      'Level 00',
+      'Level 01',
+      'Level 02',
+    ]);
+
+    // Version 2 leaves the source, and the read of version 1 again fails in this run.
+    connector.failOn(v1Id, new Error('synthetic: the read failed'));
+    tree.removeNewestVersion(m.file);
+    nextTick();
+    const rolled = await run();
+    // P2-39 L2: every version of the file is "not read" again, so version 1 is due for a read.
+    expect(
+      await rows(
+        `SELECT detail_read_at IS NULL AS unread FROM bim.source_version WHERE external_id = $1`,
+        [v1Id],
+      ),
+    ).toEqual([{ unread: true }]);
+    // Version 1 is current again at once, on its own row; its floors wait for the read.
+    expect((await versions(m.file)).map((v) => [v.id, v.status])).toEqual([
+      [v1Row.id, 'ready'],
+      [expect.any(String), 'retired'],
+    ]);
+    expect(await levels(m.file)).toEqual(v2Levels);
+    expect(rolled.details.notShown).toContainEqual(
+      line(m.nexus.id, 'model_file', 'levels_pending_newer_version'),
+    );
+
+    // The read works again (P2-39 tries after its day of back-off): version 1's floors replace version 2's, on the
+    // same rows.
+    connector.failOn(v1Id, undefined);
+    nextDay();
+    const back = await run();
+    expect(await liveLevels(m.file)).toEqual(v1Levels);
+    expect((await levels(m.file)).find((l) => l.guid === 'lvl-02')).toMatchObject({
+      retired: true,
+    });
+    expect(await livePlans()).toEqual([
+      { level: 'Level 00', view: V.sheet00 },
+      { level: 'Level 01', view: V.sheet01 },
+    ]);
+    expect(back.details.notShown).not.toContainEqual(
+      expect.objectContaining({ reason: 'levels_pending_newer_version' }),
+    );
+  });
+
+  it('M2: one project list without the code, or with one too long, keeps the code and the link; N lists in a row unlink; the stored code again resets the count', async () => {
+    await setMisses(2);
+    const m = await linked();
+    tree.setDetail(newest(m.file), tower());
+    await run();
+    const misses = async () =>
+      (
+        await rows<{ job_number: string | null; misses: number; linked: boolean }>(
+          `SELECT job_number, job_number_misses AS misses, project_id IS NOT NULL AS linked
+             FROM bim.source_project WHERE external_id = $1`,
+          [m.projectId],
+        )
+      )[0];
+
+    // One read without the field: nothing changes but the count.
+    tree.setJobNumber(m.projectId, undefined);
+    nextDay();
+    await run();
+    expect(await misses()).toEqual({ job_number: m.nexus.code, misses: 1, linked: true });
+    expect((await models())[0]).toMatchObject({ retired: false });
+
+    // The stored code again: the count starts again.
+    tree.setJobNumber(m.projectId, m.nexus.code);
+    nextDay();
+    await run();
+    expect(await misses()).toEqual({ job_number: m.nexus.code, misses: 0, linked: true });
+
+    // A code too long for the column is not "no code", it is unknown: a miss, the link stays.
+    tree.setJobNumber(m.projectId, 'J'.repeat(101));
+    nextDay();
+    await run();
+    expect(await misses()).toEqual({ job_number: m.nexus.code, misses: 1, linked: true });
+
+    // Another valid code: the second miss in a row. Now the reported value is taken, and the link goes.
+    tree.setJobNumber(m.projectId, 'JOB-SOMEONE-ELSE');
+    nextDay();
+    const off = await run();
+    expect(await misses()).toEqual({ job_number: 'JOB-SOMEONE-ELSE', misses: 0, linked: false });
+    expect((await models())[0]).toMatchObject({ retired: true });
+    expect(off.details.notShown).toContainEqual(
+      line(null, 'source_project', 'no_project_code_match', 'Source Tower.rvt'),
+    );
+  });
+
+  it('M2: a second source project with the code of a project that is already fed is not linked; the link stays, and the run warns with both ids', async () => {
+    const m = await linked();
+    tree.setDetail(newest(m.file), tower());
+    await run();
+    const twin = tree.addProject('Second source', { jobNumber: m.nexus.code });
+    tree.addFile(twin.topFolderId, 'Twin.rvt');
+    nextDay();
+    const outcome = await run();
+    expect(await sourceLink(m.projectId)).toEqual([
+      { project_id: m.nexus.id, job_number: m.nexus.code },
+    ]);
+    expect(await sourceLink(twin.projectId)).toEqual([
+      { project_id: null, job_number: m.nexus.code },
+    ]);
+    expect((await models()).map((x) => [x.name, x.retired])).toEqual([['Tower.rvt', false]]);
+    expect(outcome.status).toBe('partial');
+    expect(outcome.details.warnings).toContainEqual({
+      code: 'source_project_ambiguous',
+      kept: m.projectId,
+      others: [twin.projectId],
+    });
+    expect(outcome.details.notShown).toContainEqual(
+      line(null, 'source_project', 'several_project_code_matches', 'Second source'),
+    );
+    expect(syncRunDetailsSchema.safeParse(outcome.details).success).toBe(true);
+  });
+
+  it('M3, L2, L4: a file whose rows the database refuses does not stop the others, is said on integration health, and is tried again a day later', async () => {
+    const a = await linked('A.rvt');
+    const b = await linked('B.rvt');
+    tree.setDetail(newest(a.file), tower());
+    tree.setDetail(newest(b.file), tower());
+    // The database refuses the model of file A (a trigger of the test, dropped at the end).
+    await admin.query(`CREATE TABLE public.p2_50_refuse (external_id text PRIMARY KEY)`);
+    await admin.query(`INSERT INTO public.p2_50_refuse VALUES ($1)`, [a.file]);
+    await admin.query(`
+      CREATE FUNCTION public.p2_50_refuse() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+      SET search_path = pg_catalog, public AS $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM public.p2_50_refuse r WHERE r.external_id = NEW.external_id) THEN
+          RAISE EXCEPTION 'p2_50 test: refused';
+        END IF;
+        RETURN NEW;
+      END $$`);
+    await admin.query(`CREATE TRIGGER p2_50_refuse BEFORE INSERT OR UPDATE ON bim.model
+                         FOR EACH ROW EXECUTE FUNCTION public.p2_50_refuse()`);
+    const failedAt = async () =>
+      (
+        await rows<{ at: Date | null }>(
+          `SELECT model_sync_failed_at AS at FROM bim.source_item WHERE external_id = $1`,
+          [a.file],
+        )
+      )[0]!.at;
+    try {
+      const first = await run();
+      expect((await models()).map((x) => x.name)).toEqual(['B.rvt']);
+      expect(await levels(b.file)).toHaveLength(4);
+      expect(last()).toMatchObject({ files: 2, failed: 1, backedOff: 0, modelsInserted: 1 });
+      expect(errors).toHaveLength(1);
+      expect(first.status).toBe('partial');
+      expect(first.details.warnings).toContainEqual({ code: 'model_files_failed', count: 1 });
+      expect(await failedAt()).toEqual(new Date(clock));
+
+      // The next run does not try it again (no new error), and still says it.
+      nextTick();
+      const second = await run();
+      expect(errors).toHaveLength(1);
+      expect(last()).toMatchObject({ failed: 0, backedOff: 1 });
+      expect(second.details.warnings).toContainEqual({ code: 'model_files_failed', count: 1 });
+    } finally {
+      await admin.query(`DROP TRIGGER p2_50_refuse ON bim.model`);
+      await admin.query(`DROP FUNCTION public.p2_50_refuse()`);
+      await admin.query(`DROP TABLE public.p2_50_refuse`);
+    }
+
+    // The refusal is gone, but the day is not over: still not tried.
+    nextTick();
+    await run();
+    expect((await models()).map((x) => x.name)).toEqual(['B.rvt']);
+    // A day after the failure: tried, shown, and the mark is cleared.
+    clock += MODEL_SYNC_RETRY_MS;
+    const fixed = await run();
+    expect((await models()).map((x) => x.name).sort()).toEqual(['A.rvt', 'B.rvt']);
+    expect(await failedAt()).toBeNull();
+    expect(last()).toMatchObject({ failed: 0, backedOff: 0 });
+    expect(fixed.details.warnings).not.toContainEqual(
+      expect.objectContaining({ code: 'model_files_failed' }),
+    );
+  });
+
+  it('M3: a version with no viewer reference (a region the connector does not know) is not made, and is said as viewable_unknown_region', async () => {
+    const m = await linked();
+    tree.setDetail(newest(m.file), tower());
+    const none = await run({ viewableRef: () => undefined });
+    expect(await versions(m.file)).toEqual([]);
+    expect(await building(m.file)).toEqual([]);
+    expect(none.details.notShown).toContainEqual(
+      line(m.nexus.id, 'model_version', 'viewable_unknown_region'),
+    );
+    expect(none.details.notShown).not.toContainEqual(
+      expect.objectContaining({ reason: 'viewable_not_finished' }),
+    );
+    nextTick();
+    await run();
+    expect((await versions(m.file)).map((v) => v.status)).toEqual(['ready']);
+  });
+
+  it('M3 (Q609): a source project that now feeds another Nexus project: its model stays in the first, and the second says model_in_other_project', async () => {
+    const m = await linked();
+    tree.setDetail(newest(m.file), tower());
+    await run();
+    // The code moves to another Nexus project (a change on the Nexus side takes effect at once).
+    await admin.query(`UPDATE core.project SET code = 'JOB-OLD' WHERE id = $1`, [m.nexus.id]);
+    const other = await nexusProject('Takes the code over', m.nexus.code);
+    nextTick();
+    const moved = await run();
+    expect(await sourceLink(m.projectId)).toEqual([
+      { project_id: other.id, job_number: m.nexus.code },
+    ]);
+    expect((await models()).map((x) => [x.project, x.retired])).toEqual([[m.nexus.id, true]]);
+    expect(moved.details.notShown).toContainEqual(
+      line(other.id, 'model_file', 'model_in_other_project'),
+    );
+    expect(errors).toEqual([]);
+  });
+
+  it('L1: two live versions with one number: no 23505 at any run, the shown version stays, and it is said as duplicate_version_number', async () => {
+    const m = await linked();
+    tree.setDetail(newest(m.file), tower());
+    await run();
+    const v1 = (await versions(m.file))[0]!;
+    const v2 = tree.addVersion(m.file);
+    (
+      tree.fixture.versionsByItem[m.file]!.data[0]!.attributes as { versionNumber: number }
+    ).versionNumber = 1;
+    tree.setDetail(v2, tower());
+    const outcomes: BimSourceSyncOutcome[] = [];
+    for (let i = 0; i < 2; i++) {
+      nextTick();
+      outcomes.push(await run());
+    }
+    expect(errors).toEqual([]);
+    expect(outcomes.map((o) => stepOf(o).status)).toEqual(['ok', 'ok']);
+    expect((await versions(m.file)).map((v) => [v.id, v.status])).toEqual([[v1.id, 'ready']]);
+    for (const o of outcomes) {
+      expect(o.details.notShown).toContainEqual(
+        line(m.nexus.id, 'model_version', 'duplicate_version_number'),
+      );
+    }
+    expect(outcomes[1]!.details.notShown).toEqual(outcomes[0]!.details.notShown);
+  });
+
+  it('L2: a source level without a guid gets no Nexus level; the floors are sorted by the number (-2, 9, 13), not as text', async () => {
+    const m = await linked();
+    tree.setDetail(newest(m.file), {
+      ...tower('m'),
+      levels: [
+        { guid: 'lvl-x', name: 'X thirteen', elevation: 13 },
+        { guid: 'lvl-y', name: 'Y nine', elevation: 9 },
+        { guid: 'lvl-z', name: 'Z minus two', elevation: -2 },
+        { name: 'No guid', elevation: 5 },
+      ],
+      planTies: [],
+    });
+    await run();
+    expect(
+      await rows(
+        `SELECT name FROM bim.source_level WHERE level_guid IS NULL AND retired_at IS NULL`,
+      ),
+    ).toEqual([{ name: 'No guid' }]);
+    expect((await levels(m.file)).map((l) => [l.sort, l.name, l.elevation])).toEqual([
+      [0, 'Z minus two', '-2.00'],
+      [1, 'Y nine', '9.00'],
+      [2, 'X thirteen', '13.00'],
+    ]);
+  });
+
+  it('L3: a model with no version to show any more: its building and levels are retired in the same run; they come back on the same rows', async () => {
+    const m = await linked();
+    tree.setDetail(newest(m.file), tower());
+    await run();
+    const before = { building: await building(m.file), levels: await levels(m.file) };
+    expect(await livePlans()).toHaveLength(2);
+
+    // Version 2 is not converted yet, and the source no longer lists version 1.
+    const v2 = tree.addVersion(m.file);
+    tree.fixture.versionsByItem[m.file]!.data.pop();
+    nextTick();
+    const empty = await run();
+    expect((await versions(m.file)).map((v) => v.status)).toEqual(['retired']);
+    expect(await building(m.file)).toEqual([{ ...before.building[0]!, retired: true }]);
+    expect((await levels(m.file)).every((l) => l.retired)).toBe(true);
+    expect(await livePlans()).toEqual([]);
+    expect((await moduleRows()).map((r) => r.retired)).toEqual([true]);
+    expect(last()).toMatchObject({ buildingsRetired: 1, levelsRetired: 4, plansRetired: 2 });
+    expect(empty.details.notShown).toContainEqual(
+      line(m.nexus.id, 'model_version', 'viewable_not_finished'),
+    );
+
+    // Version 2 is converted: the same building and levels are live again.
+    tree.setDetail(v2, tower());
+    nextTick();
+    await run();
+    expect((await versions(m.file)).map((v) => [v.no, v.status])).toEqual([
+      [1, 'retired'],
+      [2, 'ready'],
+    ]);
+    expect(await building(m.file)).toEqual(before.building);
+    expect(await levels(m.file)).toEqual(before.levels);
+    expect(await livePlans()).toHaveLength(2);
+    expect(last()).toMatchObject({ buildingsRevived: 1, levelsRevived: 4 });
   });
 });
