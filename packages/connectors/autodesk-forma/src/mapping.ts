@@ -12,8 +12,12 @@
 
 import type {
   SourceModelItem,
+  SourceModelLevel,
+  SourceModelPlanTie,
   SourceModelProject,
   SourceModelVersion,
+  SourceModelVersionDetail,
+  SourceModelView,
 } from '@nexus/connectors-core';
 
 /** A JSON:API resource, as the Data Management API sends it. Read as untrusted data. */
@@ -452,8 +456,22 @@ export interface AutodeskGeoreference {
   locationParameters?: Record<string, string | number | boolean>;
 }
 
+/**
+ * One viewport of the level data: a view placed on a sheet. VERIFY IN P2-41a (the P2-40 list): that `viewGuid` and
+ * `sheetGuid` equal the `viewableID` of a manifest node when that view or sheet was published, that a plan view
+ * names its level at `extensions.viewRange.cutPlane.levelGuid`, and that a view on no sheet has no viewport.
+ */
+export interface AutodeskViewport {
+  viewGuid?: string;
+  sheetGuid?: string;
+  /** The level the view is cut at, as reported. Absent on a view that is not a plan. */
+  levelGuid?: string;
+}
+
 export interface AutodeskLevelData {
   levels: AutodeskLevel[];
+  /** As reported. Empty when the file has none. */
+  viewports: AutodeskViewport[];
   /**
    * Always absent today: the file states no unit and no page read documents one (Q503). An elevation is stored
    * with an unknown unit and `core.level.elevation_m` stays null until the unit is known (05 section 8.6a).
@@ -488,6 +506,26 @@ export function mapLevelData(body: unknown): AutodeskLevelData {
     });
   }
 
+  const viewports: AutodeskViewport[] = [];
+  for (const row of Array.isArray(root.viewports) ? root.viewports : []) {
+    if (!isRecord(row)) {
+      invalidRows += 1;
+      continue;
+    }
+    const extensions = isRecord(row.extensions) ? row.extensions : undefined;
+    const viewRange =
+      extensions && isRecord(extensions.viewRange) ? extensions.viewRange : undefined;
+    const cutPlane = viewRange && isRecord(viewRange.cutPlane) ? viewRange.cutPlane : undefined;
+    const viewGuid = text(row.viewGuid);
+    const sheetGuid = text(row.sheetGuid);
+    const levelGuid = text(cutPlane?.levelGuid);
+    viewports.push({
+      ...(viewGuid !== undefined ? { viewGuid } : {}),
+      ...(sheetGuid !== undefined ? { sheetGuid } : {}),
+      ...(levelGuid !== undefined ? { levelGuid } : {}),
+    });
+  }
+
   const georeference: AutodeskGeoreference = {};
   const transform = root.refPointTransformation;
   if (
@@ -510,7 +548,102 @@ export function mapLevelData(body: unknown): AutodeskLevelData {
     }
     if (Object.keys(plain).length > 0) georeference.locationParameters = plain;
   }
-  return { levels, georeference, invalidRows };
+  return { levels, viewports, georeference, invalidRows };
+}
+
+/**
+ * What is inside one file version, in the source-neutral form (P2-39): the manifest's viewables as views, the
+ * levels, and WHICH 2D VIEW SHOWS WHICH LEVEL.
+ *
+ * THE TIE COMES FROM THE MODEL'S DATA ONLY, NEVER FROM A NAME: a viewport that names a level at its cut plane ties
+ * that level to the published 2D viewable whose `viewableID` is the viewport's view (`via: 'view'`) and to the one
+ * whose `viewableID` is the viewport's sheet (`via: 'sheet'`). A 2D view that is on no sheet has no viewport and
+ * so no tie, whatever it is called ("Floor Plan: Roof" is not tied to the level "Roof"). VERIFY IN P2-41a.
+ *
+ * A viewable's `kind` is given only when a viewport names it: as a sheet, or as a view. Named as both, or by no
+ * viewport: absent (Q501: never guessed).
+ */
+export function mapVersionDetail(
+  manifest: AutodeskManifest,
+  levelData: AutodeskLevelData | undefined,
+  attempts: number,
+): SourceModelVersionDetail {
+  const converted = manifest.exists && manifest.state === MANIFEST_STATE_DONE;
+  const state = manifest.state !== undefined ? { derivativeState: manifest.state } : {};
+  if (!converted) {
+    return {
+      ...state,
+      converted: false,
+      views: [],
+      hasLevelData: false,
+      levels: [],
+      planTies: [],
+      invalidRows: 0,
+      complete: false,
+      attempts,
+    };
+  }
+  let invalidRows = manifest.invalidRows + (levelData?.invalidRows ?? 0);
+  const viewports = levelData?.viewports ?? [];
+  const asSheet = new Set(
+    viewports.flatMap((v) => (v.sheetGuid !== undefined ? [v.sheetGuid] : [])),
+  );
+  const asView = new Set(viewports.flatMap((v) => (v.viewGuid !== undefined ? [v.viewGuid] : [])));
+  const twoD = new Map<string, string>();
+  const views: SourceModelView[] = manifest.viewables.map((viewable) => {
+    const id = viewable.viewableId;
+    if (viewable.role === '2d' && id !== undefined && !twoD.has(id)) twoD.set(id, viewable.guid);
+    const sheet = id !== undefined && asSheet.has(id);
+    const view = id !== undefined && asView.has(id);
+    return {
+      externalId: viewable.guid,
+      name: viewable.name,
+      dimension: viewable.role,
+      ...(sheet !== view ? { kind: sheet ? ('sheet' as const) : ('view' as const) } : {}),
+    };
+  });
+
+  const levels: SourceModelLevel[] = [];
+  const guids = new Set<string>();
+  for (const level of levelData?.levels ?? []) {
+    if (level.guid !== undefined) {
+      // Two levels with one guid: the second cannot be told from the first. Dropped and counted.
+      if (guids.has(level.guid)) {
+        invalidRows += 1;
+        continue;
+      }
+      guids.add(level.guid);
+    }
+    levels.push({ ...level });
+  }
+
+  const planTies: SourceModelPlanTie[] = [];
+  const seen = new Set<string>();
+  const tie = (levelGuid: string, id: string | undefined, via: 'view' | 'sheet'): void => {
+    const viewExternalId = id === undefined ? undefined : twoD.get(id);
+    if (viewExternalId === undefined) return;
+    const key = `${levelGuid}\n${viewExternalId}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    planTies.push({ levelGuid, viewExternalId, via });
+  };
+  for (const viewport of viewports) {
+    if (viewport.levelGuid === undefined || !guids.has(viewport.levelGuid)) continue;
+    tie(viewport.levelGuid, viewport.viewGuid, 'view');
+    tie(viewport.levelGuid, viewport.sheetGuid, 'sheet');
+  }
+  return {
+    ...state,
+    converted: true,
+    views,
+    hasLevelData: levelData !== undefined,
+    levels,
+    ...(levelData?.elevationUnit !== undefined ? { elevationUnit: levelData.elevationUnit } : {}),
+    planTies,
+    invalidRows,
+    complete: invalidRows === 0,
+    attempts,
+  };
 }
 
 /**

@@ -776,6 +776,8 @@ describe('the level data, the georeference, the outline and the rooms', () => {
         // Not a number at the source: the level is listed with no elevation, never with 0.
         { guid: 'syn-level-3', name: 'Roof' },
       ],
+      // The file of this fixture places no view on a sheet.
+      viewports: [],
       georeference: {
         refPointTransformation: [1, 0, 0, 0, 1, 0, 0, 0, 1, 12.5, -3.25, 0],
         locationParameters: { placeName: 'Synthetic place' },

@@ -218,6 +218,7 @@ describe('what the connector really sends', () => {
       [
         ...MODEL_SOURCE_METHODS,
         'readManifest',
+        'readVersionDetail',
         'readLevelData',
         'readGeoreference',
         'readOutline',
