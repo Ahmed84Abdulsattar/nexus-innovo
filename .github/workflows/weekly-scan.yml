@@ -45,6 +45,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Secret scan of every branch and tag (gitleaks)
+        shell: bash
         run: >-
           docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo
           --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/repo
