@@ -14,6 +14,8 @@ export class SyntheticModelZoneReader implements ModelZoneReader {
   private readonly answers = new Map<string, SourceModelZonesRead | Error>();
   /** Every call, in order: the version asked for and its project. */
   readonly calls: { versionExternalId: string; project: SourceModelProjectRef }[] = [];
+  /** The read's time limit the zone sync is to use; absent, its default. */
+  readTimeoutMs?: number;
 
   /** The rooms of one version. `invalidRows`: rows the source would have dropped. */
   setZones(versionExternalId: string, zones: SourceModelZone[], invalidRows = 0): void {

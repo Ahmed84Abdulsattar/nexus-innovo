@@ -12,6 +12,8 @@ import {
   planZones,
   zoneExternalId,
   zoneInputHash,
+  zonePointsOf,
+  ZONE_POINTS_PER_MODEL_MAX,
   ZONES_PER_MODEL_MAX,
   type ZonePlan,
 } from './bim-zone-plan.js';
@@ -34,10 +36,10 @@ import { BimZoneStore, type ZoneSyncCursor, type ZoneSyncDone } from './bim-zone
  * NOT WIRED: no reader exists (the Autodesk connector cannot list rooms, Q506) and the keys are not there (Q527).
  * `jobs.module.ts` gives the step to `BIM_SOURCE_SYNC_STEPS` when a reader is provided, with `withZoneStep`.
  *
- * A read that fails, says "no room list" (`found: false`) or has too many rooms changes nothing, and that version
- * is not read again for `ZONE_RETRY_MS` (a new version is read at once). So is a read whose write fails. A budget
- * refusal or the end of the run's time cuts the step with no back-off; the rest is done at the next run. One
- * model that fails never stops the others.
+ * A read that fails, says "no room list" (`found: false`), or has too many rooms or outline positions changes
+ * nothing and retires nothing, and that version is not read again for `ZONE_RETRY_MS` (a new version is read at
+ * once). So is a read whose write fails. A budget refusal or the end of the run's time cuts the step with no
+ * back-off; the rest is done at the next run. One model that fails never stops the others.
  */
 
 export const BIM_ZONE_SYNC_STEP = 'zones';
@@ -45,8 +47,14 @@ export const BIM_ZONE_SYNC_STEP = 'zones';
 export const ZONE_MAX_DISTANCE_M_DEFAULT = 5000;
 /** A version that gave nothing to store is read again after a day, as P2-39's `detail_tried_at`. */
 export const ZONE_RETRY_MS = 24 * 60 * 60 * 1000;
-/** How long a room read may take, before any wait for the budget. */
-const READ_TIMEOUT_MS = 60_000;
+/**
+ * How long a room read may take, before any wait for the budget, when the reader does not say
+ * (`ModelZoneReader.readTimeoutMs`). To be reviewed when a real reader is wired (Q644).
+ */
+export const ZONE_READ_TIMEOUT_MS_DEFAULT = 60_000;
+/** A reader's own time limit is used between these bounds. */
+const READ_TIMEOUT_MS_MIN = 1_000;
+const READ_TIMEOUT_MS_MAX = 600_000;
 
 /**
  * The step names it must run after, in the same run: P2-39's levels and plans step and P2-50's model sync. Names,
@@ -66,7 +74,11 @@ export function withZoneStep(
 }
 
 export interface ZoneSyncLogLine {
-  event: 'nexus.bim_zone.not_shown' | 'nexus.bim_zone.read_failed' | 'nexus.bim_zone.write_failed';
+  event:
+    | 'nexus.bim_zone.not_shown'
+    | 'nexus.bim_zone.read_failed'
+    | 'nexus.bim_zone.write_failed'
+    | 'nexus.bim_zone.cursor_save_failed';
   /** `bim.model.id`. Never a name. Absent on a line that counts over the whole run. */
   modelId?: string;
   /** A fixed code, or an error's name. */
@@ -117,6 +129,15 @@ export class BimZoneSyncStep implements BimSourceSyncStep {
     for (const part of [cursor.done, cursor.tried]) {
       for (const modelId of Object.keys(part)) if (!live.has(modelId)) delete part[modelId];
     }
+    const ownTimeout = this.options.reader.readTimeoutMs;
+    const readTimeoutMs =
+      typeof ownTimeout === 'number' && Number.isFinite(ownTimeout)
+        ? Math.min(READ_TIMEOUT_MS_MAX, Math.max(READ_TIMEOUT_MS_MIN, ownTimeout))
+        : ZONE_READ_TIMEOUT_MS_DEFAULT;
+    /** False while an error may be on its way out of the loop: a failed save must not hide it. */
+    let finished = false;
+    /** A failed save after a loop that finished: thrown once the step is over. */
+    let saveFailed: { error: unknown } | undefined;
     const tried = (modelId: string, version: string): void => {
       cursor.tried[modelId] = { v: version, at: at.toISOString() };
     };
@@ -150,7 +171,7 @@ export class BimZoneSyncStep implements BimSourceSyncStep {
                 { externalId: model.sourceVersionId, project: model.project },
                 { signal },
               ),
-            context.callOptions(READ_TIMEOUT_MS),
+            context.callOptions(readTimeoutMs),
           );
         } catch (error) {
           // The budget or the run's time: no back-off, the rest is read at the next run.
@@ -185,6 +206,17 @@ export class BimZoneSyncStep implements BimSourceSyncStep {
           tried(model.modelId, mark.v);
           continue;
         }
+        const points = zonePointsOf(read.zones);
+        if (points > ZONE_POINTS_PER_MODEL_MAX) {
+          log({
+            event: 'nexus.bim_zone.not_shown',
+            modelId: model.modelId,
+            reason: 'too_many_points',
+            count: points,
+          });
+          tried(model.modelId, mark.v);
+          continue;
+        }
         result.read += read.zones.length;
 
         let plan: ZonePlan;
@@ -192,7 +224,7 @@ export class BimZoneSyncStep implements BimSourceSyncStep {
           const keys = read.zones
             .filter((z) => typeof z.externalId === 'string')
             .map((z) => zoneExternalId(model.sourceItemExternalId, z.externalId));
-          plan = planZones({
+          plan = await planZones({
             model: {
               id: model.modelId,
               projectId: model.projectId,
@@ -226,6 +258,7 @@ export class BimZoneSyncStep implements BimSourceSyncStep {
         cursor.done[model.modelId] = mark;
         delete cursor.tried[model.modelId];
       }
+      finished = true;
     } finally {
       // Once per run: a model with a default location would put every room far away.
       if (tooFar > 0) {
@@ -244,9 +277,16 @@ export class BimZoneSyncStep implements BimSourceSyncStep {
       }
       // What was read is remembered even when the step is cut. Never after the run was cancelled.
       if (JSON.stringify(cursor) !== before && (!run.signal.aborted || run.timedOut)) {
-        await new BimZoneStore(context.db, context.sourceSystem).saveCursor(cursor, at);
+        try {
+          await new BimZoneStore(context.db, context.sourceSystem).saveCursor(cursor, at);
+        } catch (error) {
+          // Logged, and thrown only when nothing else is: the error that stopped the loop is the one that counts.
+          log({ event: 'nexus.bim_zone.cursor_save_failed', reason: errorName(error) });
+          if (finished) saveFailed = { error };
+        }
       }
     }
+    if (saveFailed) throw saveFailed.error;
     return result;
   }
 

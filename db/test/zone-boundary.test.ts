@@ -7,16 +7,16 @@ import { migrate } from '../src/admin/migrate.js';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '../src/testing.js';
 
 /**
- * Migration 0035_zone_boundary (P2-51; P2-31 review N4, Q539): a zone's boundary is NULL or a GeoJSON Polygon or
+ * Migration 0034_zone_boundary (P2-51; P2-31 review N4, Q539): a zone's boundary is NULL or a GeoJSON Polygon or
  * MultiPolygon with exactly "type" and "coordinates", at most 64 KB. The up changes no row and refuses while a
  * boundary of another shape is stored; the down drops the check.
  */
 
-/** 0035 and every migration after it: the down test reverts them all, so a later migration does not break it. */
-const FROM_0035 = readdirSync(fileURLToPath(new URL('../migrations/', import.meta.url)))
+/** 0034 and every migration after it: the down test reverts them all, so a later migration does not break it. */
+const FROM_0034 = readdirSync(fileURLToPath(new URL('../migrations/', import.meta.url)))
   .filter((f) => /^\d{4}_.+\.sql$/.test(f))
   .map((f) => f.replace(/\.sql$/, ''))
-  .filter((name) => name >= '0035_zone_boundary')
+  .filter((name) => name >= '0034_zone_boundary')
   .sort();
 
 const sqlState = (p: Promise<unknown>): Promise<string | undefined> =>
@@ -60,7 +60,7 @@ const REFUSED: [what: string, value: unknown][] = [
   ],
 ];
 
-describe.skipIf(testDatabaseAdminUrl === undefined)('0035_zone_boundary (PostgreSQL)', () => {
+describe.skipIf(testDatabaseAdminUrl === undefined)('0034_zone_boundary (PostgreSQL)', () => {
   let db: TestDatabase;
   let admin: pg.Client;
   let worker: pg.Client;
@@ -101,6 +101,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0035_zone_boundary (Postgre
     expect(rows).toEqual([{ conname: 'zone_boundary_chk', convalidated: true }]);
   });
 
+  it('the index of a model\'s zones is there, on the rows of the model only', async () => {
+    const rows = (await admin.query(`SELECT indexdef FROM pg_indexes WHERE schemaname = 'core' AND indexname = 'zone_bim_model_idx'`)).rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].indexdef).toMatch(/\(bim_ref ->> 'modelId'::text\)+ WHERE \(source_system = 'bim'::text\)$/);
+  });
+
   it('takes no boundary, a Polygon and a MultiPolygon, as stored', async () => {
     for (const boundary of [null, POLYGON, MULTI]) {
       const id = (await insertZone(admin, boundary)).rows[0]!.id;
@@ -132,10 +138,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0035_zone_boundary (Postgre
     const fresh = await createTestDatabase();
     const c = new pg.Client({ connectionString: fresh.adminUrl });
     await c.connect();
-    const down = () => migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0035.length, confirmDatabase: fresh.name });
+    const down = () => migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0034.length, confirmDatabase: fresh.name });
     const up = () => migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
     const has = async (): Promise<number | null> =>
       (await c.query(`SELECT 1 FROM pg_constraint WHERE conrelid = 'core.zone'::regclass AND conname = 'zone_boundary_chk'`)).rowCount;
+    const hasIndex = async (): Promise<number | null> =>
+      (await c.query(`SELECT 1 FROM pg_indexes WHERE schemaname = 'core' AND indexname = 'zone_bim_model_idx'`)).rowCount;
     try {
       const p = (await c.query<{ id: string }>(`INSERT INTO core.project (name) VALUES ($1) RETURNING id`, [`P ${tag()}`])).rows[0]!.id;
       const good = (
@@ -143,8 +151,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0035_zone_boundary (Postgre
       ).rows[0]!.id;
       expect(await has()).toBe(1);
 
-      expect((await down()).applied).toEqual(FROM_0035);
+      expect((await down()).applied).toEqual(FROM_0034);
       expect(await has()).toBe(0);
+      expect(await hasIndex()).toBe(0);
       expect((await c.query(`SELECT boundary FROM core.zone WHERE id = $1`, [good])).rows[0].boundary).toEqual(POLYGON);
 
       // Without the check a boundary of another shape can be stored.
@@ -159,8 +168,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0035_zone_boundary (Postgre
 
       // An operator sets it to "no outline" (the row stays), and the up runs.
       await c.query(`UPDATE core.zone SET boundary = NULL WHERE id = $1`, [bad]);
-      expect((await up()).applied).toEqual(FROM_0035);
+      expect((await up()).applied).toEqual(FROM_0034);
       expect(await has()).toBe(1);
+      expect(await hasIndex()).toBe(1);
       expect((await c.query(`SELECT boundary FROM core.zone WHERE id = $1`, [good])).rows[0].boundary).toEqual(POLYGON);
     } finally {
       await c.end();

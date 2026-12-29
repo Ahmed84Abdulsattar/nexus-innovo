@@ -12,18 +12,19 @@ import {
  * rings in the RFC's direction (the outer ring counter-clockwise, a hole clockwise) and nothing else in it. What is
  * not that is stored as NO boundary, with a fixed reason for the log; it is never repaired by guessing.
  *
- * Two things are put right, because they change nothing of the shape:
+ * Four things are put right, because they change nothing of the shape:
  * - the direction of a ring (a ring drawn the other way round is the same ring);
- * - a height (a third number of a position) is dropped, and a number is cut to 7 decimals (about a centimetre);
- * - a position that repeats the one before it after that cut is dropped.
+ * - a height (a third number of a position) is dropped;
+ * - a number is cut to 7 decimals (about a centimetre);
+ * - a position that repeats the one before it after that cut is dropped (a curved wall drawn in millimetres).
  *
  * Everything else is refused: another geometry type, another member (`crs`, `bbox`: the first would say the numbers
  * are not WGS 84), a ring that is not closed, has fewer than 4 positions, has no area or crosses itself, a hole
- * that is not inside its outer ring, polygons that overlap, a number outside the ranges of longitude and latitude,
- * and a boundary over the limits.
+ * that is not inside its outer ring, holes that overlap or lie one inside another, polygons that overlap, a number
+ * outside the ranges of longitude and latitude, and a boundary over the limits.
  *
  * Pure: no database, no clock. The worker calls it; the database then checks the shape and the size
- * (`zone_boundary_chk`, migration 0035).
+ * (`zone_boundary_chk`, migration 0034).
  */
 
 export type ZonePosition = [longitude: number, latitude: number];
@@ -45,6 +46,7 @@ export const ZONE_BOUNDARY_REFUSALS = [
   'ring_no_area',
   'ring_crosses_itself',
   'hole_outside',
+  'holes_overlap',
   'polygons_overlap',
   'too_many_points',
   'too_many_parts',
@@ -283,24 +285,6 @@ function samplesOf(ring: ZoneRing): ZonePosition[] {
   return samples;
 }
 
-/**
- * Do two polygons share an area? Touching along a side or at a corner is not an overlap, and a polygon that lies
- * in a hole of the other is apart from it. Found by: two outer sides that cross; the same outline twice; or a
- * corner or the middle of a side of one that is inside the other (and not in one of its holes).
- */
-function polygonsOverlap(a: ZoneRing[], b: ZoneRing[]): boolean {
-  const outerA = a[0] as ZoneRing;
-  const outerB = b[0] as ZoneRing;
-  if (ringsCross(outerA, outerB) || sameOutline(outerA, outerB)) return true;
-  const reaches = (ring: ZoneRing, into: ZoneRing[]): boolean =>
-    samplesOf(ring).some(
-      (point) =>
-        placeOf(point, into[0] as ZoneRing) === 'inside' &&
-        !into.slice(1).some((hole) => placeOf(point, hole) !== 'outside'),
-    );
-  return reaches(outerA, b) || reaches(outerB, a);
-}
-
 /** Every corner of each ring lies on the other: the two rings draw the same outline. */
 function sameOutline(a: ZoneRing, b: ZoneRing): boolean {
   return (
@@ -309,13 +293,62 @@ function sameOutline(a: ZoneRing, b: ZoneRing): boolean {
   );
 }
 
+/**
+ * Do the areas inside two rings meet? Touching along a side or at a corner is not meeting. Found by: two sides that
+ * cross; the same outline twice; or a corner or the middle of a side of one that is inside the other (which is also
+ * how a ring inside the other is found).
+ */
+function ringsShareArea(a: ZoneRing, b: ZoneRing): boolean {
+  if (ringsCross(a, b) || sameOutline(a, b)) return true;
+  return (
+    samplesOf(a).some((point) => placeOf(point, b) === 'inside') ||
+    samplesOf(b).some((point) => placeOf(point, a) === 'inside')
+  );
+}
+
+/** Is the point inside the polygon's area: inside its outer ring and outside (not on) every hole? */
+function inSolid(point: ZonePosition, polygon: ZoneRing[]): boolean {
+  return (
+    placeOf(point, polygon[0] as ZoneRing) === 'inside' &&
+    polygon.slice(1).every((hole) => placeOf(point, hole) === 'outside')
+  );
+}
+
+/**
+ * Do two polygons share an area? Touching along a side or at a corner is not an overlap, and a polygon that lies
+ * in a hole of the other is apart from it. Found by:
+ * - a side of ANY ring of one (outer or hole) that crosses a side of any ring of the other. Near a crossing of two
+ *   rings, the two areas always meet: a part in an L-shaped hole that cuts across the solid corner is found so;
+ * - the same outline twice;
+ * - a corner or the middle of a side of ANY ring of one that is inside the area of the other. A point on a hole is
+ *   on the edge of its polygon's area, so the area is right next to it.
+ */
+function polygonsOverlap(a: ZoneRing[], b: ZoneRing[]): boolean {
+  if (sameOutline(a[0] as ZoneRing, b[0] as ZoneRing)) return true;
+  for (const ringA of a) {
+    for (const ringB of b) if (ringsCross(ringA, ringB)) return true;
+  }
+  const reaches = (from: ZoneRing[], into: ZoneRing[]): boolean =>
+    from.some((ring) => samplesOf(ring).some((point) => inSolid(point, into)));
+  return reaches(a, b) || reaches(b, a);
+}
+
 function polygonOf(value: unknown, count: { points: number }): ZoneRing[] {
   if (!Array.isArray(value) || value.length === 0) throw new Refused('bad_coordinates');
   if (value.length > FOOTPRINT_MAX_HOLES + 1) throw new Refused('too_many_parts');
   const rings = value.map((ring, index) => ringOf(ring, index === 0, count));
   const outer = rings[0] as ZoneRing;
-  for (const hole of rings.slice(1)) {
+  const holes = rings.slice(1);
+  for (const hole of holes) {
     if (!ringInside(hole, outer)) throw new Refused('hole_outside');
+  }
+  // Two holes may touch; they may not overlap, and one may not lie inside another (RFC 7946 leaves that area
+  // unsaid, so it is refused, not guessed).
+  for (let i = 0; i < holes.length; i++) {
+    for (let j = i + 1; j < holes.length; j++) {
+      if (ringsShareArea(holes[i] as ZoneRing, holes[j] as ZoneRing))
+        throw new Refused('holes_overlap');
+    }
   }
   return rings;
 }

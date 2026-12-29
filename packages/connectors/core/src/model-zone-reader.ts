@@ -50,6 +50,12 @@ export type SourceModelZonesRead =
     };
 
 export interface ModelZoneReader {
+  /**
+   * How long one `readZones` may take, in milliseconds, before any wait for the request budget. The reader knows
+   * how many requests and pages a read is. Absent: the zone sync's default of 60 s. TO REVIEW when a real reader is
+   * wired (Q644): 60 s is a guess, no source has been measured.
+   */
+  readonly readTimeoutMs?: number;
   /** Every room and area of one version. A model with none answers `found: true` with an empty list. */
   readZones(
     version: { externalId: string; project: SourceModelProjectRef },

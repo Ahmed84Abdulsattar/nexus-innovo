@@ -1,6 +1,6 @@
 import type { SourceModelProjectRef } from '@nexus/connectors-core';
 import type { Database, DB, ZoneWorkerInsert } from '@nexus/db';
-import { sql, type Transaction } from 'kysely';
+import { sql, type Kysely, type RawBuilder, type Transaction } from 'kysely';
 import { shortTx } from '../../db/tx.js';
 import type { StoredZone, ZonePlan, ZoneRow } from './bim-zone-plan.js';
 
@@ -227,39 +227,13 @@ export class BimZoneStore {
 
   /**
    * The zones a plan needs: every zone of the model in its project, live or retired, and every zone stored under
-   * one of the read keys (the unique key is over all projects).
+   * one of the read keys (the unique key is over all projects). By `zone_bim_model_idx` and the unique key.
    */
   async storedZones(
     model: { id: string; projectId: string },
     externalIds: readonly string[],
   ): Promise<StoredZone[]> {
-    const rows = await this.tx((trx) =>
-      trx
-        .selectFrom('core.zone')
-        .select([
-          'id',
-          'project_id',
-          'external_id',
-          'level_id',
-          'name',
-          'kind',
-          'boundary',
-          'bim_ref',
-          'retired_at',
-        ])
-        .where('source_system', '=', ZONE_SOURCE_SYSTEM)
-        .where((eb) =>
-          eb.or([
-            eb.and([
-              eb('project_id', '=', model.projectId),
-              eb(sql<string>`bim_ref ->> 'modelId'`, '=', model.id),
-            ]),
-            // One array parameter, whatever the number of rooms.
-            eb('external_id', '=', sql<string>`ANY(${sql.val([...externalIds])}::text[])`),
-          ]),
-        )
-        .execute(),
-    );
+    const rows = await this.tx((trx) => storedZonesQuery(trx, model, externalIds).execute());
     return rows.map((r) => ({
       id: r.id,
       projectId: r.project_id,
@@ -325,25 +299,77 @@ export class BimZoneStore {
   /**
    * THE RETIRE NET (Q538): retires every live zone of a model whose level, building, model or project is retired.
    * The model sync (P2-50) retires a model, its building and its levels and never touches zones, so the zones are
-   * retired here, from the state, at every run. One statement, no outside call.
+   * retired here, from the state, at every run. One transaction, no outside call (`retireOrphanStatements`).
    */
-  async retireOrphans(at: Date): Promise<number> {
-    const result = await this.tx((trx) =>
-      sql`
-        UPDATE core.zone AS z
-           SET retired_at = ${at}
-         WHERE z.source_system = ${ZONE_SOURCE_SYSTEM}
-           AND z.retired_at IS NULL
-           AND (
-             EXISTS (SELECT 1 FROM core.level l JOIN core.building b ON b.id = l.building_id
-                      WHERE l.id = z.level_id AND (l.retired_at IS NOT NULL OR b.retired_at IS NOT NULL))
-             OR EXISTS (SELECT 1 FROM bim.model m
-                         WHERE m.id::text = z.bim_ref ->> 'modelId' AND m.retired_at IS NOT NULL)
-             OR EXISTS (SELECT 1 FROM core.project p WHERE p.id = z.project_id AND p.retired_at IS NOT NULL)
-           )`.execute(trx),
-    );
-    return Number(result.numAffectedRows ?? 0);
+  retireOrphans(at: Date): Promise<number> {
+    return this.tx(async (trx) => {
+      let retired = 0;
+      for (const statement of retireOrphanStatements(at)) {
+        retired += Number((await statement.execute(trx)).numAffectedRows ?? 0);
+      }
+      return retired;
+    });
   }
+}
+
+/** `core.zone.source_system` as a constant of the statement, so the partial index `zone_bim_model_idx` applies. */
+const BIM = sql.lit(ZONE_SOURCE_SYSTEM);
+
+/** The read of `storedZones`, on its own so its plan can be tested (EXPLAIN). */
+export function storedZonesQuery(
+  db: Kysely<DB>,
+  model: { id: string; projectId: string },
+  externalIds: readonly string[],
+) {
+  return db
+    .selectFrom('core.zone')
+    .select([
+      'id',
+      'project_id',
+      'external_id',
+      'level_id',
+      'name',
+      'kind',
+      'boundary',
+      'bim_ref',
+      'retired_at',
+    ])
+    .where('source_system', '=', BIM)
+    .where((eb) =>
+      eb.or([
+        eb.and([
+          eb('project_id', '=', model.projectId),
+          eb(sql<string>`bim_ref ->> 'modelId'`, '=', model.id),
+        ]),
+        // One array parameter, whatever the number of rooms.
+        eb('external_id', '=', sql<string>`ANY(${sql.val([...externalIds])}::text[])`),
+      ]),
+    );
+}
+
+/**
+ * The statements of the retire net, one per reason. Each starts from the retired rows (few) and reaches their live
+ * zones by an index: `zone_live_level_idx`, `zone_bim_model_idx`, `zone_live_project_level_idx`. None reads every
+ * zone, and none rests on a correlated subquery per zone.
+ */
+export function retireOrphanStatements(at: Date): RawBuilder<unknown>[] {
+  return [
+    // A retired level, or a level of a retired building.
+    sql`UPDATE core.zone AS z SET retired_at = ${at}
+          FROM core.level AS l JOIN core.building AS b ON b.id = l.building_id
+         WHERE z.level_id = l.id AND (l.retired_at IS NOT NULL OR b.retired_at IS NOT NULL)
+           AND z.source_system = ${BIM} AND z.retired_at IS NULL`,
+    // A retired model, whose building and levels may still be live.
+    sql`UPDATE core.zone AS z SET retired_at = ${at}
+          FROM bim.model AS m
+         WHERE (z.bim_ref ->> 'modelId') = m.id::text AND m.retired_at IS NOT NULL
+           AND z.source_system = ${BIM} AND z.retired_at IS NULL`,
+    // A retired project.
+    sql`UPDATE core.zone AS z SET retired_at = ${at}
+          FROM core.project AS p
+         WHERE z.project_id = p.id AND p.retired_at IS NOT NULL
+           AND z.source_system = ${BIM} AND z.retired_at IS NULL`,
+  ];
 }
 
 /**

@@ -7,7 +7,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { JobRunContext } from '../src/common/job-runner.js';
 import type { BimSourceSettings } from '../src/jobs/bim-source-sync/bim-source-settings.js';
 import type { BimSourceStepResult } from '../src/jobs/bim-source-sync/bim-source-steps.js';
-import { retireZonesOfLevels } from '../src/jobs/bim-zone-sync/bim-zone-store.js';
+import {
+  retireOrphanStatements,
+  retireZonesOfLevels,
+  storedZonesQuery,
+} from '../src/jobs/bim-zone-sync/bim-zone-store.js';
 import {
   BimZoneSyncStep,
   type ZoneSyncLogLine,
@@ -69,9 +73,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
    * given, as the job's `callOptions` would set it on the connector.
    */
   const run = (
-    options: { maxDistanceM?: number; budgetWaits?: number[]; afterMs?: number } = {},
+    options: {
+      maxDistanceM?: number;
+      budgetWaits?: number[];
+      baseTimeouts?: number[];
+      afterMs?: number;
+    } = {},
   ): Promise<BimSourceStepResult> => {
-    const { budgetWaits, afterMs, ...stepOptions } = options;
+    const { budgetWaits, baseTimeouts, afterMs, ...stepOptions } = options;
     clock += afterMs ?? 15 * 60_000;
     return new BimZoneSyncStep({ reader, log: (line) => lines.push(line), ...stepOptions }).run({
       db,
@@ -83,6 +92,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
       startedAt: new Date(clock),
       callOptions: (baseTimeoutMs = 30_000) => {
         budgetWaits?.push(60_000);
+        baseTimeouts?.push(baseTimeoutMs);
         return { timeoutMs: baseTimeoutMs + 60_000, budgetWaitMs: 60_000 };
       },
     });
@@ -808,6 +818,22 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
       ['a read that fails', (v) => reader.fail(v, new Error('down'))],
       ['no room list', (v) => reader.setNothing(v, 'not_converted')],
       ['too many rooms', (v) => reader.setZones(v, syntheticRooms(20_001, [G1]))],
+      [
+        'too many outline positions',
+        (v) => {
+          // 1,001 rooms of 2,000 positions each: one ring, shared, so the test holds little memory.
+          const ring = Array.from({ length: 2000 }, (_, i) => [55.2 + i * 1e-7, 25.0]);
+          reader.setZones(
+            v,
+            Array.from({ length: 1001 }, (_, i) => ({
+              externalId: `big-${i}`,
+              name: `Big ${i}`,
+              levelGuid: G1,
+              boundary: { type: 'Polygon', coordinates: [ring] },
+            })),
+          );
+        },
+      ],
     ];
     for (const [what, make] of cases) {
       it(what, async () => {
@@ -863,4 +889,90 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
     expect(await live()).toEqual([]);
     expect(await zones()).toHaveLength(2);
   });
+
+  it('a reader sets its own read time limit; 60 s when it sets none', async () => {
+    const timeouts: number[] = [];
+    reader.setZones(await nextVersion(), []);
+    await run({ baseTimeouts: timeouts });
+    reader.readTimeoutMs = 5000;
+    reader.setZones(await nextVersion(), []);
+    await run({ baseTimeouts: timeouts });
+    expect(timeouts).toEqual([60_000, 5000]);
+  });
+
+  it('at scale (100,000 zones of the model over 50 projects) the read of a model and the retire net use indexes, never a scan of core.zone', async () => {
+    await admin.query(
+      `INSERT INTO core.project (name, latitude, longitude)
+       SELECT 'P2-51 scale ' || g || ' ' || $1, 25.0, 55.2 FROM generate_series(1, 50) g`,
+      [Math.random().toString(36).slice(2)],
+    );
+    // 100 models (the modelId is all a zone keeps of one), 1,000 rooms each, a tenth of them retired.
+    await admin.query(
+      `INSERT INTO core.zone (project_id, name, source_system, external_id, bim_ref, retired_at)
+       SELECT p.id, 'Room ' || g, 'bim', 'scale-file-' || (g % 100) || ':r' || g,
+              jsonb_build_object('modelId', md5((g % 100)::text)::uuid::text, 'roomId', 'r' || g),
+              CASE WHEN g % 10 = 0 THEN now() END
+         FROM generate_series(1, 100000) g
+         JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM core.project WHERE name LIKE 'P2-51 scale %') p
+           ON p.n = (g % 50) + 1`,
+    );
+    await admin.query(`ANALYZE core.zone, core.project, core.level, core.building, bim.model`);
+
+    interface PlanNode {
+      'Node Type': string;
+      'Relation Name'?: string;
+      'Index Name'?: string;
+      Plans?: PlanNode[];
+    }
+    /** Every scan of the plan: the node type, the table and the index. */
+    const scans = async (compiled: { sql: string; parameters: readonly unknown[] }) => {
+      const plan = (
+        await admin.query<{ 'QUERY PLAN': unknown }>(`EXPLAIN (FORMAT JSON) ${compiled.sql}`, [
+          ...compiled.parameters,
+        ])
+      ).rows[0]!['QUERY PLAN'] as { Plan: PlanNode }[];
+      const found: string[] = [];
+      const walk = (node: PlanNode): void => {
+        if (node['Relation Name'] !== undefined || node['Index Name'] !== undefined) {
+          found.push(
+            `${node['Node Type']} ${node['Relation Name'] ?? ''} ${node['Index Name'] ?? ''}`.trim(),
+          );
+        }
+        for (const child of node.Plans ?? []) walk(child);
+      };
+      walk(plan[0]!.Plan);
+      return found;
+    };
+    const noZoneScan = (found: string[]) =>
+      expect(found.filter((s) => /^Seq Scan zone\b/.test(s))).toEqual([]);
+
+    const someModel = (
+      await rows<{ model: string; project: string }>(
+        `SELECT bim_ref ->> 'modelId' AS model, project_id AS project FROM core.zone LIMIT 1`,
+      )
+    )[0]!;
+    const keys = Array.from({ length: 1000 }, (_, i) => `scale-file-1:r${i * 100 + 1}`);
+    const read = await scans(
+      storedZonesQuery(db, { id: someModel.model, projectId: someModel.project }, keys).compile(),
+    );
+    noZoneScan(read);
+    expect(read.join('\n')).toContain('zone_bim_model_idx');
+
+    for (const statement of retireOrphanStatements(new Date(clock))) {
+      const found = await scans(statement.compile(db));
+      noZoneScan(found);
+    }
+    // The net retires nothing here, and is quick.
+    const started = Date.now();
+    expect(
+      await db.transaction().execute(async (trx) => {
+        let n = 0;
+        for (const statement of retireOrphanStatements(new Date(clock))) {
+          n += Number((await statement.execute(trx)).numAffectedRows ?? 0);
+        }
+        return n;
+      }),
+    ).toBe(0);
+    expect(Date.now() - started).toBeLessThan(5000);
+  }, 120_000);
 });

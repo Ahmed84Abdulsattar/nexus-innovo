@@ -1,6 +1,6 @@
 -- zone_boundary (P2-51; ADR 0026; docs/06 section 3; P2-31 review N4, Q539).
 --
--- Number 0035: P2-39 holds 0033 and P2-50's model sync holds 0034 (orchestrator, 2026-12-29). It depends on
+-- Number 0034: P2-39 holds 0033; P2-51 lands before P2-50, which takes 0035 (orchestrator, 2026-12-29). It depends on
 -- 0028_spatial_phase2 only.
 --
 -- A zone's boundary is a clean GeoJSON geometry or nothing:
@@ -16,11 +16,17 @@
 --     nothing wrote a boundary before P2-51 (the API has no grant, and the zone sync is this task). A row is never
 --     deleted or rewritten by a migration (CLAUDE.md rule 8).
 --
--- No grant changes: the worker already has INSERT and UPDATE on boundary (0028), and the API reads.
--- Locks: one ALTER TABLE on core.zone (ACCESS EXCLUSIVE, short: the check is validated against its rows, and the
--- table is empty or small before the first zone sync). lock_timeout bounds the wait.
+--   * zone_bim_model_idx: the zones of one model, live or retired, by bim_ref ->> 'modelId', rows of the model only
+--     (source_system 'bim'). The zone sync reads a model's zones with it (BimZoneStore.storedZones, retired rows
+--     included, so a room that is back is revived on its row) and retires the zones of a retired model with it
+--     (retireOrphans). Without it both read every zone of the model rows: 20,000 assets and 500 sites can mean
+--     hundreds of thousands of rooms.
 --
--- Down: drops the check. No row changes.
+-- No grant changes: the worker already has INSERT and UPDATE on boundary (0028), and the API reads.
+-- Locks: one ALTER TABLE and one CREATE INDEX on core.zone (ACCESS EXCLUSIVE and SHARE, short: the table is empty
+-- or small before the first zone sync, so the index is not built CONCURRENTLY). lock_timeout bounds the wait.
+--
+-- Down: drops the index and the check. No row changes.
 
 -- Up Migration
 SET LOCAL lock_timeout = '5s';
@@ -61,7 +67,10 @@ ALTER TABLE core.zone
        END
   );
 
+CREATE INDEX zone_bim_model_idx ON core.zone ((bim_ref ->> 'modelId')) WHERE source_system = 'bim';
+
 -- Down Migration
 SET LOCAL lock_timeout = '5s';
 
+DROP INDEX core.zone_bim_model_idx;
 ALTER TABLE core.zone DROP CONSTRAINT zone_boundary_chk;

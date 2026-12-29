@@ -221,6 +221,60 @@ describe('cleanZoneBoundary', () => {
     );
   });
 
+  // A plan drawn on a grid of 10 x 10 cells over the square CCW: (x, y) in cells to a position, as a closed ring.
+  const grid = (...corners: [number, number][]): number[][] =>
+    [...corners, corners[0]!].map(([x, y]) => [round7(55.1 + x * 0.01), round7(25.1 + y * 0.01)]);
+  const OUTER = grid([0, 0], [10, 0], [10, 10], [0, 10]);
+
+  it('refuses two holes that overlap, and a hole inside another; keeps two holes that touch', () => {
+    const left = grid([2, 2], [5, 2], [5, 5], [2, 5]);
+    expect(
+      reasonOf({
+        type: 'Polygon',
+        coordinates: [OUTER, left, grid([4, 4], [7, 4], [7, 7], [4, 7])],
+      }),
+    ).toBe('holes_overlap');
+    // One hole inside the other: no side crosses, only the inner one's corners tell.
+    expect(
+      reasonOf({
+        type: 'Polygon',
+        coordinates: [OUTER, left, grid([3, 3], [4, 3], [4, 4], [3, 4])],
+      }),
+    ).toBe('holes_overlap');
+    // The same hole twice.
+    expect(reasonOf({ type: 'Polygon', coordinates: [OUTER, left, left] })).toBe('holes_overlap');
+    // Touching along a side and at a corner is not overlapping.
+    expect(
+      reasonOf({
+        type: 'Polygon',
+        coordinates: [
+          OUTER,
+          left,
+          grid([5, 2], [8, 2], [8, 5], [5, 5]),
+          grid([5, 5], [8, 5], [8, 8], [5, 8]),
+        ],
+      }),
+    ).toBe('stored');
+  });
+
+  it('refuses a part inside an L-shaped hole that cuts across the solid corner of the L', () => {
+    // The hole is an L: the cells x 2..8, y 2..4 and x 2..4, y 4..8. The square x 4..8, y 4..8 is solid.
+    const ell = grid([2, 2], [8, 2], [8, 4], [4, 4], [4, 8], [2, 8]);
+    // A thin triangle whose corners and side middles all lie in the hole, but whose long side passes through the
+    // solid corner near (4.2, 4.1).
+    const sliver = grid([7.9, 2.1], [3.9, 4.3], [3.9, 2.1]);
+    expect(reasonOf({ type: 'Polygon', coordinates: [OUTER, ell] })).toBe('stored');
+    expect(reasonOf({ type: 'MultiPolygon', coordinates: [[OUTER, ell], [sliver]] })).toBe(
+      'polygons_overlap',
+    );
+    expect(reasonOf({ type: 'MultiPolygon', coordinates: [[sliver], [OUTER, ell]] })).toBe(
+      'polygons_overlap',
+    );
+    // The same kind of part that stays in the hole is kept.
+    const inArm = grid([7.9, 2.1], [3.9, 3.9], [3.9, 2.1]);
+    expect(reasonOf({ type: 'MultiPolygon', coordinates: [[OUTER, ell], [inArm]] })).toBe('stored');
+  });
+
   const REFUSED: [what: string, value: unknown, reason: ZoneBoundaryRefusal][] = [
     [
       'a hole outside its outer ring',

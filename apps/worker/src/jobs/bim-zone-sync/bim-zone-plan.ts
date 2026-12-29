@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { SourceModelZone } from '@nexus/connectors-core';
 import { cleanZoneBoundary, type CleanZoneBoundary, type ZoneBoundaryRefusal } from '@nexus/shared';
 
 /**
  * What one read of a model's rooms and areas changes in `core.zone` (P2-51, ADR 0026). Pure: no database, no clock.
+ * It gives the event loop a turn every `ZONE_PLAN_YIELD_EVERY` rooms, so a tower of 20,000 rooms does not hold the
+ * worker's other jobs.
  *
  * - A room is a zone keyed by `<source item id>:<room id>` (like a level of the model, `05` section 8.6a), so the
  *   key is unique everywhere and stable over versions and renames.
@@ -22,8 +25,18 @@ export const ZONE_EXTERNAL_ID_MAX = 200;
 export const ZONE_NAME_MAX = 300;
 export const ZONE_KIND_MAX = 100;
 export const ZONE_NUMBER_MAX = 100;
+/** The model's own id of a level, at most. */
+export const ZONE_LEVEL_GUID_MAX = 500;
 /** More rooms than this in one model is not a real answer: nothing is changed. */
 export const ZONES_PER_MODEL_MAX = 20_000;
+/**
+ * More positions than this in all the outlines of one model is not a real answer either: nothing is changed. Each
+ * outline is checked at most `ZONE_BOUNDARY_MAX_POINTS`, so 20,000 rooms could carry 40 million positions; this
+ * bounds the time one model's checks take (about 100 rooms of the largest outline each).
+ */
+export const ZONE_POINTS_PER_MODEL_MAX = 2_000_000;
+/** The plan gives the event loop a turn after this many rooms. */
+export const ZONE_PLAN_YIELD_EVERY = 200;
 
 /** `core.zone.bim_ref` of a zone of the model. */
 export interface ZoneBimRef {
@@ -121,6 +134,33 @@ export function zoneInputHash(input: {
     .slice(0, 22);
 }
 
+/**
+ * The positions in all the outlines of a read, counted by the lengths of the rings only (nothing is read or
+ * checked). It stops once past `limit`. Anything that is not an array where a ring or a polygon should be counts 0.
+ */
+export function zonePointsOf(
+  zones: readonly SourceModelZone[],
+  limit: number = ZONE_POINTS_PER_MODEL_MAX,
+): number {
+  let points = 0;
+  for (const zone of zones) {
+    const boundary: unknown = zone.boundary;
+    if (typeof boundary !== 'object' || boundary === null) continue;
+    const coordinates = (boundary as { coordinates?: unknown }).coordinates;
+    if (!Array.isArray(coordinates)) continue;
+    for (const part of coordinates as unknown[]) {
+      if (!Array.isArray(part)) continue;
+      // A Polygon's part is a ring (of positions); a MultiPolygon's part is a polygon (of rings).
+      const first: unknown = part[0];
+      if (Array.isArray(first) && Array.isArray(first[0])) {
+        for (const ring of part as unknown[]) if (Array.isArray(ring)) points += ring.length;
+      } else points += part.length;
+    }
+    if (points > limit) return points;
+  }
+  return points;
+}
+
 const text = (value: unknown, max: number): string | undefined =>
   typeof value === 'string' && value.length >= 1 && value.length <= max ? value : undefined;
 
@@ -175,7 +215,11 @@ const sameBoundary = (stored: unknown, boundary: CleanZoneBoundary | null): bool
   return s.type === boundary.type && same(s.coordinates, boundary.coordinates);
 };
 
-export function planZones(input: ZonePlanInput): ZonePlan {
+/** A field the model may leave out: absent, null and '' all mean "the model gives none". */
+const optional = (value: unknown, max: number): string | null | undefined =>
+  value === undefined || value === null || value === '' ? null : text(value, max);
+
+export async function planZones(input: ZonePlanInput): Promise<ZonePlan> {
   const counts: ZonePlan['counts'] = {
     read: input.zones.length,
     unchanged: 0,
@@ -198,12 +242,15 @@ export function planZones(input: ZonePlanInput): ZonePlan {
   /** Keys that keep their zone. */
   const kept = new Set<string>();
 
+  let index = 0;
   for (const zone of input.zones) {
+    index += 1;
+    if (index % ZONE_PLAN_YIELD_EVERY === 0) await nextTurn();
     const roomId = text(zone.externalId, ZONE_EXTERNAL_ID_MAX);
     const name = text(zone.name, ZONE_NAME_MAX);
-    const kind = zone.kind === undefined ? null : text(zone.kind, ZONE_KIND_MAX);
-    const number = zone.number === undefined ? null : text(zone.number, ZONE_NUMBER_MAX);
-    const levelGuid = zone.levelGuid === undefined ? null : text(zone.levelGuid, 500);
+    const kind = optional(zone.kind, ZONE_KIND_MAX);
+    const number = optional(zone.number, ZONE_NUMBER_MAX);
+    const levelGuid = optional(zone.levelGuid, ZONE_LEVEL_GUID_MAX);
     if (
       roomId === undefined ||
       name === undefined ||

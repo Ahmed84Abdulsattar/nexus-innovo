@@ -8,6 +8,8 @@ import {
   ZONE_NAME_MAX,
   zoneExternalId,
   zoneInputHash,
+  zonePointsOf,
+  ZONE_PLAN_YIELD_EVERY,
   type StoredZone,
   type ZonePlanInput,
 } from '../src/jobs/bim-zone-sync/bim-zone-plan.js';
@@ -62,8 +64,8 @@ describe('planZones', () => {
     expect(zoneExternalId('file-1', 'r1')).toBe('file-1:r1');
   });
 
-  it('a row that did not change is not written, whatever the order of the members jsonb gives back', () => {
-    const plan = planZones(
+  it('a row that did not change is not written, whatever the order of the members jsonb gives back', async () => {
+    const plan = await planZones(
       input(
         [
           {
@@ -88,7 +90,7 @@ describe('planZones', () => {
     expect(plan.counts.unchanged).toBe(1);
   });
 
-  it('each change of a room is one update of its row', () => {
+  it('each change of a room is one update of its row', async () => {
     const base: SourceModelZone = { externalId: 'r1', name: 'Store', levelGuid: 'g1' };
     const changes: SourceModelZone[] = [
       { ...base, name: 'Main store' },
@@ -97,20 +99,20 @@ describe('planZones', () => {
       { ...base, boundary: { type: 'Polygon', coordinates: [SQUARE] } },
     ];
     for (const zone of changes) {
-      const plan = planZones(input([zone], [storedZone('r1')]));
+      const plan = await planZones(input([zone], [storedZone('r1')]));
       expect(plan.updates.map((u) => [u.id, u.revived])).toEqual([['zone-r1', false]]);
       expect(plan.inserts).toEqual([]);
     }
     // A number or an outline that is gone is a change too.
-    const plan = planZones(
+    const plan = await planZones(
       input([base], [storedZone('r1', { boundary: { type: 'Polygon', coordinates: [SQUARE] } })]),
     );
     expect(plan.updates).toHaveLength(1);
     expect(plan.updates[0]!.boundary).toBeNull();
   });
 
-  it('a row that is not a room is counted and left out, and nothing is retired from such a list', () => {
-    const plan = planZones(
+  it('a row that is not a room is counted and left out, and nothing is retired from such a list', async () => {
+    const plan = await planZones(
       input(
         [
           { externalId: 'r1', name: 'x'.repeat(ZONE_NAME_MAX + 1), levelGuid: 'g1' },
@@ -118,19 +120,23 @@ describe('planZones', () => {
           { externalId: 'r2', name: 'Twice', levelGuid: 'g1' },
           { externalId: 'r2', name: 'Twice again', levelGuid: 'g1' },
           { externalId: 'r3', name: 7 as unknown as string, levelGuid: 'g1' },
-          { externalId: 'r4', name: 'Kind', kind: '', levelGuid: 'g1' },
+          // An empty optional field is a field the model leaves out, not a bad row.
+          { externalId: 'r4', name: 'Kind', kind: '', number: '', levelGuid: 'g1' },
         ],
         [storedZone('r9')],
       ),
     );
-    expect(plan.inserts.map((z) => z.name)).toEqual(['Twice']);
-    expect(plan.counts.invalid).toBe(5);
+    expect(plan.inserts.map((z) => [z.name, z.kind, z.bimRef.number])).toEqual([
+      ['Twice', null, undefined],
+      ['Kind', null, undefined],
+    ]);
+    expect(plan.counts.invalid).toBe(4);
     expect(plan.retires).toEqual([]);
     expect(plan.counts.retireSkipped).toBe(true);
   });
 
-  it('only live zones of this model are retired', () => {
-    const plan = planZones(
+  it('only live zones of this model are retired', async () => {
+    const plan = await planZones(
       input(
         [],
         [
@@ -151,7 +157,7 @@ describe('planZones', () => {
     expect(distanceM([55.2, 25], [55.2, 25])).toBe(0);
   });
 
-  it('an outline within the distance is stored, one beyond it is not, and with no project point none is stored (Q643)', () => {
+  it('an outline within the distance is stored, one beyond it is not, and with no project point none is stored (Q643)', async () => {
     const near = {
       externalId: 'r1',
       name: 'Near',
@@ -159,19 +165,19 @@ describe('planZones', () => {
       boundary: { type: 'Polygon', coordinates: [SQUARE] },
     };
     const point = { projectPoint: { longitude: 55.2, latitude: 25.03 } };
-    expect(planZones(input([near], [], point)).inserts[0]!.boundary).not.toBeNull();
-    const far = planZones(input([near], [], { ...point, maxDistanceM: 3000 }));
+    expect((await planZones(input([near], [], point))).inserts[0]!.boundary).not.toBeNull();
+    const far = await planZones(input([near], [], { ...point, maxDistanceM: 3000 }));
     expect(far.inserts[0]!.boundary).toBeNull();
     expect(far.counts.boundaryRefused).toEqual({ too_far_from_project: 1 });
     // No point to measure from: the zone is kept, with no outline, and counted.
     const bare = input([near]);
     delete bare.projectPoint;
-    const none = planZones(bare);
+    const none = await planZones(bare);
     expect(none.inserts.map((z) => [z.name, z.boundary])).toEqual([['Near', null]]);
     expect(none.counts.boundaryRefused).toEqual({ no_project_point: 1 });
   });
 
-  it('every part of a MultiPolygon is measured: one part too far drops the whole outline (review N3)', () => {
+  it('every part of a MultiPolygon is measured: one part too far drops the whole outline (review N3)', async () => {
     const point = { projectPoint: { longitude: 55.2, latitude: 25.0 } };
     const away = (dLon: number) => SQUARE.map(([x, y]) => [(x as number) + dLon, y as number]);
     const zoneOf = (coordinates: number[][][][]) => ({
@@ -180,10 +186,10 @@ describe('planZones', () => {
       levelGuid: 'g1',
       boundary: { type: 'MultiPolygon', coordinates },
     });
-    const near = planZones(input([zoneOf([[SQUARE], [away(0.001)]])], [], point));
+    const near = await planZones(input([zoneOf([[SQUARE], [away(0.001)]])], [], point));
     expect(near.inserts[0]!.boundary).not.toBeNull();
     // The first part is on the site, the second one about 100 km away.
-    const split = planZones(input([zoneOf([[SQUARE], [away(1)]])], [], point));
+    const split = await planZones(input([zoneOf([[SQUARE], [away(1)]])], [], point));
     expect(split.inserts[0]!.boundary).toBeNull();
     expect(split.counts.boundaryRefused).toEqual({ too_far_from_project: 1 });
   });
@@ -227,6 +233,45 @@ describe('planZones', () => {
     ];
     const hashes = new Set([hash, ...others.map(zoneInputHash)]);
     expect(hashes.size).toBe(others.length + 1);
+  });
+
+  it('an empty level reference is no level reference', async () => {
+    const plan = await planZones(input([{ externalId: 'r1', name: 'Yard', levelGuid: '' }]));
+    expect(plan.counts).toMatchObject({ noLevel: 1, invalid: 0 });
+  });
+
+  it('gives the event loop a turn while it plans many rooms', async () => {
+    let turned = false;
+    setImmediate(() => {
+      turned = true;
+    });
+    const rooms = Array.from({ length: ZONE_PLAN_YIELD_EVERY + 1 }, (_, i) => ({
+      externalId: `r${i}`,
+      name: `Room ${i}`,
+      levelGuid: 'g1',
+    }));
+    const plan = await planZones(input(rooms));
+    expect(plan.inserts).toHaveLength(ZONE_PLAN_YIELD_EVERY + 1);
+    expect(turned).toBe(true);
+  });
+
+  it('counts the positions of all outlines by the ring lengths, and stops past the limit', () => {
+    const ring = SQUARE;
+    expect(
+      zonePointsOf([
+        { externalId: 'a', name: 'A', boundary: { type: 'Polygon', coordinates: [ring, ring] } },
+        {
+          externalId: 'b',
+          name: 'B',
+          boundary: { type: 'MultiPolygon', coordinates: [[ring], [ring, ring]] },
+        },
+        { externalId: 'c', name: 'C' },
+        { externalId: 'd', name: 'D', boundary: 'not an outline' },
+        { externalId: 'e', name: 'E', boundary: { type: 'Polygon', coordinates: [7, [1, 2]] } },
+      ]),
+    ).toBe(5 * 5 + 2);
+    const big = { externalId: 'x', name: 'X', boundary: { type: 'Polygon', coordinates: [ring] } };
+    expect(zonePointsOf([big, big, big], 6)).toBe(10);
   });
 });
 
