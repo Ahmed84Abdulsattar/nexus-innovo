@@ -6,12 +6,20 @@ import { createAppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/common/http/configure-app.js';
 import { applySecurity, createHttpAdapter } from '../../src/common/http/security.js';
 import { APP_CONFIG, loadConfig } from '../../src/config/env.js';
+import { MODEL_HOST, type ModelHost } from '../../src/modules/bim/autodesk/model-host.js';
 
 export interface DbApp {
   app: NestFastifyApplication;
   /** Dev tokens by user key (`admin`, `leadership`, `project_manager`, `site_user`, `viewer`). */
   tokens: Record<string, string>;
   get: (url: string, user?: string) => ReturnType<NestFastifyApplication['inject']>;
+  /** A POST with no body, as the user. */
+  post: (url: string, user?: string) => ReturnType<NestFastifyApplication['inject']>;
+}
+
+export interface DbAppOptions {
+  /** Stands in for the model host (P2-38): a fake Autodesk, so no test ever calls outside. */
+  modelHost?: ModelHost;
 }
 
 /**
@@ -21,6 +29,7 @@ export interface DbApp {
 export async function createDbApp(
   databaseUrl: string,
   env: Record<string, string> = {},
+  options: DbAppOptions = {},
 ): Promise<DbApp> {
   const config = loadConfig({
     APP_ENV: 'local',
@@ -28,10 +37,13 @@ export async function createDbApp(
     DATABASE_URL: databaseUrl,
     ...env,
   });
-  const moduleRef = await Test.createTestingModule({ imports: [await createAppModule(config)] })
+  let builder = Test.createTestingModule({ imports: [await createAppModule(config)] })
     .overrideProvider(APP_CONFIG)
-    .useValue(config)
-    .compile();
+    .useValue(config);
+  if (options.modelHost) {
+    builder = builder.overrideProvider(MODEL_HOST).useValue(options.modelHost);
+  }
+  const moduleRef = await builder.compile();
   const app = moduleRef.createNestApplication<NestFastifyApplication>(createHttpAdapter(config));
   configureApp(app);
   await applySecurity(app, config);
@@ -48,5 +60,7 @@ export async function createDbApp(
   }
   const get: DbApp['get'] = (url, user = 'admin') =>
     app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${tokens[user]}` } });
-  return { app, tokens, get };
+  const post: DbApp['post'] = (url, user = 'admin') =>
+    app.inject({ method: 'POST', url, headers: { authorization: `Bearer ${tokens[user]}` } });
+  return { app, tokens, get, post };
 }

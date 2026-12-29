@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import { PerUserLimitGuard } from '../rate-limit/per-user-limit.js';
 import type { Database } from '@nexus/db';
 import { APP_CONFIG, type AppConfig } from '../../config/env.js';
 import { AuditWriter } from '../audit/audit-writer.js';
@@ -49,6 +50,9 @@ import { ProjectScopeGuard } from './project-scope.guard.js';
     // The per-address limit is an onRequest hook (applySecurity); EntraJwtGuard calls the per-user one.
     UserRateLimiter,
     { provide: APP_GUARD, useClass: EntraJwtGuard },
+    // A route's own per-user limit (@PerUserLimit) is counted here: once the user is known, and before the
+    // permission and the scope checks, so a call that ends as a 403 or a 404 counts too.
+    { provide: APP_GUARD, useClass: PerUserLimitGuard },
     { provide: APP_GUARD, useClass: PermissionGuard },
     { provide: APP_GUARD, useClass: ProjectScopeGuard },
     { provide: APP_FILTER, useClass: ProblemJsonFilter },

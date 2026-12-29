@@ -899,6 +899,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/projects/{projectId}/models/{modelId}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Short-lived access to a model's current version, for the Autodesk viewer. */
+        post: operations["createModelAccess"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2646,6 +2663,28 @@ export interface components {
                     } | null;
                 };
             }[];
+        };
+        ModelAccessDto_Output: {
+            /** @constant */
+            delivery: "aps_viewable";
+            /** Format: uuid */
+            versionId: string;
+            urn: string;
+            region: string;
+            token: string;
+            /** Format: date-time */
+            expiresAt: string;
+            expiresInSeconds: number;
+        } | {
+            /** @constant */
+            delivery: "arcgis_scene_layer";
+            /** Format: uuid */
+            versionId: string;
+            /** Format: uri */
+            serviceUrl: string;
+            token: string;
+            /** Format: date-time */
+            expiresAt: string;
         };
         ProblemFieldError: {
             path: string;
@@ -6546,6 +6585,88 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    createModelAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+                modelId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Access for the wrapper. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelAccessDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description This user asked more than 30 times in a minute; nothing was asked of the model host. Always carries `Retry-After` (seconds). The flood guards (per address, per user) answer 429 without `code`. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before trying again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code?: "model_access_rate_limited";
+                    };
+                };
+            };
+            /** @description The model host is not set up, did not answer in time or refused. Try again later. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "model_host_unavailable";
+                    };
                 };
             };
         };

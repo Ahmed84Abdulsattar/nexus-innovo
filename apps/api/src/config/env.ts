@@ -22,6 +22,12 @@ import { devModeProblems } from './dev-mode-guards.js';
 /** `VAR=` in a copied .env.example means "not set". */
 const blankToUndefined = (v: unknown): unknown => (v === '' ? undefined : v);
 
+/** An optional text value; blank or whitespace-only counts as not set. */
+const optionalSecret = z.preprocess(
+  (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+  z.string().trim().optional(),
+);
+
 /** The one JWKS endpoint of a tenant. Outside local development nothing else is accepted. */
 function derivedJwksUrl(tenantId: string): string {
   return `https://login.microsoftonline.com/${tenantId.toLowerCase()}/discovery/v2.0/keys`;
@@ -175,6 +181,19 @@ const envSchema = z
         .max(BUILDING_SHAPES_MAX_PROJECTS_MAX)
         .default(4),
     ),
+    /**
+     * Autodesk (P2-38, ADR 0025): the APS application and its service account, for the viewer token of model
+     * access. All optional HERE: with none of them the API starts and model access answers 503
+     * `model_host_unavailable`. Secrets: Key Vault in Azure, never logged. Only
+     * `apps/api/src/modules/bim/autodesk/` reads them, through the connector's sign-in client.
+     */
+    AUTODESK_CLIENT_ID: optionalSecret,
+    AUTODESK_CLIENT_SECRET: optionalSecret,
+    AUTODESK_SERVICE_ACCOUNT_ID: optionalSecret,
+    AUTODESK_SERVICE_ACCOUNT_KEY_ID: optionalSecret,
+    AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: optionalSecret,
+    /** Which viewer token a browser gets (ADR 0025 decision 7, Q430). Checked where it is used. Not a secret. */
+    AUTODESK_VIEWER_TOKEN_CHOICE: optionalSecret,
   })
   .superRefine((env, ctx) => {
     const cors = parseOrigins(env.CORS_ALLOWED_ORIGINS ?? '', env.APP_ENV);
@@ -290,6 +309,15 @@ export interface AppConfig {
     /** When the maps show building shapes (P2-48a), served by GET /v1/config. */
     buildingShapes: { portfolioMinScale: number; portfolioMaxProjects: number };
   };
+  autodesk: {
+    /**
+     * The Autodesk variables of the environment, by name; undefined when not set. SECRETS: never log this object.
+     * Read only by `apps/api/src/modules/bim/autodesk/`.
+     */
+    env: Readonly<Record<string, string | undefined>>;
+    /** The raw value of AUTODESK_VIEWER_TOKEN_CHOICE; undefined means the default choice. */
+    viewerTokenChoice: string | undefined;
+  };
 }
 
 export class ConfigError extends Error {}
@@ -358,6 +386,16 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
         portfolioMinScale: e.MAP_BUILDING_SHAPES_MIN_SCALE,
         portfolioMaxProjects: e.MAP_BUILDING_SHAPES_MAX_PROJECTS,
       },
+    },
+    autodesk: {
+      env: {
+        AUTODESK_CLIENT_ID: e.AUTODESK_CLIENT_ID,
+        AUTODESK_CLIENT_SECRET: e.AUTODESK_CLIENT_SECRET,
+        AUTODESK_SERVICE_ACCOUNT_ID: e.AUTODESK_SERVICE_ACCOUNT_ID,
+        AUTODESK_SERVICE_ACCOUNT_KEY_ID: e.AUTODESK_SERVICE_ACCOUNT_KEY_ID,
+        AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: e.AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY,
+      },
+      viewerTokenChoice: e.AUTODESK_VIEWER_TOKEN_CHOICE,
     },
   };
 }
