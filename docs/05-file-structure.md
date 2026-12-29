@@ -253,6 +253,9 @@ nexus/
 │           │   ├── datoms-auth-gate.ts     # one 15-minute pause for all DATOMS jobs after a 401, or a 403 of the Asset List / bulk
 │           │   │                           #   (an events 403 stops only events-sync)
 │           │   ├── rollup.job.ts           # SQL once per CLOSED 5-min bucket (+2 poll intervals), then 1h, 1d (ADR 0007)
+│           │   ├── bim-zone-sync/          # P2-51: the model's rooms and areas become core.zone rows. A step of bim-source-sync
+│           │   │                           #   (bim-zone-sync.step.ts), the pure plan (bim-zone-plan.ts) and the store. NOT WIRED: no
+│           │   │                           #   room reader exists (Q506) and there are no keys (Q527)
 │           │   └── maintenance.job.ts      # daily: create future partitions (and the back months of events.event /
 │           │                               #   event_read for the events backfill), drop old ones (archive deferred, ADR 0008)
 │           │   # history-backfill: ON HOLD until a DATOMS history feed is decided by ADR (ADR 0010)
@@ -269,6 +272,7 @@ nexus/
 │   │       ├── schemas/              # zod schemas (DTOs) shared by API and web
 │   │       │   ├── modules.ts        # phase 2: module keys, live fields, modules list, overview
 │   │       │   ├── spatial.ts        # phase 2: buildings, levels, zones (zone boundary shape rules)
+│   │       │   ├── zone-boundary.ts  # P2-51: cleanZoneBoundary, the check of a zone outline before the worker stores it
 │   │       │   ├── bim.ts            # phase 2: model registry, model access, floor plans, source catalogue
 │   │       │   ├── daily-facts.ts    # phase 2: trips and manpower (counts only, dimension allow-lists)
 │   │       │   ├── materials.ts      # phase 2: materials table, import, column map, status tones
@@ -305,6 +309,7 @@ nexus/
 │   │   │   │   │                             #   COUNTS ONLY: no field can hold a person or a plate (ADR 0020)
 │   │   │   │   ├── camera-connector.ts       # CameraConnector: the camera list; streamRef = recorder + channel, no address
 │   │   │   │   ├── model-source-connector.ts # ModelSourceConnector: projects, folders, versions, download. Read-only (ADR 0018)
+│   │   │   │   ├── model-zone-reader.ts      # ModelZoneReader: the rooms and areas of one model version (P2-51). No source has one yet
 │   │   │   │   ├── connector-health.ts       # ConnectorHealth, ConnectorCallOptions (shared by the three above)
 │   │   │   │   └── request-budget.ts         # RequestBudget: per endpoint class, per-minute rate, daily limit, 429 Retry-After
 │   │   │   ├── testing/              # THE TEST-ONLY KIT, entry `@nexus/connectors-core/testing` (TypeScript source, not built,
