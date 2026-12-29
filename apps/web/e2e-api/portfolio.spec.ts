@@ -1,6 +1,10 @@
 import { mkdirSync } from 'node:fs';
 import process from 'node:process';
 import { expect, test, type Page } from '@playwright/test';
+import { withPerProjectAccess } from './access-mode';
+
+// These tests are about project scope: they run with per-project access, the way back of ADR 0024 (access-mode.ts).
+withPerProjectAccess();
 
 // Portfolio list, summary, search and filters against the REAL local API and the seeded database
 // (the ten fictional sample projects of db/seeds/dev-sample-projects.sql). No ArcGIS key is set in

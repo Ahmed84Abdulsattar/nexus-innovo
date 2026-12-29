@@ -2,7 +2,11 @@ import { mkdirSync } from 'node:fs';
 import process from 'node:process';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { withPerProjectAccess } from './access-mode';
 import { type Query, withDb } from './db';
+
+// These tests are about project scope: they run with per-project access, the way back of ADR 0024 (access-mode.ts).
+withPerProjectAccess();
 
 // Notifications (D21-04c to D21-04e) against the REAL local API (AUTH_MODE=dev) and this run's own database
 // (`nexus_e2e_api_<suffix>`, see db.ts). The spec seeds DATOMS events straight into events.event (migrations 0015 and
@@ -284,8 +288,26 @@ for (const viewport of [
       await page.getByRole('combobox', { name: 'Category' }).selectOption('');
       await expect(page).not.toHaveURL(/category=/);
       await expect(page.getByRole('button', { name: 'Mark these read' })).toBeVisible();
+      // The 30-day list itself must have been read before the late event is stored. The 7-day list stays on screen
+      // until the new one is there and holds the same first events, so what is visible proves nothing: on a CI
+      // runner the event was stored before the list was asked for, and "Mark all read" rightly covered it.
+      const thirtyDayList = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        const days =
+          (Date.parse(url.searchParams.get('to') ?? '') -
+            Date.parse(url.searchParams.get('from') ?? '')) /
+          86_400_000;
+        return (
+          url.pathname === '/v1/events' &&
+          url.searchParams.get('projectId') === PROJECT_01 &&
+          !url.searchParams.has('category') &&
+          days > 29 &&
+          response.ok()
+        );
+      });
       await page.getByRole('combobox', { name: 'Time' }).selectOption('30d');
       await expect(page).toHaveURL(new RegExp(`\\?project=${PROJECT_01}&range=30d$`));
+      await thirtyDayList;
       await expect(item('E2E crane activity 120')).toBeVisible();
       // Q89: after the list was loaded, Nexus stores a violation DATOMS recorded late (it happened an hour ago).
       // "Mark all read" covers only what the list was read with, so the late event stays unread.

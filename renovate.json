@@ -1,0 +1,219 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "Dependency updates for Nexus (docs/04, docs/08 section 6, security review L11).",
+    "Renovate opens pull requests on Monday before 06:00 Dubai time, in groups, and never merges by itself.",
+    "A new version must be 7 days old before it is proposed. A security fix is proposed at once.",
+    "Actions and container images are pinned by digest. Major versions wait for a tick in the dependency dashboard.",
+    "Node stays on 22 and PostgreSQL on 16 (CLAUDE.md): changing them is a decision, not an update."
+  ],
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    "docker:pinDigests",
+    ":semanticCommits",
+    ":semanticCommitTypeAll(chore)"
+  ],
+  "timezone": "Asia/Dubai",
+  "schedule": ["* 0-5 * * 1"],
+  "prConcurrentLimit": 6,
+  "prHourlyLimit": 0,
+  "minimumReleaseAge": "7 days",
+  "internalChecksFilter": "strict",
+  "rangeStrategy": "bump",
+  "labels": ["dependencies"],
+  "dependencyDashboard": true,
+  "automerge": false,
+  "platformAutomerge": false,
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["* 0-5 1 * *"]
+  },
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "schedule": ["at any time"],
+    "minimumReleaseAge": null,
+    "labels": ["dependencies", "security"]
+  },
+  "osvVulnerabilityAlerts": true,
+  "bicep": {
+    "enabled": false
+  },
+  "packageRules": [
+    {
+      "description": "Everything from npm that has no group of its own, minor and patch together",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "other packages"
+    },
+    {
+      "description": "API and worker framework",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchPackageNames": [
+        "@nestjs/**",
+        "@fastify/**",
+        "fastify",
+        "nestjs-zod",
+        "reflect-metadata",
+        "rxjs",
+        "jose",
+        "zod"
+      ],
+      "groupName": "api framework"
+    },
+    {
+      "description": "Database access and migrations",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchPackageNames": [
+        "pg",
+        "@types/pg",
+        "pg-connection-string",
+        "kysely",
+        "kysely-codegen",
+        "node-pg-migrate"
+      ],
+      "groupName": "database packages"
+    },
+    {
+      "description": "Web app",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchPackageNames": [
+        "react",
+        "react-dom",
+        "react-router",
+        "@types/react",
+        "@types/react-dom",
+        "vite",
+        "@vitejs/**",
+        "tailwindcss",
+        "@tailwindcss/**",
+        "@radix-ui/**",
+        "@tanstack/**",
+        "@fontsource/**",
+        "echarts",
+        "openapi-fetch",
+        "openapi-typescript"
+      ],
+      "groupName": "web packages"
+    },
+    {
+      "description": "The map SDK alone: every version changes what the browser loads (docs/09, CSP host list)",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["@arcgis/**"],
+      "groupName": "arcgis sdk",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Test tools",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchPackageNames": [
+        "vitest",
+        "@vitest/**",
+        "@testing-library/**",
+        "@playwright/test",
+        "msw",
+        "jsdom",
+        "axe-core",
+        "@axe-core/**"
+      ],
+      "groupName": "test tools"
+    },
+    {
+      "description": "Lint, format, hooks and build tools",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchPackageNames": [
+        "eslint",
+        "@eslint/**",
+        "eslint-*",
+        "typescript-eslint",
+        "globals",
+        "prettier",
+        "husky",
+        "lint-staged",
+        "@commitlint/**",
+        "turbo",
+        "pnpm",
+        "@swc/**",
+        "@swc-node/**",
+        "unplugin-swc"
+      ],
+      "groupName": "lint and build tools"
+    },
+    {
+      "description": "TypeScript alone: a minor version can bring new errors",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["typescript"],
+      "groupName": "typescript"
+    },
+    {
+      "description": "A major version is one pull request per package, after a tick in the dashboard",
+      "matchUpdateTypes": ["major"],
+      "groupName": null,
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "GitHub actions, pinned by commit",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "github actions",
+      "pinDigests": true
+    },
+    {
+      "description": "Container images of the Dockerfiles and of the pipeline, pinned by digest",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "container images",
+      "pinDigests": true
+    },
+    {
+      "description": "Node stays on 22: the images, .nvmrc and the types move together",
+      "matchPackageNames": ["node", "@types/node", "gcr.io/distroless/nodejs22-debian12"],
+      "allowedVersions": "<23",
+      "groupName": "node 22"
+    },
+    {
+      "description": "PostgreSQL stays on 16, as in Azure",
+      "matchPackageNames": ["postgres"],
+      "allowedVersions": "<17"
+    },
+    {
+      "description": "docker-compose.yml is for a developer's laptop only: no digest there",
+      "matchManagers": ["docker-compose"],
+      "pinDigests": false
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Tool images that a workflow starts with `docker run`: <image>:<version>@<digest>",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": [
+        "(?<depName>aquasec/trivy|zricethezav/gitleaks|rhysd/actionlint):(?<currentValue>[\\w.-]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "description": "Microsoft's upload client has no version numbers: follow the digest of `stable` (release.md section 6)",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": [
+        "(?<depName>mcr\\.microsoft\\.com/appsvc/staticappsclient)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "currentValueTemplate": "stable",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "description": "The Bicep version of the CI job",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["az bicep install --version (?<currentValue>v[0-9.]+)"],
+      "depNameTemplate": "Azure/bicep",
+      "datasourceTemplate": "github-releases"
+    }
+  ]
+}

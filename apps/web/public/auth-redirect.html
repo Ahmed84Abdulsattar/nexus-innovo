@@ -1,0 +1,16 @@
+<!doctype html>
+<!--
+  Empty on purpose (security review L8). Microsoft sign-in sends a silent token renewal back to this
+  address inside a hidden frame of Nexus, and MSAL in the Nexus page reads the answer from the address of
+  the frame. Nothing here runs, and nothing may be added: no script, no style, no link.
+  staticwebapp.config.json lets only this one file be shown in a frame of Nexus itself. Every other page
+  stays `frame-ancestors 'none'`. Register this address as a redirect URI of the Entra web app, and use it
+  as `redirectUri` of the silent requests only.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Nexus</title>
+  </head>
+  <body></body>
+</html>

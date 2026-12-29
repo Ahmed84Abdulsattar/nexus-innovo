@@ -1,0 +1,177 @@
+# Secret scan of the repository and its whole history (security review L5), with a pinned gitleaks image:
+#   - the job `secrets` of .github/workflows/ci.yml reads the history of the commit under test and the files of
+#     its tree;
+#   - the job `secrets` of .github/workflows/weekly-scan.yml reads every branch and tag of the repository.
+# Every finding fails the job: there is no severity filter. A finding prints the file, the line and the rule,
+# never the value (--verbose --redact). A `gitleaks:allow` comment in a file allows nothing
+# (--ignore-gitleaks-allow): a value is allowed in this file only, where a reviewer sees it.
+#
+# The rules of gitleaks itself stay on. The four rules below are Nexus's own.
+# A real secret that was committed is NOT repaired by an entry here: the secret must be replaced at its
+# owner first (docs/runbooks/runbook.md section 7.6). Add an allow-list entry only for a test value, name
+# the file, and keep it on the one rule it belongs to.
+title = "Nexus secret scan"
+
+[extend]
+useDefault = true
+
+# infra/scripts/release-checks.test.mjs parses this file and compares the whole of it with its copy there
+# (GITLEAKS_CONFIG): every rule, setting and list. A change here fails that test until the copy says the same, in
+# the same pull request, so a reviewer sees both. Keep the plain form the test reads: no `#` behind a setting or
+# inside a list, no character codes.
+#
+# Allow-lists by value (first runs of the scans, 2026-12-28). Each one names its rule, its files AND the exact
+# made-up value: another value in the same file is still a finding.
+[[allowlists]]
+description = "One made-up JWT (RS256, sub 1234567890, the word 'signature') in tests that check a token is never logged or stored"
+targetRules = ["jwt"]
+condition = "AND"
+paths = [
+  '''^apps/api/test/admin-integrations-db\.test\.ts$''',
+  '''^apps/api/test/audit-db\.test\.ts$''',
+  '''^apps/api/test/audit-sanitize\.test\.ts$''',
+  '''^apps/api/test/audit-sanitize-review\.test\.ts$''',
+  '''^packages/connectors/core/test/safe-error-codes\.test\.ts$''',
+  '''^packages/datoms-client/test/safe-text-codes\.test\.ts$''',
+]
+regexes = ['''^eyJhbGciOiJSUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.(?:c2lnbmF0dXJl)+$''']
+
+[[allowlists]]
+description = "Public ids of two built-in Azure roles (Key Vault Secrets User, Key Vault Secrets Officer); not secrets"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''^infra/modules/keyVault\.bicep$''',
+  '''^infra/modules/keyVaultSecretReaders\.bicep$''',
+]
+regexes = [
+  '''^4633458b-17de-408a-b874-0445c86b69e6$''',
+  '''^b86a8fe4-44ce-4948-aee5-eccb2c155cd7$''',
+]
+
+[[allowlists]]
+description = "A placeholder ArcGIS key in one web test"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/web/test/map-config-qa\.test\.tsx$''']
+regexes = ['''^qa-placeholder-key-0123456789$''']
+
+# Values on branches that are not in main yet (phase 2). The scan of every branch finds them, and they come to
+# main with their branch. A value is written with `[-]` for `-`, or with an empty group, so that this file and
+# the test that copies it hold no long text for the rule to find: they match the same text.
+[[allowlists]]
+description = "The made-up TICKET_SECRET of the API unit tests (P2-06)"
+targetRules = ["nexus-high-entropy-key"]
+condition = "AND"
+paths = ['''^apps/api/test/helpers/auth\.ts$''']
+regexes = ['''^test-only-ticket-secret[-]0123456789[-]abcdefghij$''']
+
+[[allowlists]]
+description = "Two made-up ticket secrets in one API config test (P2-06)"
+targetRules = ["nexus-high-entropy-key"]
+condition = "AND"
+paths = ['''^apps/api/test/ticket-blob-config\.test\.ts$''']
+regexes = [
+  '''^config-test-secret[-]0123456789[-]ABCDEFGHIJKLMN$''',
+  '''^config-test-previous[-]0123456789[-]abcdefghijkl$''',
+]
+
+[[allowlists]]
+description = "A made-up token in the address of a host that cannot exist (source.invalid); the test checks it is cleaned from the error text (P2-04)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/worker/test/p2-04-job-runner\.test\.ts$''']
+regexes = ['''^abc123456789$''']
+
+[[allowlists]]
+description = "A made-up Autodesk model id (base64 of urn:adsk.wipprod:fs.file:vf.abc?version=1) in one test of the model bench (P2-60); an id, not a key"
+targetRules = ["nexus-high-entropy-key"]
+condition = "AND"
+paths = ['''^tools/model-bench/test/aps-hardening\.test\.ts$''']
+regexes = ['''^dXJuOmFkc2sud2lwcHJvZDpmcy5(?:)maWxlOnZmLmFiYz92ZXJzaW9uPTE$''']
+
+# DATOMS gives no fixed token format, so the rule goes by the name: DATOMS_TOKEN, datoms-token,
+# datomsToken, datoms_api_key, DATOMS_PROD_SECRET and the like (up to 20 characters between "datoms" and
+# "token", "key" or "secret"), set to a value of 16 or more characters. The token is only
+# ever read from the environment (packages/datoms-client/src/config.ts), so the code holds no such line.
+[[rules]]
+id = "nexus-datoms-token"
+description = "A value is written next to the name of the DATOMS token"
+regex = '''(?i)datoms[\w.-]{0,20}(?:token|key|secret)["'`]?\s*[:=]\s*["'`]?([A-Za-z0-9+/_=.~:-]{16,})'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["datoms"]
+
+# The worker sends the DATOMS token, and the browser the Entra token, as "Authorization: Bearer <token>".
+[[rules]]
+id = "nexus-bearer-token"
+description = "A token is written after the word Bearer"
+regex = '''(?i)\bbearer\s+([A-Za-z0-9+/_=.~-]{20,})'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["bearer"]
+
+  [[rules.allowlists]]
+  description = "A made-up token in one API test"
+  paths = ['''^apps/api/test/qa-di-03-create\.test\.ts$''']
+
+# Any long random text, whatever its name: an ArcGIS key, a storage key, a Web PubSub key, a JWT.
+# Hex text (commit ids, image digests) stays below this entropy and is left to the named rules.
+[[rules]]
+id = "nexus-high-entropy-key"
+description = "A long random text that looks like a key"
+regex = '''(?:^|[^A-Za-z0-9+/_-])([A-Za-z0-9+_-]{32,})={0,2}(?:$|[^A-Za-z0-9+/_-])'''
+secretGroup = 1
+entropy = 4.5
+
+  [[rules.allowlists]]
+  description = "Package checksums of the two lockfiles (the product and the model bench), and a made-up id in one API test"
+  paths = [
+    '''^pnpm-lock\.yaml$''',
+    '''^tools/model-bench/pnpm-lock\.yaml$''',
+    '''^apps/api/test/qa-di-02-data-issue-db\.test\.ts$''',
+  ]
+
+# A database address with the password in it. In Azure the address holds no password (Key Vault).
+[[rules]]
+id = "nexus-database-url-password"
+description = "A database address holds a password"
+regex = '''(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?)://[^\s:@/"'`]+:([^\s@/"'`$<{]{3,})@'''
+secretGroup = 1
+keywords = ["postgres", "mysql", "mongodb", "redis", "amqp"]
+
+  [[rules.allowlists]]
+  description = "Made-up passwords in these test files, which check that a password is never logged"
+  paths = [
+    '''^apps/api/test/audit-db\.test\.ts$''',
+    '''^apps/api/test/audit-sanitize\.test\.ts$''',
+    '''^apps/api/test/config\.test\.ts$''',
+    '''^apps/api/test/database-sign-in-log\.test\.ts$''',
+    '''^apps/api/test/offline\.test\.ts$''',
+    '''^apps/api/test/startup-error\.test\.ts$''',
+    '''^apps/web/test/e2e-api-db-guard\.test\.ts$''',
+    '''^apps/worker/test/database-sign-in-log\.test\.ts$''',
+    '''^apps/worker/test/security-review\.test\.ts$''',
+    '''^apps/worker/test/worker\.test\.ts$''',
+    '''^db/test/entra-auth\.test\.ts$''',
+    '''^db/test/urls\.test\.ts$''',
+    '''^infra/scripts/release\.test\.mjs$''',
+  ]
+
+  # One commit, not a path. Commit 5d67cd8 added db/test/entra-url-cases.json with a made-up password written
+  # out in one test URL ("made-up-value"; it was never a credential). The next commit replaced it with
+  # <password>, which the tests fill in. The scan reads the whole history, so that one commit is named here.
+  # The file itself stays scanned: a password written into it again is a finding.
+  [[rules.allowlists]]
+  description = "A made-up test password in one commit of db/test/entra-url-cases.json, since replaced by <password>"
+  commits = ["5d67cd8ba129cf19ff71218776a2b40907563eee"]
+
+  # The whole line, from its start to its end: `NAME: address` and nothing else, so a second address on the same
+  # line is still a finding. `p{1}` is `p`: written so, the line below is not itself a database address with a
+  # password.
+  [[rules.allowlists]]
+  description = "The throw-away PostgreSQL container of the CI job; it protects nothing. In ci.yml only: the same line in another file is a finding"
+  condition = "AND"
+  paths = ['''^\.github/workflows/ci\.yml$''']
+  regexTarget = "line"
+  regexes = ['''^\s+[A-Z_]+: postgres://postgres:p{1}ostgres@localhost:5432/\w+\s*$''']

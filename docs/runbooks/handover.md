@@ -29,9 +29,11 @@ docs/                    the source of truth
                          an early progress log
   source/                client inputs, read-only: brief, structure sheet, DATOMS reference,
                          DATOMS parameter list, backlog.md (copy of the sprint spreadsheet)
-  proposals/             proposals with or without a decision (energy parameters, live push)
+  proposals/             proposals with or without a decision (energy parameters, live push,
+                         web sign-in for the frontend)
   runbooks/              runbook.md (operations), handover.md (this file), arcgis-key.md,
-                         azure-environment.md, release.md, alerts.md
+                         azure-environment.md, release.md, alerts.md,
+                         entra-app-registration.md (sign-in setup for Innovo IT)
   guide/                 user-guide.md (for Innovo staff)
 apps/
   web/                   React 19 + Vite SPA. features/ per screen, components/map/ wraps ArcGIS
@@ -194,7 +196,6 @@ These are the main ones on 2026-12-16. The full list and details are in `docs/op
 
 **Next, no outside blocker.** Details are in `docs/source/backlog.md`, "Open gaps found on 2026-12-16":
 
-- `/health/ready`;
 - the k6 script brought in line with the API, before S8-01;
 - the MSAL sign-in code with mocks (S0-08).
 

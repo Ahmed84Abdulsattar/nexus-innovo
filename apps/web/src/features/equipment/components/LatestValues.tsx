@@ -105,9 +105,11 @@ export function LatestValues({
               className={`divide-y divide-border ${latest.stale ? 'text-fg-muted' : ''}`}
             >
               {group.values.map((entry) => (
+                // The name keeps at least 40 % of the row. With a minimum of 0, a long value took its whole
+                // width first and left the name 0 to 3 px: gone, or one clipped letter (P1-FLAKE-NAV).
                 <div
                   key={entry.key}
-                  className="grid grid-cols-[minmax(0,1fr)_minmax(0,auto)] items-center gap-x-3 py-1.5 text-sm"
+                  className="grid grid-cols-[minmax(40%,1fr)_minmax(0,auto)] items-center gap-x-3 py-1.5 text-sm"
                 >
                   <dt className="min-w-0 [overflow-wrap:anywhere]">
                     {entry.displayName ?? <code className="font-mono text-xs">{entry.key}</code>}

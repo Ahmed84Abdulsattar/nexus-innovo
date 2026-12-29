@@ -21,11 +21,29 @@ import { withProjectScope } from '../../common/auth/project-scope.js';
  * `occurred_at` to the window first, so only the monthly partitions in range are read. Periods of one asset never
  * overlap (trigger `asset_project_period_no_overlap`), so an event appears at most once.
  * The pool's statement_timeout (5 s, common/db/database.module.ts) bounds every statement.
+ *
+ * The retired rule is a filter, not a join (P1-PERF-20K): see `inLiveProject`.
  */
 
 /** An all-projects admin sees retired projects and unassigned time; everybody else does not (Q66, docs/08 section 4). */
 export function isEventsAdmin(access: AccessContext): boolean {
   return access.allProjects && access.permissions.has('admin.projects.manage');
+}
+
+/**
+ * "The project is not retired", for everybody but an all-projects admin: the same rows as
+ * `JOIN core.project pr ON pr.id = <column> WHERE pr.retired_at IS NULL` (`id` is the primary key, so the join
+ * never repeats a row, and a NULL column matches neither form).
+ *
+ * Why not the join: PostgreSQL was free to run it last. When it expected one unread event, it scanned
+ * `core.project` once for every unread event that was really there, also for the events of a retired project,
+ * which this user never sees and can never read (docs/06 section 6, "the bell at the design target").
+ * `(... IN (SELECT ...)) IS TRUE` is not turned into a join: the live project ids are read once into a hash
+ * ("hashed SubPlan" in EXPLAIN) and the test runs where the period or the event is read, before any join.
+ * Without `IS TRUE` the planner makes it a join again, with the same plans as before.
+ */
+function inLiveProject(column: 'pp.project_id' | 'e.project_id'): RawBuilder<SqlBool> {
+  return sql<SqlBool>`(${sql.ref(column)} IN (SELECT lp.id FROM core.project lp WHERE lp.retired_at IS NULL)) IS TRUE`;
 }
 
 export interface EventScopeFilters {
@@ -135,7 +153,8 @@ export function visibleEventBranches(
   let a = db
     .selectFrom('events.event as e')
     .innerJoin('core.asset_project_period as pp', 'pp.asset_id', 'e.asset_id')
-    .innerJoin('core.project as pr', 'pr.id', 'pp.project_id')
+    // The admin sees retired projects too: for them the join only says that the period has a project.
+    .$if(admin, (qb) => qb.innerJoin('core.project as pr', 'pr.id', 'pp.project_id'))
     .select(columns(periodProject))
     .where(
       sql<SqlBool>`e.occurred_at >= pp.valid_from AND (pp.valid_to IS NULL OR e.occurred_at < pp.valid_to)`,
@@ -146,7 +165,7 @@ export function visibleEventBranches(
     );
   }
   for (const c of conditions(f, unreadFor !== undefined)) a = a.where(c);
-  if (!admin) a = a.where('pr.retired_at', 'is', null);
+  if (!admin) a = a.where(inLiveProject('pp.project_id'));
   if (f.projectId !== undefined) a = a.where('pp.project_id', '=', f.projectId);
   if (f.assetId !== undefined) a = a.where('e.asset_id', '=', f.assetId);
   a = withProjectScope(a, access, 'pp.project_id');
@@ -160,7 +179,7 @@ export function visibleEventBranches(
     const linkProject = sql<string | null>`e.project_id`;
     let b = db
       .selectFrom('events.event as e')
-      .innerJoin('core.project as pr', 'pr.id', 'e.project_id')
+      .$if(admin, (qb) => qb.innerJoin('core.project as pr', 'pr.id', 'e.project_id'))
       .select(columns(linkProject))
       .where('e.asset_id', 'is', null);
     if (unreadFor !== undefined) {
@@ -169,7 +188,7 @@ export function visibleEventBranches(
       );
     }
     for (const c of conditions(f, unreadFor !== undefined)) b = b.where(c);
-    if (!admin) b = b.where('pr.retired_at', 'is', null);
+    if (!admin) b = b.where(inLiveProject('e.project_id'));
     if (f.projectId !== undefined) b = b.where('e.project_id', '=', f.projectId);
     b = withProjectScope(b, access, 'e.project_id');
     if (f.limit !== undefined) {

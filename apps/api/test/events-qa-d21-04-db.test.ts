@@ -89,6 +89,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       ev['s1'] = await f.addEvent({ at: ago(DAY), project: A, category: 'maintenance' });
       ev['s2'] = await f.addEvent({ at: ago(DAY), project: B, category: 'activity' });
       ev['u1'] = await f.addEvent({ at: ago(DAY), category: 'fault' }); // unresolved
+      // A site event whose project is not in core.project (events.event has no foreign key): nobody sees it.
+      ev['o1'] = await f.addEvent({
+        at: ago(DAY),
+        project: '00000000-0000-4000-8000-0000000000ff',
+        category: 'fault',
+      });
       const XC = await f.addAsset({ project: C, name: 'QA C' });
       ev['c1'] = await f.addEvent({ at: ago(2 * HOUR), asset: XC, category: 'violation' });
       ev['old'] = await f.addEvent({ at: ago(35 * DAY), asset: XC, category: 'fault' });
@@ -120,6 +126,55 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(page.items.every((i) => i.read === false)).toBe(true);
       },
     );
+
+    // P1-PERF-20K: the retired rule became a filter (event-scope.ts, `inLiveProject`). Page by page, with and
+    // without `unread=true` (nothing is read yet, so the unread list is the same events but `old`, which is outside
+    // the 30 days of the unread window): exactly the visible events, each once, newest first.
+    it.each(['leadership', 'project_manager'])(
+      '%s: the list by cursor, two a page, plain and unread: exactly the visible events, once each, newest first',
+      async (user) => {
+        for (const query of ['', '&unread=true']) {
+          const seen: EventItem[] = [];
+          let cursor: string | null = null;
+          let pages = 0;
+          do {
+            const page: EventPage = await list(
+              user,
+              `${query}${cursor ? `&cursor=${cursor}` : ''}`,
+              2,
+            );
+            expect(page.items.length, `${user} ${query}`).toBeLessThanOrEqual(2);
+            seen.push(...page.items);
+            cursor = page.nextCursor;
+            pages += 1;
+          } while (cursor !== null && pages < 20);
+          expect(cursor, `${user} ${query}: the walk ended`).toBeNull();
+          const visible = SEES[user] as string[];
+          expect(names(seen), `${user} ${query}`).toEqual(
+            query === '' ? visible : visible.filter((n) => n !== 'old'),
+          );
+          expect(new Set(seen.map((i) => i.id)).size, `${user} ${query}`).toBe(seen.length);
+          const order = seen.map((i) => `${i.occurredAt} ${i.id}`);
+          expect([...order].sort().reverse(), `${user} ${query}: newest first`).toEqual(order);
+        }
+      },
+    );
+
+    it("a site event of a project that does not exist is in nobody's list or count", async () => {
+      for (const user of Object.keys(SEES)) {
+        const page = await list(user);
+        expect(
+          page.items.map((i) => i.id),
+          user,
+        ).not.toContain(ev['o1']?.id);
+        expect(await count(user), user).toEqual({
+          count: BELL[user],
+          capped: false,
+          windowDays: 30,
+        });
+        expect(await mark(user, { items: [pair(ev['o1'])] }), user).toEqual({ marked: 0 });
+      }
+    });
 
     it.each(Object.keys(BELL))('%s: the bell counts only its visible bell events', async (user) => {
       expect(await count(user)).toEqual({ count: BELL[user], capped: false, windowDays: 30 });

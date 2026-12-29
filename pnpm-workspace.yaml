@@ -6,6 +6,12 @@ packages:
   # tools/ is NOT here on purpose: a developer tool is a project of its own, with its own lockfile, so no
   # install of the product can ever resolve or build it (P2-60, P2-40b).
 
+# A version must be 7 days old (in minutes) before pnpm takes it into the lockfile (security review M2).
+# Renovate waits 7 days too, but its monthly refresh of the lockfile and a developer's `pnpm update` do not
+# pass that gate; this setting covers them. A security fix that cannot wait: name the package under
+# `minimumReleaseAgeExclude` in the same pull request, dated and with the advisory, and remove the entry afterwards.
+minimumReleaseAge: 10080
+
 # One place for shared dependency versions. Renovate proposes upgrades.
 catalog:
   '@commitlint/cli': ^21.2.3
@@ -63,6 +69,9 @@ catalog:
   vite: ^7.3.8
   vitest: ^4.1.12
   zod: ^4.6.6
+  # The secret-scan pins of infra/scripts/release-checks.test.mjs read .gitleaks.toml and the workflows as data.
+  # Their yaml is the exact `yaml` of P2-34 below (one key per package in the catalog).
+  smol-toml: ^1.9.1
   '@radix-ui/react-dialog': ^1.2.0
   '@radix-ui/react-slot': ^1.4.0
   '@radix-ui/react-tabs': ^1.1.22
@@ -82,10 +91,10 @@ catalog:
   ajv: 8.20.0
   ajv-formats: 3.0.1
   yaml: 2.9.1
-
-# Supply-chain guard: a version must be on npm for 7 days (10,080 minutes) before pnpm may resolve it.
-# A security fix that is newer waits, or gets a dated `minimumReleaseAgeExclude` entry with the advisory.
-minimumReleaseAge: 10080
+  # App Insights telemetry of the api (Q292). Exact versions: they run in production and send data out.
+  '@azure/monitor-opentelemetry': 1.21.0
+  '@azure/identity': 4.14.1
+  '@opentelemetry/api': 1.9.1 # the OpenTelemetry SDK 2.10 packages of the distro need an api below 1.10
 
 # Dependencies allowed to run install scripts (everything else is blocked).
 allowBuilds:
@@ -93,6 +102,7 @@ allowBuilds:
   '@swc/core': true
   '@vaadin/vaadin-usage-statistics': false # pulled in by @arcgis/core; usage telemetry, not needed (S0-09 security review I6)
   esbuild: true
+  protobufjs: false # pulled in by @azure/monitor-opentelemetry (OTLP exporters, unused); its postinstall only prints a version hint
   unrs-resolver: true
 
 # Security overrides. Each one exists because no parent bump forces the fixed version.
@@ -124,6 +134,15 @@ overrides:
   # Dev only (jsdom for web tests). jsdom 30.x allows the fixed undici but no jsdom 30 release requires it
   # (GHSA-xjj6-f33q-929c, GHSA-4w7w-5xrc-9h26, GHSA-2m5v-pch6-74hx, GHSA-qrxm-fqhp-jwvm and four moderates).
   'undici@>=8.0.0 <8.12.2': 8.12.2
+  # OPEN, accepted (security review of OPS-B, 2026-12-22): GHSA-3v2p-hm54-8qcq, moderate, in
+  # @opentelemetry/instrumentation-http 0.221.0 (sensitive request data in spans and logs). Fixed in 0.222.0, which
+  # @azure/monitor-opentelemetry 1.21.0 does not allow (^0.221.0), and an override across a 0.x minor may break the
+  # distro. Not reachable here: the api starts the distro with the http instrumentation, and every other one, switched
+  # off (apps/api/src/common/observability/telemetry.ts), and apps/api/test/telemetry-azure-monitor.test.ts fails if an
+  # HTTP or database span is ever made. `pnpm audit --prod` still lists it. Drop this note when the distro allows 0.222.
+  # Not a security fix: one copy of the OpenTelemetry API for the whole tree. @azure/monitor-opentelemetry 1.21.0
+  # allows 1.10, but the OpenTelemetry SDK 2.10 packages it uses need an api below 1.10 (unmet peer otherwise).
+  '@opentelemetry/api': 1.9.1
   # DEPS-1225. Dev tooling only (eslint, lint-staged, commitlint, turbo and others spawn through it). 7.0.6 is
   # 2 years old and every parent allows ^7.0.x, so nothing pulls the fix in (GHSA-ghv9-86vm-4v8m critical,
   # GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f: command and argument injection on Windows).
@@ -137,3 +156,31 @@ overrides:
   # DEPS-1225. From @esri/calcite-components (under @arcgis/core, which is pinned) and commitlint
   # (GHSA-mc5p-3gj7-h877, `compat` template injection).
   'es-toolkit@>=1.26.0 <1.53.1': 1.53.2
+  # P2-SYNC-MAIN (first run of the job `audit` on phase 2, 2026-12-29). Dev only, never in an image: both come
+  # from @stoplight/prism-cli 5.14.2, the mock API of P2-34 (pinned: later releases need Node 24).
+  # GHSA-r5fr-rjxr-66jc (code injection through `_.template`): postman-collection pins lodash 4.17.21.
+  'lodash@>=4.0.0 <4.18.1': 4.18.1
+  # GHSA-qxc2-j82w-r537 (`helpers.fake` runs code), the part that has a fix: prism-http 5.12 asks for faker ^6, and
+  # faker 10 is what prism-http 5.16 uses. `pnpm mock:api:smoke` (CI) proves the mock still serves every path.
+  # The other part, faker 5.5.3 pinned by postman-collection, is under `auditConfig` below.
+  '@stoplight/prism-http>@faker-js/faker': 10.6.0
+
+# Advisories that `pnpm audit` (the job `audit` of ci.yml and weekly-scan.yml) does not report. Each entry is an
+# open, accepted finding with its date, why no fix can be taken and why it cannot be reached. Remove the entry
+# when a fix can be taken. Every entry also needs its accepted path in infra/scripts/audit-accepted.mjs.
+auditConfig:
+  ignoreGhsas:
+    # OPEN, accepted (P2-SYNC-MAIN; accepted by the orchestrator 2026-12-29,
+    # guarded by infra/scripts/audit-accepted.test.mjs "pnpm-lock.yaml holds the old faker only under
+    # postman-collection, only under the mock API" and by the step "Accepted advisories are reached only as
+    # accepted" of the job `audit`): high,
+    # @faker-js/faker 5.5.3, `helpers.fake` runs code from a template text. Fixed in 10.5.0. The copy comes from
+    # postman-collection 4.5.0, which pins 5.5.3 and does not load with faker 10 (tried: the mock stops at start).
+    # postman-collection comes from @stoplight/prism-cli 5.14.2, the mock API of P2-34 (the last release for
+    # Node 22). Dev only: it is in no image and no bundle. Not reachable: the mock reads only our own
+    # docs/proposals/phase2/openapi-phase2.yaml, listens on 127.0.0.1 only (scripts/mock-api/lib.mjs), and no
+    # Postman collection, the only caller of that code, is ever loaded.
+    # Narrow: the job `audit` also runs infra/scripts/audit-accepted.mjs, which fails when this advisory is
+    # reached by any path other than @stoplight/prism-cli > ... > postman-collection > @faker-js/faker.
+    # Look again by 2027-03-31: is there a Prism or postman-collection release that takes faker 10.5 or later?
+    - GHSA-qxc2-j82w-r537

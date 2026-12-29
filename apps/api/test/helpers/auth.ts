@@ -46,6 +46,8 @@ import {
   type ClientConfigRepository,
 } from '../../src/modules/config/config.repository.js';
 import { mountDocs } from '../../src/openapi/setup.js';
+import { TELEMETRY_STARTER } from '../../src/common/observability/request-timing.service.js';
+import type { TelemetryStarter } from '../../src/common/observability/telemetry.js';
 import { applySecurity, createHttpAdapter } from '../../src/common/http/security.js';
 import { configureApp } from '../../src/common/http/configure-app.js';
 import { APP_CONFIG, type AppConfig, loadConfig } from '../../src/config/env.js';
@@ -293,6 +295,10 @@ export interface TestApp {
 export async function createTestApp(
   options: {
     withTestRoutes?: boolean;
+    /** Controllers of one test file only (each handler still needs its access decorator). */
+    controllers?: Type<unknown>[];
+    /** Stands for Application Insights when the env sets a connection string. Never the real one in a test. */
+    telemetryStarter?: TelemetryStarter;
     /** More modules with routes that exist only in one test file. */
     extraModules?: Type<unknown>[];
     /** Extra public keys published in the JWKS (other algorithms). */
@@ -312,6 +318,7 @@ export async function createTestApp(
       ...(options.withTestRoutes ? [TestRoutesModule] : []),
       ...(options.extraModules ?? []),
     ],
+    controllers: options.controllers ?? [],
   })
     .overrideProvider(APP_CONFIG)
     .useValue(config)
@@ -324,6 +331,11 @@ export async function createTestApp(
     .useValue(fakeMeRepository)
     .overrideProvider(CLIENT_CONFIG_REPOSITORY)
     .useValue(fakeConfigRepository)
+    .overrideProvider(TELEMETRY_STARTER)
+    .useValue(
+      options.telemetryStarter ??
+        (() => Promise.reject(new Error('a test must not start real telemetry'))),
+    )
     .overrideProvider(JWT_KEY_RESOLVER)
     .useValue(
       options.resolver ??

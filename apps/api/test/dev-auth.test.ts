@@ -125,12 +125,12 @@ describe('dev mode (no database)', () => {
     await t.app.close();
   });
 
-  it('is @Public, and the only public routes are /health/live and /dev/token', () => {
+  it('is @Public, and the only public routes are /health/live, /health/ready and /dev/token', () => {
     const publicPaths = scanHandlers(t.app)
       .filter((h) => h.policy.kind === 'public')
       .map((h) => h.path)
       .sort();
-    expect(publicPaths).toEqual(['/dev/token', '/health/live']);
+    expect(publicPaths).toEqual(['/dev/token', '/health/live', '/health/ready']);
   });
 
   it('is not in the OpenAPI contract', async () => {

@@ -35,6 +35,12 @@ describe('portfolio filters in the URL', () => {
     expect(parsed.q).toHaveLength(MAX_SEARCH_LENGTH);
   });
 
+  it('keeps a type as long as the API accepts (512 characters), and cuts a longer one', () => {
+    const long = 'x'.repeat(512);
+    expect(parseFilters(new URLSearchParams({ type: long })).type).toBe(long);
+    expect(parseFilters(new URLSearchParams({ type: `${long}y` })).type).toBe(long);
+  });
+
   it('the sort alone is not a filter', () => {
     expect(hasActiveFilters({ ...NO_PROJECT_FILTERS, sort: '-name' })).toBe(false);
     expect(hasActiveFilters({ ...NO_PROJECT_FILTERS, type: 'x' })).toBe(true);

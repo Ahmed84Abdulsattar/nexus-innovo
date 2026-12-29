@@ -46,6 +46,12 @@ const isRunner =
 if (isRunner) {
   process.env[SETUP_MARK] = String(process.pid);
   const ready = await prepareRunDatabase(databaseUrl, [port, apiPort]);
+  // On a laptop the specs skip without PostgreSQL. In CI that would be a green run that checked nothing.
+  if (!ready && process.env['CI']) {
+    throw new Error(
+      'e2e: PostgreSQL on localhost:5432 does not answer, and CI is set: the real-API specs must not skip in CI.',
+    );
+  }
   process.env['E2E_DB_READY'] = ready ? '1' : '0';
 }
 const dbReady = process.env['E2E_DB_READY'] === '1';
@@ -57,7 +63,12 @@ export default defineConfig({
   globalTeardown: './e2e-api/global-teardown.ts',
   // The first page load compiles the app in a cold Vite dev server, which is slow on a loaded machine.
   timeout: 180_000,
+  // One worker, always: the spec files share this run's database, and a file that tests project scope switches
+  // the whole database to per-project access for its tests (e2e-api/access-mode.ts). Two files at once would
+  // see each other's access mode and rows. setAccessMode refuses a run with more workers (`--workers` too),
+  // and apps/web/test/e2e-api-db-guard.test.ts holds this line.
   workers: 1,
+  fullyParallel: false,
   expect: { timeout: 60_000 },
   use: { baseURL: origin, trace: 'off', video: 'off' },
   webServer: dbReady

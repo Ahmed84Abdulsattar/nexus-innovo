@@ -22,6 +22,37 @@
         ]
       }
     },
+    "/health/ready": {
+      "get": {
+        "operationId": "HealthController_ready",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The database answers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthReadyDto_Output"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database did not answer within 2 seconds. The body is `{ \"status\": \"unavailable\" }` and nothing else: no reason, version or host name (not problem+json; a probe reads the status code).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthReadyDto_Output"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "health"
+        ]
+      }
+    },
     "/v1/me": {
       "get": {
         "operationId": "MeController_me",
@@ -156,7 +187,7 @@
             "in": "query",
             "schema": {
               "minLength": 1,
-              "maxLength": 100,
+              "maxLength": 512,
               "type": "string"
             }
           },
@@ -6518,6 +6549,22 @@
           "status": {
             "type": "string",
             "const": "ok"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "HealthReadyDto_Output": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "unavailable"
+            ]
           }
         },
         "required": [

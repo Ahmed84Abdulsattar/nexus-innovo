@@ -1,14 +1,25 @@
-import { DatabaseConfigError, assertDirectConnection, resolveDatabaseUrl } from '@nexus/db';
+import {
+  DatabaseConfigError,
+  assertDirectConnection,
+  assertEntraUrl,
+  parseDatabaseAuth,
+  resolveDatabaseUrl,
+  type DatabaseAuth,
+} from '@nexus/db';
+import { logLevelEnvSchema, type LogLevel } from '@nexus/shared';
 import { z } from 'zod';
 
 /**
  * Environment of the worker, validated once at startup (docs/04 "Environment variables").
- * Only what the worker uses today; later tasks add their own (DATOMS, Key Vault ...).
+ * Only what the worker uses today. In Azure the secrets arrive as variables too: Container Apps fills them
+ * from Key Vault references (infra/modules/containerApps.bicep), so no code reads the vault.
  */
 const blankToUndefined = (v: unknown): unknown => (v === '' ? undefined : v);
 
 const envSchema = z.object({
   APP_ENV: z.enum(['local', 'dev', 'prod']),
+  // info (default), debug or verbose; never below info (packages/shared log-level.ts).
+  LOG_LEVEL: logLevelEnvSchema,
   // Hard ceiling on budget.max_share (ADR 0005). Blank counts as unset. Range checked in [0.001, 1]
   // (a tiny value such as 5e-324 would silently stop all polling, so it fails at start-up instead).
   DATOMS_MAX_SHARE_CEILING: z.preprocess(
@@ -33,9 +44,17 @@ const envSchema = z.object({
 
 export interface WorkerConfig {
   appEnv: 'local' | 'dev' | 'prod';
+  /** `LOG_LEVEL`: which lines the process writes. `info` unless set. */
+  logLevel: LogLevel;
   database: {
     /** The worker's own login (nexus_worker role). Contains credentials when the URL has them: never log it. */
     url: string;
+    /**
+     * How the worker signs in: the URL as it is, or (DATABASE_AUTH=entra, Azure) a Microsoft Entra token of
+     * its managed identity as the password of each new connection (docs/06 section 9). Unset (tests that
+     * build a config by hand): read from DATABASE_AUTH by @nexus/db, which is the URL as it is by default.
+     */
+    auth?: DatabaseAuth;
     poolMax: number;
     /** True when DATABASE_URL stood in for WORKER_DATABASE_URL (APP_ENV=local only). */
     fellBack: boolean;
@@ -75,12 +94,16 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
     );
   }
   let database;
+  let databaseAuth: DatabaseAuth;
   try {
     // WORKER_DATABASE_URL; falls back to DATABASE_URL only when APP_ENV=local (see @nexus/db urls.ts).
     database = resolveDatabaseUrl(env, 'worker');
     // The leader lock is a session advisory lock: through PgBouncer (6432) two workers could both
     // hold it. Refused at start-up, naming the variable that was actually used.
     assertDirectConnection(database.url, database.variable);
+    // DATABASE_AUTH (default: the URL as it is). The entra mode has its own rules for the URL.
+    databaseAuth = parseDatabaseAuth(env);
+    if (databaseAuth.mode === 'entra') assertEntraUrl(database.url, database.variable);
   } catch (error) {
     if (error instanceof DatabaseConfigError)
       throw new WorkerConfigError(`Invalid environment:\n  ${error.message}`);
@@ -97,8 +120,10 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
     monthlyCreditAllowance: parsed.data.DATOMS_MONTHLY_CREDIT_ALLOWANCE,
     eventsNonProd: parsed.data.DATOMS_EVENTS_NONPROD === 'true',
     appEnv: parsed.data.APP_ENV,
+    logLevel: parsed.data.LOG_LEVEL,
     database: {
       url: database.url,
+      auth: databaseAuth,
       poolMax: parsed.data.DATABASE_POOL_MAX,
       fellBack: database.fellBack,
     },

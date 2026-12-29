@@ -2,7 +2,11 @@ import AxeBuilder from '@axe-core/playwright';
 import { mkdirSync } from 'node:fs';
 import process from 'node:process';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { withPerProjectAccess } from './access-mode';
 import { withDb } from './db';
+
+// These tests are about project scope: they run with per-project access, the way back of ADR 0024 (access-mode.ts).
+withPerProjectAccess();
 
 // QA of D21-06h in a real browser against the REAL local API: what jsdom cannot prove. Layout with the longest and
 // right-to-left names at 390, 768 and 1440 px in light and dark, axe on the project page, the keyboard and the focus,

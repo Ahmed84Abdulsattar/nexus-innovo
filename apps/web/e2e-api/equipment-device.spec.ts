@@ -2,7 +2,11 @@ import { mkdirSync } from 'node:fs';
 import process from 'node:process';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { withPerProjectAccess } from './access-mode';
 import { type Query, withDb } from './db';
+
+// These tests are about project scope: they run with per-project access, the way back of ADR 0024 (access-mode.ts).
+withPerProjectAccess();
 
 // The equipment table (S6-06) and the device card (S6-07) against the REAL local API (AUTH_MODE=dev) and this
 // run's own database (`nexus_e2e_api_<suffix>`, see db.ts). The spec seeds two assets into sample project 01 with a nameplate

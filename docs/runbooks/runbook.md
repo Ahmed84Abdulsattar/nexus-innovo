@@ -37,7 +37,6 @@ flowchart LR
 
 - live push (S4-02, deferred by ADR 0017; the 60 s refresh of S4-06 replaces it in phase 1);
 - a settings screen and its API route (section 10);
-- `/health/ready` (the API has only `/health/live`; a later task builds it);
 - Entra sign-in: the app registrations (S0-04) and the MSAL code in the web app (S0-08);
 - anything in Azure: the Bicep is written (S0-02) but not deployed; S0-03 (deploy), S0-07, S7-02, S7-05 and S8-02 are to do.
 
@@ -318,11 +317,11 @@ Users keep seeing the last values with their times while this is going on.
 
 ### 7.6 Rotating secrets in Key Vault [waiting for Azure]
 
-These secrets are in Key Vault: the DATOMS token (prod), the ArcGIS key and the database URLs of the api and worker. The apps reach Key Vault with their managed identities, but they sign in to PostgreSQL with **interim password logins** kept in Key Vault (`database-url-api`, `database-url-worker`; Q103) until `@nexus/db` supports Entra tokens. **Rotate every 90 days** (`docs/08` §6).
+These secrets are in Key Vault: the DATOMS token (prod) and the ArcGIS key. **Rotate every 90 days** (`docs/08` §6). **The database sign-in has no secret and nothing to rotate:** the api, the worker and the migrate job sign in to PostgreSQL with Entra tokens of their managed identities (Q103 (a), `database-entra-auth.md`). The secrets `database-url-api` and `database-url-worker` exist only in the password mode, the way back of that runbook (section 7).
 
 Key Vault has no public endpoint, so the portal and a laptop cannot reach its secrets. **Never enable public network access on Key Vault or PostgreSQL to work around this.** Every write happens from the ops container: `docs/runbooks/azure-environment.md` section 4.1 steps 3 to 6: open the ops container (it signs in as the `ops` managed identity, the only identity that may write these secrets), write the value, delete the container in the same Cloud Shell session.
 
-1. Add the new value as a **new version** of the secret, from the ops container. Never edit or reuse an old value. For a database login, rotate it with the loop of `azure-environment.md` 4.1 step 4 (it changes the password in PostgreSQL and writes the new URL); see its section 6.
+1. Add the new value as a **new version** of the secret, from the ops container. Never edit or reuse an old value. A database login has no secret to rotate (`database-entra-auth.md` section 8); only in the password mode, rotate it with `app-logins.sh` (`azure-environment.md` section 6).
 2. Restart the app that reads it. A new Container App revision reads the new version.
 
    | Secret | Read by |
@@ -334,7 +333,7 @@ Key Vault has no public endpoint, so the portal and a laptop cannot reach its se
 3. Check that it works:
    - DATOMS: `ok` runs on the health page.
    - ArcGIS: the maps load in 2D, Satellite and 3D.
-   - Database: the API and the worker start (both check their database login at boot), and `GET /v1/me` answers for a signed-in user. `/health/ready` does not exist yet; a later task builds it.
+   - Database: the API and the worker start (both check their database login at boot), and `GET /v1/me` answers for a signed-in user. `GET /health/ready` answers 200 (it asks the database; 503 means the API cannot reach it).
 4. Disable the old version (from the ops container: `az keyvault secret set-attributes --vault-name $KV -n <name> --version <old version> --enabled false`), and revoke it at the issuer.
 5. Write the date (never the value) in the team log.
 
@@ -350,7 +349,7 @@ ArcGIS has its own runbook: `docs/runbooks/arcgis-key.md` §5 and §6. For DATOM
    - The templates derive the server name (`psql-nexus-<env>`). S8-02 decides how they adopt the restored server: a template parameter for the server name, or a redeploy that moves the name back. Until then a redeploy still points the migrate job's `DATABASE_ADMIN_URL` at the old server.
 2. Check the marker: `SELECT environment FROM public.nexus_environment;` must say `prod` for a prod restore. A restore carries the marker, so a copy of prod stays prod, and the dev seeds refuse it.
 3. Check the roles and the logins of the API and worker principals (members of `nexus_api` and `nexus_worker` only). Both apps refuse to boot otherwise.
-4. Point `DATABASE_URL` and `WORKER_DATABASE_URL` (and the migration step's `DATABASE_ADMIN_URL`) at the new server: from the ops container, `PGFQDN=<new server fqdn> bash /mnt/ops/app-logins.sh <env> rotate worker`, then the same for `api` (new passwords, and `database-url-*` rewritten with the new host; `azure-environment.md` section 6). Restart the worker first, then the API.
+4. Point `DATABASE_URL` and `WORKER_DATABASE_URL` (and the migration step's `DATABASE_ADMIN_URL`) at the new server. They are plain settings written by the template (no password: the apps sign in with Entra, `database-entra-auth.md`), so this is the template adopting the restored server (item 1). The roles of the identities and their memberships come with the backup; the Entra administrators of the new server come from the template. Check with `PGFQDN=<new server fqdn> bash /mnt/ops/db-entra-principals.sh <env> check` from the ops container. Restart the worker first, then the API.
 5. Check:
    - the worker takes the leader lock;
    - `maintenance` creates any missing partitions;
@@ -394,7 +393,7 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
    - The Nexus security groups, assigned to the enterprise apps, with assignment required.
    - Needs Q16, Q17 and Q24.
 3. **CI (S0-03).** On every PR: the checks above, plus `pnpm audit --prod`.
-4. **Deploy dev (S0-03, S0-07).** `deploy-dev.yml`, started by hand for now (on merge to `main` later, Q290):
+4. **Deploy dev (S0-03, S0-07).** `deploy-dev.yml`, started by hand. It gets the trigger on merge to `main` only after three releases to dev by hand went well, one after the other (Q290, decided 2026-12-22; count them in the release log of `release.md`):
    1. Build the images (`pnpm --filter @nexus/api build` and the worker build). The API build fails if `dist/dev` exists.
    2. Push the images to the registry.
    3. **Stop the old worker first:** scale the worker Container App to 0 replicas (or deactivate its active revision) and wait until no replica runs. A worker built before a migration keeps writing in the old shape while the migration runs and after it, until its revision is replaced (for example migration 0019: an old worker writes `latest_packet.values` without `values_ts`, which leaves a wrong values time until the asset's next real reading, Q93). The worker is the only process that calls DATOMS, so a stop of a minute or two only delays the live poll; the catch-up on start covers the rollups.
@@ -438,7 +437,7 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
   - `nexus.datoms.budget_share_clamped`;
   - `event=audit.write_failed` (a failed audit write, for example a missing partition);
   - `nexus.linking.settings_invalid`.
-- **Application Insights [waiting for Azure].** Planned: pino JSON logs and OpenTelemetry to Azure Monitor, with correlation ids on every request and DATOMS call (`docs/03` §7, N-11). **Neither is in the code yet.** The alert rules of S8-02 therefore read the console lines in Log Analytics and the platform metrics. They are written, not deployed: `docs/runbooks/alerts.md` (meaning of each alert, and the missing signals). They cover:
+- **Application Insights [waiting for Azure].** Built (Q292): when `APPLICATIONINSIGHTS_CONNECTION_STRING` is set, the API sends one request record per call (method, route template, status, time, correlation id) with `@azure/monitor-opentelemetry`; without it nothing is loaded. Never seen against a real resource yet. The API also writes `nexus.api.requests` (count, 5xx count, p50, p95, p99, maximum) once a minute, and the worker writes `nexus.worker.heartbeat` once a minute with its leader state. DATOMS calls are not traced. The alert rules of S8-02 read the console lines in Log Analytics and the platform metrics. They are written, not deployed, and **off in every environment until the pilot** (Q294): `docs/runbooks/alerts.md` (meaning of each alert, how to switch them on, and the missing signals). They cover:
   - sync stopped (no `ok` or `partial` live poll for 5 min);
   - error spike;
   - slow responses;
@@ -553,7 +552,7 @@ Phase 1 reads only DATOMS (`docs/13`). A new source is a new package `packages/c
 **Operations**
 
 - [ ] PITR backups (35 days) and one restore test done (S8-02).
-- [ ] Application Insights is wired, with alerts: sync stopped, error spike, slow responses, `partition_missing`, `audit.write_failed` (S8-02).
+- [ ] Application Insights receives the request records of the API (the code is there, Q292; check it on dev), and the alerts are switched on for the pilot (`alerts.md` section 2, Q294): sync stopped, no worker leads, error spike, slow responses, `partition_missing`, `audit.write_failed` (S8-02).
 - [ ] The load test at 100+ sites and 1,000 users passes, and the results are in `docs/12` §3 (S8-01).
 - [ ] Azure cost alerts are set (S10-02).
 - [ ] The retention decision (Q15) is made before prod day 90. The audit-log personal data decision (Q39) is made.

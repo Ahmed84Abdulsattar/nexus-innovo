@@ -1,15 +1,21 @@
 import { isIP } from 'node:net';
 import {
   assertDirectConnection,
+  assertEntraUrl,
+  databaseAuthEnvShape,
+  databaseAuthFromEnv,
   DatabaseConfigError,
   isLocalHost,
   requireTlsUnlessLocal,
+  type DatabaseAuth,
 } from '@nexus/db';
 import {
   BUILDING_SHAPES_MAX_PROJECTS_MAX,
   BUILDING_SHAPES_MAX_PROJECTS_MIN,
   BUILDING_SHAPES_MIN_SCALE_MAX,
   BUILDING_SHAPES_MIN_SCALE_MIN,
+  logLevelEnvSchema,
+  type LogLevel,
 } from '@nexus/shared';
 import { z } from 'zod';
 import { devModeProblems } from './dev-mode-guards.js';
@@ -17,7 +23,8 @@ import { devModeProblems } from './dev-mode-guards.js';
 /**
  * Environment of the API, validated once at startup (docs/04 "Environment variables").
  * Only the variables the API uses today are listed; later tasks add their own.
- * Secrets never come from here: Key Vault is wired in a later task.
+ * In Azure the secrets arrive here too: Container Apps fills the variables from Key Vault references
+ * (infra/modules/containerApps.bicep), so no code reads the vault and there is no KEY_VAULT_URI.
  */
 /** `VAR=` in a copied .env.example means "not set". */
 const blankToUndefined = (v: unknown): unknown => (v === '' ? undefined : v);
@@ -96,12 +103,87 @@ function parseTrustProxy(raw: string | undefined): { value: TrustProxy; problem?
       };
 }
 
+const CONNECTION_STRING_SHAPE =
+  'must look like InstrumentationKey=<guid>;IngestionEndpoint=https://<region>.in.applicationinsights.azure.com/ (value not shown); leave it blank for no telemetry';
+/** The keys Azure writes. Any other key (EndpointSuffix, Authorization, ...) could move the endpoint. */
+const CONNECTION_STRING_KEYS = new Set([
+  'instrumentationkey',
+  'ingestionendpoint',
+  'liveendpoint',
+  'applicationid',
+]);
+
+/**
+ * Reads an Application Insights connection string (`Key=value` pairs with `;` between them) and builds the
+ * one that is handed to the SDK: `InstrumentationKey=<guid>;IngestionEndpoint=<origin>/` and nothing else.
+ *
+ * Telemetry may only go to Azure Monitor, and the SDK must see exactly what was checked here. A string is
+ * parsed in more than one way (first or last duplicate wins, spaces around a key kept or not, an
+ * `EndpointSuffix` that rewrites the endpoint), so the raw value is never passed on. Refused: a key that occurs
+ * twice, a key Azure does not write, a part without `=`, and an endpoint that is not https on
+ * `*.applicationinsights.azure.com` with the default port and no user name. The message never repeats the value.
+ */
+export function parseConnectionString(
+  raw: string,
+): { connectionString: string } | { problem: string } {
+  const refused = { problem: CONNECTION_STRING_SHAPE };
+  const pairs = new Map<string, string>();
+  for (const part of raw.split(';')) {
+    if (part.trim() === '') continue;
+    const at = part.indexOf('=');
+    if (at <= 0) return refused;
+    const key = part.slice(0, at).trim().toLowerCase();
+    if (!CONNECTION_STRING_KEYS.has(key) || pairs.has(key)) return refused;
+    pairs.set(key, part.slice(at + 1).trim());
+  }
+  const key = z.guid().safeParse(pairs.get('instrumentationkey'));
+  if (!key.success) return refused;
+  let endpoint: URL;
+  try {
+    endpoint = new URL(pairs.get('ingestionendpoint') ?? '');
+  } catch {
+    return refused;
+  }
+  if (
+    endpoint.protocol !== 'https:' ||
+    endpoint.username !== '' ||
+    endpoint.password !== '' ||
+    endpoint.port !== '' ||
+    !endpoint.hostname.toLowerCase().endsWith('.applicationinsights.azure.com')
+  ) {
+    return refused;
+  }
+  return {
+    connectionString: `InstrumentationKey=${key.data.toLowerCase()};IngestionEndpoint=${endpoint.origin}/`,
+  };
+}
+
+/**
+ * With telemetry on, the OpenTelemetry SDK and the Azure Monitor distro also read their own variables: a
+ * second exporter (OTEL_TRACES_EXPORTER, OTEL_EXPORTER_OTLP_ENDPOINT), switched-on instrumentations, or a JSON
+ * configuration that replaces ours. None of them is set by the templates, so one that is present was added by
+ * hand and could send request data somewhere else. OTEL_SERVICE_NAME is the only one allowed (a display name).
+ */
+export function telemetryEnvProblems(names: string[]): string[] {
+  return names
+    .filter(
+      (n) => /^OTEL_(?!SERVICE_NAME$)/.test(n) || /^APPLICATIONINSIGHTS_CONFIGURATION_/.test(n),
+    )
+    .sort()
+    .map(
+      (n) =>
+        `${n}: not allowed while APPLICATIONINSIGHTS_CONNECTION_STRING is set (it could change where telemetry goes or what is sent); remove it`,
+    );
+}
+
 /** false, a hop count (1 or 2), or proxy addresses/CIDRs. */
 export type TrustProxy = false | 1 | 2 | string[];
 
 const envSchema = z
   .object({
     APP_ENV: z.enum(['local', 'dev', 'prod']),
+    /** info (default), debug or verbose; never below info (packages/shared log-level.ts). */
+    LOG_LEVEL: logLevelEnvSchema,
     AUTH_MODE: z.preprocess(blankToUndefined, z.enum(['entra', 'dev']).default('entra')),
     ENTRA_TENANT_ID: z.guid(),
     ENTRA_API_CLIENT_ID: z.guid(),
@@ -125,6 +207,20 @@ const envSchema = z
       blankToUndefined,
       z.coerce.number().int().min(1).max(100).default(10),
     ),
+    /**
+     * DATABASE_AUTH (`password`, the default: DATABASE_URL as it is; `entra` in Azure: a Microsoft Entra
+     * token of the app's managed identity is the password) and DATABASE_ENTRA_CLIENT_ID (docs/06 section 9; the
+     * rules are in @nexus/db entra-auth.ts).
+     */
+    DATABASE_AUTH: databaseAuthEnvShape.DATABASE_AUTH,
+    DATABASE_ENTRA_CLIENT_ID: databaseAuthEnvShape.DATABASE_ENTRA_CLIENT_ID,
+    /**
+     * Client id of the app's user-assigned identity in Container Apps (the templates set it). The one definition
+     * of this setting in the API, and stricter than the plain text of databaseAuthEnvShape: here it must be a
+     * GUID whenever it is set, because two things use it. It signs the telemetry in, and with DATABASE_AUTH=entra
+     * it is the identity of the database sign-in when DATABASE_ENTRA_CLIENT_ID is not set.
+     */
+    AZURE_CLIENT_ID: z.preprocess(blankToUndefined, z.guid().optional()),
     /** Comma-separated browser origins allowed by CORS (docs/04). Unset: local gets the Vite dev server, elsewhere none. */
     CORS_ALLOWED_ORIGINS: z.preprocess(blankToUndefined, z.string().optional()),
     /** Requests per user (Entra oid) per minute, and per client address per minute (flood guard). */
@@ -149,20 +245,29 @@ const envSchema = z
      */
     RESPONSE_COMPRESSION: z.preprocess(blankToUndefined, z.enum(['on', 'off']).default('on')),
     /**
-     * The longest a CSV export may take to send, in seconds (export-send-limit.ts). The largest export is
-     * 50,000 rows of about 250 bytes, 12.5 MB: 100 seconds at 1 Mbit/s uncompressed. The default of 230 s still
-     * finishes at about 435 kbit/s. It must stay below the request timeout of the ingress (believed to be about
-     * 240 s on Azure Container Apps, to be confirmed on the first deploy), so a cut always comes from Nexus,
-     * with its log line (docs/04, Q580).
+     * The longest a CSV export request may take, read and send together, in seconds (export-send-limit.ts). The
+     * read has its own deadline of 60 s inside it. The largest export is 50,000 rows of about 250 bytes, 12.5 MB:
+     * 100 seconds at 1 Mbit/s uncompressed. The default of 230 s still finishes at about 435 kbit/s after a read of
+     * a few seconds. It must stay below the request timeout of the ingress (believed to be about 240 s on Azure
+     * Container Apps, to be confirmed on the first deploy), so a cut always comes from Nexus, with its log line
+     * (docs/04, Q580). At most 540 s (9 minutes), so a wrong value cannot hold a slot for long.
      */
     EXPORT_MAX_SEND_SECONDS: z.preprocess(
       blankToUndefined,
-      z.coerce.number().int().min(10).max(3600).default(230),
+      z.coerce.number().int().min(10).max(540).default(230),
     ),
     // Whitespace-only counts as unset, so it cannot satisfy the required-outside-local check.
     TRUST_PROXY: z.preprocess(
       (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
       z.string().optional(),
+    ),
+    /**
+     * Optional. Set: request records go to Application Insights (common/observability/telemetry.ts).
+     * Unset or blank: no telemetry code is loaded. Not a secret in Azure (the resource takes Entra tokens only).
+     */
+    APPLICATIONINSIGHTS_CONNECTION_STRING: z.preprocess(
+      (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+      z.string().trim().optional(),
     ),
     /**
      * The referrer-restricted ArcGIS browser key (docs/09 section 1), served to signed-in users by
@@ -226,6 +331,26 @@ const envSchema = z
           'required when APP_ENV is dev or prod: the exact https origin(s) of the web app, comma-separated (docs/08 section 6)',
       });
     }
+    if (env.APPLICATIONINSIGHTS_CONNECTION_STRING !== undefined) {
+      const parsed = parseConnectionString(env.APPLICATIONINSIGHTS_CONNECTION_STRING);
+      if ('problem' in parsed) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['APPLICATIONINSIGHTS_CONNECTION_STRING'],
+          message: parsed.problem,
+        });
+      }
+      // In Azure the resource accepts Entra tokens only: without the identity every record would be refused,
+      // silently. Locally a developer's own resource may still take the key alone.
+      if (env.APP_ENV !== 'local' && env.AZURE_CLIENT_ID === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['AZURE_CLIENT_ID'],
+          message:
+            'required when APPLICATIONINSIGHTS_CONNECTION_STRING is set and APP_ENV is dev or prod: the client id of the app identity that signs the telemetry in',
+        });
+      }
+    }
     const proxy = parseTrustProxy(env.TRUST_PROXY);
     if (proxy.problem)
       ctx.addIssue({ code: 'custom', path: ['TRUST_PROXY'], message: proxy.problem });
@@ -256,6 +381,24 @@ const envSchema = z
             : 'is not a valid URL (value not shown)',
       });
     }
+    // Signing in with an Entra token: the URL names the role of the managed identity and holds no password.
+    const databaseAuth = databaseAuthFromEnv(env);
+    if ('problem' in databaseAuth) {
+      ctx.addIssue({ code: 'custom', path: ['DATABASE_AUTH'], message: databaseAuth.problem });
+    } else if (databaseAuth.mode === 'entra') {
+      try {
+        assertEntraUrl(env.DATABASE_URL, 'DATABASE_URL');
+      } catch (error) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['DATABASE_AUTH'],
+          message:
+            error instanceof DatabaseConfigError
+              ? error.message
+              : 'DATABASE_URL is not a valid URL (value not shown)',
+        });
+      }
+    }
     if (env.AUTH_MODE === 'dev' && env.APP_ENV !== 'local') {
       ctx.addIssue({
         code: 'custom',
@@ -271,6 +414,37 @@ const envSchema = z
         message: 'AUTH_MODE=dev is allowed only with a database on this machine (localhost)',
       });
     }
+    // Outside local the three ids must be real and three different things (docs/08 section 2):
+    //  - the fake ids of local sign-in and the nil GUID are not a tenant or an app: with them every
+    //    request would end in 503 or 401, so a deploy with placeholders fails here, where it is seen;
+    //  - two equal ids mean a value was pasted into the wrong setting (the azp check would then
+    //    accept tokens issued to the API registration itself, or nothing at all).
+    if (env.APP_ENV !== 'local') {
+      const fake = new Set<string>(Object.values(DEV_ENTRA_DEFAULTS).map((v) => v.toLowerCase()));
+      fake.add(NIL_GUID);
+      const names = ['ENTRA_TENANT_ID', 'ENTRA_API_CLIENT_ID', 'ENTRA_WEB_CLIENT_ID'] as const;
+      for (const name of names) {
+        if (fake.has(env[name].toLowerCase())) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [name],
+            message:
+              'is a placeholder id (local sign-in or all zeros); when APP_ENV is dev or prod it must be the real id from the Entra app registration (docs/runbooks/entra-app-registration.md)',
+          });
+        }
+      }
+      names.forEach((name, i) => {
+        for (const other of names.slice(i + 1)) {
+          if (env[name].toLowerCase() === env[other].toLowerCase()) {
+            ctx.addIssue({
+              code: 'custom',
+              path: [other],
+              message: `must differ from ${name} when APP_ENV is dev or prod: the tenant, the API registration and the web registration are three different ids`,
+            });
+          }
+        }
+      });
+    }
     if (
       env.ENTRA_JWKS_URL !== undefined &&
       env.APP_ENV !== 'local' &&
@@ -284,6 +458,8 @@ const envSchema = z
     }
   });
 
+const NIL_GUID = '00000000-0000-0000-0000-000000000000';
+
 /** The Vite dev server (apps/web, strictPort 5173): the CORS default when APP_ENV=local. */
 const LOCAL_WEB_ORIGIN = 'http://localhost:5173';
 
@@ -292,6 +468,8 @@ export const REQUIRED_SCOPE = 'access_as_user';
 
 export interface AppConfig {
   appEnv: 'local' | 'dev' | 'prod';
+  /** `LOG_LEVEL`: which lines the process writes. `info` unless set. */
+  logLevel: LogLevel;
   auth: {
     /** The nexus-web app id; the token azp must equal it. */
     webClientId: string;
@@ -307,6 +485,11 @@ export interface AppConfig {
   database: {
     /** Contains credentials when the URL has them: never log it. */
     url: string;
+    /**
+     * How the API signs in to PostgreSQL (DATABASE_AUTH). Unset (tests that build a config by hand): read
+     * from the environment by @nexus/db, which is the URL as it is by default.
+     */
+    auth?: DatabaseAuth;
     poolMax: number;
   };
   http: {
@@ -321,8 +504,17 @@ export interface AppConfig {
     trustProxy: TrustProxy;
     rateLimit: { userPerMinute: number; ipPerMinute: number };
   };
+  /** Undefined: no telemetry, and no telemetry code is loaded. */
+  telemetry:
+    | {
+        /** `InstrumentationKey=<guid>;IngestionEndpoint=<origin>/`, rebuilt from the checked value. Not logged. */
+        connectionString: string;
+        /** The app's user-assigned identity (AZURE_CLIENT_ID); undefined outside Azure. */
+        managedIdentityClientId: string | undefined;
+      }
+    | undefined;
   explorer: {
-    /** The longest a CSV export may take to send (`EXPORT_MAX_SEND_SECONDS`, default 230). */
+    /** The longest a CSV export request may take, read and send (`EXPORT_MAX_SEND_SECONDS`, default 230). */
     exportMaxSendSeconds: number;
   };
   arcgis: {
@@ -367,6 +559,12 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
     const problems = parsed.error.issues.map((i) => `${i.path.join('.') || '(env)'}: ${i.message}`);
     throw new ConfigError(`Invalid environment:\n  ${problems.join('\n  ')}`);
   }
+  if (parsed.data.APPLICATIONINSIGHTS_CONNECTION_STRING !== undefined) {
+    const problems = telemetryEnvProblems(Object.keys(env));
+    if (problems.length > 0) {
+      throw new ConfigError(`Invalid environment:\n  ${problems.join('\n  ')}`);
+    }
+  }
   if (parsed.data.AUTH_MODE === 'dev') {
     const problems = devModeProblems(env);
     if (problems.length > 0) {
@@ -374,9 +572,18 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
     }
   }
   const e = parsed.data;
+  const telemetryString =
+    e.APPLICATIONINSIGHTS_CONNECTION_STRING === undefined
+      ? undefined
+      : parseConnectionString(e.APPLICATIONINSIGHTS_CONNECTION_STRING);
+  const databaseAuth = databaseAuthFromEnv(e);
+  // Already refused by the schema; this only narrows the type.
+  if ('problem' in databaseAuth)
+    throw new ConfigError(`Invalid environment:\n  ${databaseAuth.problem}`);
   const tenant = e.ENTRA_TENANT_ID.toLowerCase();
   return {
     appEnv: e.APP_ENV,
+    logLevel: e.LOG_LEVEL,
     auth: {
       mode: e.AUTH_MODE,
       webClientId: e.ENTRA_WEB_CLIENT_ID.toLowerCase(),
@@ -386,7 +593,7 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
       jwksUrl: e.ENTRA_JWKS_URL ?? derivedJwksUrl(tenant),
       requiredScope: REQUIRED_SCOPE,
     },
-    database: { url: e.DATABASE_URL, poolMax: e.DATABASE_POOL_MAX },
+    database: { url: e.DATABASE_URL, auth: databaseAuth, poolMax: e.DATABASE_POOL_MAX },
     http: {
       port: e.PORT,
       corsOrigins:
@@ -403,6 +610,14 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
         ipPerMinute: e.RATE_LIMIT_IP_PER_MINUTE,
       },
     },
+    telemetry:
+      telemetryString === undefined || 'problem' in telemetryString
+        ? undefined
+        : {
+            // Rebuilt from the checked parts, never the raw value (parseConnectionString).
+            connectionString: telemetryString.connectionString,
+            managedIdentityClientId: e.AZURE_CLIENT_ID?.toLowerCase(),
+          },
     explorer: { exportMaxSendSeconds: e.EXPORT_MAX_SEND_SECONDS },
     arcgis: {
       apiKey: e.ARCGIS_API_KEY,
