@@ -13,6 +13,7 @@ import type {
   DB,
 } from '@nexus/db';
 import { sql, type Transaction } from 'kysely';
+import { DOWNLOAD_CALL_TIMEOUT_MS } from '../../common/job-runner.js';
 import { shortTx } from '../../db/tx.js';
 import type {
   BimSourceStepContext,
@@ -43,6 +44,12 @@ import type {
  *   - ONLY A COMPLETE READ RETIRES. A view or a level that the newest version no longer has is retired (never
  *     deleted) only when the read was complete: the version is converted and no row was dropped. A read that
  *     dropped a row writes what it read, retires nothing, clears no tie, and is tried again at the next run.
+ *   - A CONVERTED VERSION WITH NO LEVEL DATA says nothing about the levels. While the file has live levels, such
+ *     a read retires no level and takes no tie away, and the version is not done.
+ *   - A VERSION THAT IS NOT DONE IS TRIED AGAIN AFTER A DAY (`DETAIL_RETRY_MS`), not at every run: a read that
+ *     dropped a row, a read that failed, a file whose rows the database refused. Versions that were never tried
+ *     go first. A new version that the source has not converted yet is asked about at every run for its first day.
+ *     One file's failure, at the source or in the database, never stops the files after it.
  *   - A FAILURE KEEPS THE LAST GOOD ROWS (ADR 0026 decision 4). A read that fails, or a version the source has not
  *     converted yet, changes no view, level or plan: the rows of the last version that was read stay. Nothing is
  *     started at the source; the version waits.
@@ -98,6 +105,7 @@ interface DueVersion {
   version_id: string;
   version_external_id: string;
   derivative_state: string | null;
+  first_seen_at: Date;
   project_external_id: string;
   hub_external_id: string;
   region: string | null;
@@ -130,6 +138,21 @@ interface StoredLevel {
 const MAX_TEXT = 500;
 const MAX_STATE = 100;
 const MAX_UNIT = 50;
+
+/** Rows per INSERT statement, as in `bim-source-store.ts`: far below the 65,535 parameter limit. */
+const INSERT_CHUNK = 500;
+/**
+ * A version whose read did not end complete (a dropped row, a failed read, no level data where levels are known, a
+ * conversion that is still not there a day after the version was first seen) is read again after this long, not at
+ * every run: a version that stays unreadable must not cost a request every few minutes (review L1, Q593).
+ */
+export const DETAIL_RETRY_MS = 24 * 60 * 60 * 1000;
+
+function chunks<T>(rows: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < rows.length; i += size) out.push(rows.slice(i, i + size));
+  return out;
+}
 
 const fits = (value: string, max: number): boolean => value.length >= 1 && value.length <= max;
 
@@ -198,6 +221,8 @@ async function applyDetail(
   const viewIdOf = new Map<string, string>();
   const viewInserts: BimSourceViewWorkerInsert[] = [];
   const listedViews = new Set<string>();
+  /** Known rows that are listed and were last seen in an older version: moved on in one statement (below). */
+  const seenViews: string[] = [];
   for (const view of detail.views) {
     if (!fits(view.externalId, MAX_TEXT) || !fits(view.name, MAX_TEXT)) {
       dropped += 1;
@@ -227,16 +252,23 @@ async function applyDetail(
     // What the model says a view is. A read that dropped a row may have dropped the viewport that says it: such a
     // read never takes a kind away.
     const kind = view.kind ?? null;
-    if (known.kind !== kind && (kind !== null || detail.complete)) set.kind = kind;
-    if (known.last_seen_version_id !== due.version_id) set.last_seen_version_id = due.version_id;
+    if (known.kind !== kind && (kind !== null || (detail.complete && detail.hasLevelData))) {
+      set.kind = kind;
+    }
+    if (known.last_seen_version_id !== due.version_id) seenViews.push(known.id);
     if (known.retired_at !== null) set.retired_at = null;
     if (Object.keys(set).length === 0) continue;
     await trx.updateTable('bim.source_view').set(set).where('id', '=', known.id).execute();
     written += 1;
   }
-  if (viewInserts.length > 0) {
-    await trx.insertInto('bim.source_view').values(viewInserts).execute();
-    written += viewInserts.length;
+  for (const rows of chunks(viewInserts, INSERT_CHUNK)) {
+    await trx.insertInto('bim.source_view').values(rows).execute();
+  }
+  written += viewInserts.length;
+  if (seenViews.length > 0) {
+    await sql`UPDATE bim.source_view SET last_seen_version_id = ${due.version_id}::uuid
+               WHERE id = ANY(${seenViews}::uuid[])`.execute(trx);
+    written += seenViews.length;
   }
 
   // ---- the levels --------------------------------------------------------------------------------------------
@@ -248,10 +280,14 @@ async function applyDetail(
        ORDER BY created_at, id`.execute(trx)
   ).rows;
   const used = new Set<string>();
-  /** Live rows first, then retired ones, the newest retired first: a level that comes back takes its own row. */
+  const seenLevels: string[] = [];
+  /** A live row first; else the row that was retired last: a level that comes back takes its own row. */
   const pick = (matches: (row: StoredLevel) => boolean): StoredLevel | undefined => {
     const free = storedLevels.filter((row) => !used.has(row.id) && matches(row));
-    return free.find((row) => row.retired_at === null) ?? free.reverse()[0];
+    return (
+      free.find((row) => row.retired_at === null) ??
+      free.sort((a, b) => (b.retired_at?.getTime() ?? 0) - (a.retired_at?.getTime() ?? 0))[0]
+    );
   };
   const matchOf = (level: SourceModelLevel): StoredLevel | undefined =>
     level.guid !== undefined
@@ -308,28 +344,43 @@ async function applyDetail(
     if (known.elevation_unit !== unit) set.elevation_unit = unit;
     const story = level.buildingStory ?? null;
     if (known.building_story !== story) set.building_story = story;
-    if (known.last_seen_version_id !== due.version_id) set.last_seen_version_id = due.version_id;
+    if (known.last_seen_version_id !== due.version_id) seenLevels.push(known.id);
     if (known.retired_at !== null) set.retired_at = null;
     // A tie is set when the model gives one. It is taken away only by a complete read that gives none.
     const wantPlan = plan ?? null;
     if (known.plan_view_id !== wantPlan && (wantPlan !== null || detail.complete)) {
+      // (Only a read WITH level data comes here: without it, no level is listed.)
       set.plan_view_id = wantPlan;
     }
     if (Object.keys(set).length === 0) continue;
     await trx.updateTable('bim.source_level').set(set).where('id', '=', known.id).execute();
     written += 1;
   }
-  if (levelInserts.length > 0) {
-    await trx.insertInto('bim.source_level').values(levelInserts).execute();
-    written += levelInserts.length;
+  for (const rows of chunks(levelInserts, INSERT_CHUNK)) {
+    await trx.insertInto('bim.source_level').values(rows).execute();
+  }
+  written += levelInserts.length;
+  if (seenLevels.length > 0) {
+    await sql`UPDATE bim.source_level SET last_seen_version_id = ${due.version_id}::uuid
+               WHERE id = ANY(${seenLevels}::uuid[])`.execute(trx);
+    written += seenLevels.length;
   }
 
   // ---- what the newest version no longer has: retired, only after a complete read ------------------------------
-  const complete = detail.complete && dropped === 0;
-  if (complete) {
-    const goneLevels = storedLevels
-      .filter((row) => row.retired_at === null && !used.has(row.id))
-      .map((row) => row.id);
+  const readToEnd = detail.complete && dropped === 0;
+  // A converted version that carries NO LEVEL DATA says nothing about the levels (review H1): it is not "a model
+  // with no levels". While the file has live levels, the level part of such a read is partial: no level is retired,
+  // no tie is taken away, and the version is not done (it is tried again, with the back-off). A file that never had
+  // a level (a drawing, a PDF) is complete without level data.
+  const liveLevels = storedLevels.some((row) => row.retired_at === null);
+  const levelsUnknown = !detail.hasLevelData && liveLevels;
+  const complete = readToEnd && !levelsUnknown;
+  if (readToEnd) {
+    const goneLevels = detail.hasLevelData
+      ? storedLevels
+          .filter((row) => row.retired_at === null && !used.has(row.id))
+          .map((row) => row.id)
+      : [];
     if (goneLevels.length > 0) {
       await sql`UPDATE bim.source_level SET retired_at = ${at}::timestamptz, plan_view_id = NULL
                  WHERE id = ANY(${goneLevels}::uuid[])`.execute(trx);
@@ -346,18 +397,17 @@ async function applyDetail(
   }
 
   // ---- the version itself --------------------------------------------------------------------------------------
-  const state =
-    detail.derivativeState !== undefined && fits(detail.derivativeState, MAX_STATE)
-      ? detail.derivativeState
-      : null;
-  if (complete || state !== due.derivative_state) {
-    await trx
-      .updateTable('bim.source_version')
-      .set({ derivative_state: state, ...(complete ? { detail_read_at: at } : {}) })
-      .where('id', '=', due.version_id)
-      .execute();
-    written += 1;
-  }
+  const state = stateOf(detail);
+  // A read that is not complete is marked as tried: it is read again after `DETAIL_RETRY_MS`, not at every run.
+  await trx
+    .updateTable('bim.source_version')
+    .set({
+      derivative_state: state,
+      ...(complete ? { detail_read_at: at } : { detail_tried_at: at }),
+    })
+    .where('id', '=', due.version_id)
+    .execute();
+  written += 1;
   return { written, dropped, ambiguous, complete };
 }
 
@@ -458,24 +508,40 @@ export async function linkFloorPlans(
   };
 }
 
-/** The newest live version of every live tracked file, when it has not been read to the end. Oldest file first. */
-async function dueVersions(trx: Transaction<DB>, sourceSystem: string): Promise<DueVersion[]> {
+/**
+ * The file versions to read in this run: the newest live version of every live tracked file that is not read to
+ * the end, and was not tried in the last `DETAIL_RETRY_MS`. Versions that were never tried come first (a new
+ * version never waits behind one that keeps failing), then the one tried longest ago.
+ */
+async function dueVersions(
+  trx: Transaction<DB>,
+  sourceSystem: string,
+  at: Date,
+): Promise<DueVersion[]> {
+  const triedBefore = new Date(at.getTime() - DETAIL_RETRY_MS);
   return (
     await sql<DueVersion>`
       SELECT i.id AS item_id, v.id AS version_id, v.external_id AS version_external_id, v.derivative_state,
-             p.external_id AS project_external_id, p.hub_external_id, p.region
+             v.first_seen_at, p.external_id AS project_external_id, p.hub_external_id, p.region
         FROM bim.source_item i
         JOIN bim.source_project p ON p.id = i.source_project_id
-        JOIN LATERAL (SELECT sv.id, sv.external_id, sv.derivative_state, sv.detail_read_at
+        JOIN LATERAL (SELECT sv.id, sv.external_id, sv.derivative_state, sv.detail_read_at, sv.detail_tried_at,
+                             sv.first_seen_at
                         FROM bim.source_version sv
                        WHERE sv.source_item_id = i.id AND sv.retired_at IS NULL
                        ORDER BY sv.version_no DESC LIMIT 1) v ON true
        WHERE p.source_system = ${sourceSystem}
          AND p.retired_at IS NULL AND i.retired_at IS NULL AND i.tracked
          AND v.detail_read_at IS NULL
-       ORDER BY i.id`.execute(trx)
+         AND (v.detail_tried_at IS NULL OR v.detail_tried_at <= ${triedBefore}::timestamptz)
+       ORDER BY v.detail_tried_at NULLS FIRST, i.id`.execute(trx)
   ).rows;
 }
+
+const stateOf = (detail: SourceModelVersionDetail): string | null =>
+  detail.derivativeState !== undefined && fits(detail.derivativeState, MAX_STATE)
+    ? detail.derivativeState
+    : null;
 
 export function createLevelsPlansStep(
   reader: ModelVersionDetailReader,
@@ -502,7 +568,26 @@ export function createLevelsPlansStep(
       let written = 0;
       let calls = 0;
 
-      const due = await shortTx(db, run.signal, (trx) => dueVersions(trx, sourceSystem));
+      /** The version was tried and is not done: it is due again after `DETAIL_RETRY_MS`. Never throws. */
+      const markTried = async (version: DueVersion, state?: string | null): Promise<void> => {
+        try {
+          await shortTx(db, run.signal, (trx) =>
+            trx
+              .updateTable('bim.source_version')
+              .set({
+                detail_tried_at: startedAt,
+                ...(state !== undefined ? { derivative_state: state } : {}),
+              })
+              .where('id', '=', version.version_id)
+              .execute(),
+          );
+          written += 1;
+        } catch (error) {
+          if (!run.signal.aborted) options.onError?.(error);
+        }
+      };
+
+      const due = await shortTx(db, run.signal, (trx) => dueVersions(trx, sourceSystem, startedAt));
       summary.due = due.length;
       for (const version of due) {
         if (run.signal.aborted) {
@@ -514,55 +599,73 @@ export function createLevelsPlansStep(
           hubExternalId: version.hub_external_id,
           ...(version.region !== null ? { region: version.region } : {}),
         };
+        // One read is a manifest and, for a model, two reads of its level data: the download timeout, plus the
+        // time the connector may wait for room in the budget (the job sets that wait from what the run has left).
+        const callOptions = context.callOptions(DOWNLOAD_CALL_TIMEOUT_MS);
         let detail: SourceModelVersionDetail;
         try {
-          detail = await run.call((signal) =>
-            reader.readVersionDetail(
-              { externalId: version.version_external_id, project },
-              { signal },
-            ),
+          detail = await run.call(
+            (signal) =>
+              reader.readVersionDetail(
+                { externalId: version.version_external_id, project },
+                { signal },
+              ),
+            { timeoutMs: callOptions.timeoutMs },
           );
         } catch (error) {
-          if (run.signal.aborted || isBudgetRefusal(error)) {
-            // The budget or the run's time: the files that are left are read at the next run.
+          const waitedForBudget =
+            error instanceof Error &&
+            error.name === 'JobCallTimeoutError' &&
+            callOptions.budgetWaitMs > 0;
+          if (run.signal.aborted || isBudgetRefusal(error) || waitedForBudget) {
+            // The budget or the run's time, not this file: the files that are left are read at the next run.
             summary.cut = true;
             break;
           }
           // This file's read failed: its last good rows stay as they are, and the other files go on.
           summary.failed += 1;
           options.onError?.(error);
+          await markTried(version);
           continue;
         }
         calls += detail.attempts;
         read += detail.views.length + detail.levels.length;
 
-        if (!detail.converted) {
-          // Not converted by the source (or its conversion failed): nothing is started, the version waits. Only
-          // the state is kept, as reported.
-          summary.waiting += 1;
-          const state =
-            detail.derivativeState !== undefined && fits(detail.derivativeState, MAX_STATE)
-              ? detail.derivativeState
-              : null;
-          if (state !== version.derivative_state) {
-            await shortTx(db, run.signal, (trx) =>
-              trx
-                .updateTable('bim.source_version')
-                .set({ derivative_state: state })
-                .where('id', '=', version.version_id)
-                .execute(),
-            );
-            written += 1;
+        // What the database does with one file must not stop the others (review M2).
+        try {
+          if (!detail.converted) {
+            // Not converted by the source (or its conversion failed): nothing is started, the version waits. Only
+            // the state is kept, as reported. A new version is asked about at every run; one that is still not
+            // converted a day after it was first seen is asked about once a day.
+            summary.waiting += 1;
+            const state = stateOf(detail);
+            const old = version.first_seen_at.getTime() <= startedAt.getTime() - DETAIL_RETRY_MS;
+            if (old) await markTried(version, state);
+            else if (state !== version.derivative_state) {
+              await shortTx(db, run.signal, (trx) =>
+                trx
+                  .updateTable('bim.source_version')
+                  .set({ derivative_state: state })
+                  .where('id', '=', version.version_id)
+                  .execute(),
+              );
+              written += 1;
+            }
+            continue;
           }
-          continue;
+          const applied = await shortTx(db, run.signal, (trx) =>
+            applyDetail(trx, version, detail, startedAt),
+          );
+          written += applied.written;
+          summary.ambiguousPlans += applied.ambiguous;
+          if (applied.complete) summary.complete += 1;
+          else summary.partial += 1;
+        } catch (error) {
+          if (run.signal.aborted) throw error;
+          summary.failed += 1;
+          options.onError?.(error);
+          await markTried(version);
         }
-        const applied = await shortTx(db, run.signal, (trx) =>
-          applyDetail(trx, version, detail, startedAt),
-        );
-        written += applied.written;
-        summary.ambiguousPlans += applied.ambiguous;
-        if (applied.complete) summary.complete += 1;
-        else summary.partial += 1;
       }
 
       // The links, from what the catalogue says now. No request: it also links the levels that P2-50 has made since

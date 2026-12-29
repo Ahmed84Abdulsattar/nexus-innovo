@@ -219,6 +219,7 @@ export interface BimSourceVersion {
   authoring_version: string | null;
   derivative_state: string | null;
   detail_read_at: Timestamp | null;
+  detail_tried_at: Timestamp | null;
   external_id: string;
   first_seen_at: Generated<Timestamp>;
   has_derivative: boolean | null;

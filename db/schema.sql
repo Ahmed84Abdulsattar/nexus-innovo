@@ -2314,6 +2314,8 @@ CREATE TABLE bim.source_version (
   -- Migration 0033 (P2-39): when the worker read this version's views and levels to the end. NULL = not read yet,
   -- not converted yet, or the last read dropped a row: the step reads the version again at its next run.
   detail_read_at     timestamptz,
+  -- When the worker last tried that read and it did not end complete: tried again a day later (review L1).
+  detail_tried_at    timestamptz,
   CONSTRAINT source_version_item_external_key UNIQUE (source_item_id, external_id),
   CONSTRAINT source_version_id_item_key UNIQUE (id, source_item_id)   -- target of the view and level foreign keys
 );

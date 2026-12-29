@@ -44,7 +44,8 @@ export const MODEL_SOURCE = Symbol('MODEL_SOURCE');
  * - writes with the worker's column grants (`@nexus/db`: `BimSourceItemWorkerUpdate` for `tracked`,
  *   `BimSourceViewWorkerInsert`, `BimSourceLevelWorkerInsert`, `BimSourceVersionWorkerUpdate` for
  *   `derivative_state`), in short transactions with a statement timeout, and never deletes;
- * - makes every outbound call inside `run.call(...)` and stops when `run.signal` aborts, keeping what is complete;
+ * - makes every outbound call inside `run.call(fn, context.callOptions(...))` and stops when `run.signal` aborts,
+ *   keeping what is complete;
  * - lets a `RequestBudgetExceededError` through, or returns `cut: true`: the step is recorded as cut and runs again
  *   at the next run. It is not a failure;
  * - never depends on the number of users (hard rule 4) and names no project, folder or file (hard rule 3).
@@ -69,6 +70,14 @@ export interface BimSourceStepContext {
   readonly settings: BimSourceSettings;
   /** When the run started, on the job's clock. Use it for `retired_at` and the like. */
   readonly startedAt: Date;
+  /**
+   * The options of ONE outbound call, as the job itself makes them: call it right before every `run.call(...)`.
+   * It tells the connector how long a request may wait for room in the budget (about a minute, never more than
+   * the run has left) and returns the call's timeout: `baseTimeoutMs` (one read without that wait; the job's own
+   * page timeout when omitted) plus the wait. `budgetWaitMs` is that wait: a call that still times out while it
+   * was allowed to wait was cut by the budget, it did not fail.
+   */
+  callOptions(baseTimeoutMs?: number): { timeoutMs: number; budgetWaitMs: number };
 }
 
 export interface BimSourceStepResult {
