@@ -16,6 +16,7 @@ import { auditContextFromRequest } from '../common/audit/audit-context.js';
 import { AuditWriter } from '../common/audit/audit-writer.js';
 import { DEV_KEY_SOURCE } from '../common/auth/dev-key-source.js';
 import { Public } from '../common/auth/decorators.js';
+import { NoCompression } from '../common/http/compression.js';
 import { APP_CONFIG, type AppConfig } from '../config/env.js';
 import { remoteRequestReason } from './local-request.js';
 import { DEV_TOKEN_TTL_SECONDS, type DevKeyService } from './dev-key.service.js';
@@ -25,7 +26,7 @@ class DevTokenRequestDto extends createZodDto(devTokenRequestSchema) {}
 /**
  * POST /v1/dev/token (docs/08 "Local development sign-in"). Exists only when AUTH_MODE=dev and
  * APP_ENV=local. @Public because nobody has a token yet; it answers only to this machine. Not in
- * the OpenAPI document.
+ * the OpenAPI document. The answer is a token: never kept and never compressed (`@NoCompression()`).
  */
 @ApiExcludeController()
 @Controller('dev')
@@ -39,6 +40,7 @@ export class DevAuthController {
   @Public()
   @Post('token')
   @HttpCode(200)
+  @NoCompression()
   async token(
     @Body() body: DevTokenRequestDto,
     @Req()

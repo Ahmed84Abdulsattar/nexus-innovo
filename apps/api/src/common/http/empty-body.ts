@@ -1,7 +1,5 @@
-import { type NestFastifyApplication, RouteConfig } from '@nestjs/platform-fastify';
-
-/** The key in a route's Fastify config that turns the hook below on for it. */
-const EMPTY_BODY_ACCEPTED = 'nexusEmptyBodyAccepted';
+import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { EMPTY_BODY_ACCEPTED, routeMarker } from './route-marker.js';
 
 /**
  * A POST that takes no body, and still answers a caller that names a JSON body and sends none (P2-38 review L2).
@@ -10,8 +8,7 @@ const EMPTY_BODY_ACCEPTED = 'nexusEmptyBodyAccepted';
  * body as a 400 before any guard runs. A route marked with this is asked the same way with and without that
  * header. Only for a route that reads no body: every other route keeps the 400.
  */
-export const EmptyBodyAccepted = (): MethodDecorator =>
-  RouteConfig({ [EMPTY_BODY_ACCEPTED]: true });
+export const EmptyBodyAccepted = (): MethodDecorator => routeMarker(EMPTY_BODY_ACCEPTED);
 
 /**
  * For a route marked with {@link EmptyBodyAccepted}: a request with no body (no `Transfer-Encoding`, and no

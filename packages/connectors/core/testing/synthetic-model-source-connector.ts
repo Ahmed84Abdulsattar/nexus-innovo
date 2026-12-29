@@ -442,7 +442,8 @@ export class SyntheticModelSourceConnector
             throw error;
           }
           await this.sleep(waitMs);
-          signal?.throwIfAborted();
+          // As `RequestBudget.acquire`: a signal that aborts during the wait for room is a budget refusal.
+          if (signal?.aborted) throw error;
         }
       }
     }

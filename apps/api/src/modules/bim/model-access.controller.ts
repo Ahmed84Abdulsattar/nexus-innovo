@@ -1,4 +1,4 @@
-import { Controller, Header, HttpCode, Inject, Param, Post } from '@nestjs/common';
+import { Controller, HttpCode, Inject, Param, Post } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   MODEL_ACCESS_MAX_PER_USER_PER_MINUTE,
@@ -7,6 +7,7 @@ import {
 } from '@nexus/shared';
 import { ZodResponse } from 'nestjs-zod';
 import { RequirePermission } from '../../common/auth/decorators.js';
+import { NoCompression } from '../../common/http/compression.js';
 import { createDto } from '../../common/http/dto.js';
 import { EmptyBodyAccepted } from '../../common/http/empty-body.js';
 import { PerUserLimit } from '../../common/rate-limit/per-user-limit.js';
@@ -32,7 +33,8 @@ class ModelAccessDto extends (createDto(modelAccessSchema) as unknown as ReturnT
  * `POST /v1/projects/{projectId}/models/{modelId}/access` (P2-38, docs/10 "Site layout"; ADR 0025).
  *
  * THIS ROUTE RETURNS A CREDENTIAL. So:
- * - `Cache-Control: no-store` on the answer, and on every error (ProblemJsonFilter sets it);
+ * - `@NoCompression()`: `Cache-Control: no-store` on the answer and on every error (ProblemJsonFilter sets it
+ *   there), and no answer of the route is ever compressed, whatever the request accepts (docs/10 "Compression");
  * - NEVER `@ConditionalGet`: no ETag, no 304, nothing a browser or a proxy may keep or compare;
  * - the token is never logged and never in an address (it is only in the body of the 200).
  *
@@ -58,7 +60,7 @@ export class ModelAccessController {
   // The route reads no body. A client that names a JSON body and sends none is answered like any other.
   @EmptyBodyAccepted()
   @HttpCode(200)
-  @Header('Cache-Control', 'no-store')
+  @NoCompression()
   @ApiOperation({
     operationId: 'createModelAccess',
     summary: "Short-lived access to a model's current version, for the Autodesk viewer.",

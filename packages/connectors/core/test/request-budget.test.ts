@@ -372,7 +372,7 @@ describe('RequestBudget: acquire (waiting)', () => {
     });
   });
 
-  it('stops waiting when the signal aborts, and counts nothing', async () => {
+  it('stops waiting when the signal aborts: a budget refusal with the abort as its cause, and nothing is counted', async () => {
     const budget = new RequestBudget({ classes: { api: { perMinute: 1 } } });
     await budget.acquire('api');
     const controller = new AbortController();
@@ -380,7 +380,13 @@ describe('RequestBudget: acquire (waiting)', () => {
     const settled = waiting.catch((e: unknown) => e);
     await vi.advanceTimersByTimeAsync(10_000);
     controller.abort(new Error('run time limit'));
-    expect(await settled).toMatchObject({ message: 'run time limit' });
+    // The request was stopped by the budget, not by the source: the caller can tell the two apart.
+    expect(await settled).toMatchObject({
+      name: 'RequestBudgetExceededError',
+      waitAborted: true,
+      reason: 'per_minute',
+      cause: { message: 'run time limit' },
+    });
     expect(budget.usage('api').lastMinute).toBe(1);
     // An already aborted signal: nothing is counted either.
     await vi.advanceTimersByTimeAsync(MINUTE);
