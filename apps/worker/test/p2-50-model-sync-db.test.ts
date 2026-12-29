@@ -2,6 +2,7 @@ import type { ModelViewableRefSource } from '@nexus/connectors-core';
 import {
   AutodeskShapedTree,
   SyntheticModelSourceConnector,
+  SyntheticModelZoneReader,
   type SyntheticVersionDetail,
 } from '@nexus/connectors-core/testing';
 import { createDatabase, type Database } from '@nexus/db';
@@ -24,6 +25,7 @@ import {
   type BimSourceSyncOutcome,
 } from '../src/jobs/bim-source-sync/bim-source-sync.js';
 import { createLevelsPlansStep } from '../src/jobs/bim-source-sync/levels-plans-step.js';
+import { BimZoneSyncStep, withZoneStep } from '../src/jobs/bim-zone-sync/bim-zone-sync.step.js';
 
 /**
  * P2-50 on PostgreSQL, as the role `nexus_worker`: the automatic model sync, as the three steps run inside
@@ -1218,5 +1220,56 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
       await admin.query(`DROP TRIGGER p2_50_refuse_l5 ON bim.model`);
       await admin.query(`DROP FUNCTION public.p2_50_refuse_l5()`);
     }
+  });
+
+  it('with the zone step of P2-51 (withZoneStep): a building retired for want of a version (L3) and revived on the same rows gets its zones back on the same rows', async () => {
+    const reader = new SyntheticModelZoneReader();
+    const runWithZones = (): Promise<BimSourceSyncOutcome> =>
+      runBimSourceSync(
+        {
+          db,
+          source: { connector },
+          steps: {
+            markTracked: createModelLinkTrackStep(),
+            afterVersions: withZoneStep(
+              [createLevelsPlansStep(connector), createModelSyncStep(connector)],
+              new BimZoneSyncStep({ reader }),
+            ),
+          },
+          memory,
+          now: () => new Date(clock),
+        },
+        context(),
+      );
+    const zones = () =>
+      rows<{ id: string; level: string | null; retired: boolean }>(
+        `SELECT z.id, l.name AS level, z.retired_at IS NOT NULL AS retired
+           FROM core.zone z LEFT JOIN core.level l ON l.id = z.level_id
+          WHERE z.source_system = 'bim' ORDER BY z.external_id`,
+      );
+    const m = await linked();
+    const v1 = newest(m.file);
+    tree.setDetail(v1, tower());
+    reader.setZones(v1, [{ externalId: 'r1', name: 'Lobby', levelGuid: G.l00 }]);
+    await runWithZones();
+    const before = await zones();
+    expect(before.map((z) => [z.level, z.retired])).toEqual([['Level 00', false]]);
+
+    // No version to show: the building and levels are retired (L3), and the zone with them (P2-51's retire net).
+    const v2 = tree.addVersion(m.file);
+    tree.fixture.versionsByItem[m.file]!.data.pop();
+    nextTick();
+    await runWithZones();
+    expect((await building(m.file))[0]).toMatchObject({ retired: true });
+    expect((await zones()).map((z) => [z.id, z.retired])).toEqual([[before[0]!.id, true]]);
+
+    // Version 2 is shown: the same building and levels come back, and the zone step reads the model again (it
+    // forgot it while it had no current version), so the zone is live again on its own row.
+    tree.setDetail(v2, tower());
+    reader.setZones(v2, [{ externalId: 'r1', name: 'Lobby', levelGuid: G.l00 }]);
+    nextTick();
+    await runWithZones();
+    expect((await building(m.file))[0]).toMatchObject({ retired: false });
+    expect(await zones()).toEqual(before);
   });
 });
