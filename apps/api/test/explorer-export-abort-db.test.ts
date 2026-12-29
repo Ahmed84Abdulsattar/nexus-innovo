@@ -1,9 +1,11 @@
 import { request, type ClientRequest, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
+import { Logger } from '@nestjs/common';
 import { testDatabaseAdminUrl } from '@nexus/db/testing';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ExportLimiter } from '../src/modules/explorer/export-limiter.js';
+import { ExportSendLimit } from '../src/modules/explorer/export-send-limit.js';
 import { ExplorerService } from '../src/modules/explorer/explorer.service.js';
 import { createHistoryFixture, P1, DAY, type HistoryFixture } from './helpers/history-fixture.js';
 
@@ -136,6 +138,131 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('CSV export: client abort (S
       expect(again.statusCode).toBe(200);
     },
   );
+
+  // P2-EXPORT-SENDLIMIT: a client that does not take the file holds its slot only up to the send limit
+  // (EXPORT_MAX_SEND_SECONDS, here a fraction of a second). The timer itself is in export-send-limit.test.ts.
+  describe('the send limit', () => {
+    const bigBody = (): string =>
+      JSON.stringify({
+        series: Array.from({ length: 8 }, (_, i) => ({ assetId: asset, parameter: `p${i}` })),
+        from: new Date(Date.now() - 7 * DAY + 60_000).toISOString(),
+        to: new Date().toISOString(),
+        resolution: '5m',
+        compare: 'previous_period',
+      });
+    const send = (body: string, accept: string | undefined): Promise<IncomingMessage> =>
+      new Promise<IncomingMessage>((resolve, reject) => {
+        const req = request(
+          {
+            host: '127.0.0.1',
+            port,
+            method: 'POST',
+            path: '/v1/explorer/export',
+            headers: {
+              authorization: `Bearer ${token}`,
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(body),
+              ...accepting(accept),
+            },
+          },
+          resolve,
+        );
+        req.on('error', reject);
+        req.end(body);
+      });
+    const cutLines = (warn: { mock: { calls: unknown[][] } }): string[] =>
+      warn.mock.calls.map((call) => String(call[0])).filter((line) => /csv_export_cut/.test(line));
+
+    it.each(ACCEPTS)(
+      'cuts a client that stops reading, frees its slot and logs one line (Accept-Encoding: %s)',
+      async (accept) => {
+        const sendLimit = fx.app.get(ExportSendLimit, { strict: false });
+        const before = sendLimit.maxSendMs;
+        const warn = vi.spyOn(Logger.prototype, 'warn');
+        sendLimit.maxSendMs = 400;
+        try {
+          const started = Date.now();
+          // Read nothing, and do not leave: without the limit this would hold the slot for good. With Brotli the
+          // first byte may not have been sent at the limit; the cut then ends the request before its response.
+          const outcome = await new Promise<
+            'cut before the headers' | 'cut mid-stream' | 'complete'
+          >((resolve) => {
+            send(bigBody(), accept).then(
+              (res) => {
+                expect(res.statusCode).toBe(200);
+                res.pause();
+                res.on('error', () => undefined); // the cut is an aborted response on this side
+                res.once('close', () => resolve(res.complete ? 'complete' : 'cut mid-stream'));
+              },
+              () => resolve('cut before the headers'),
+            );
+          });
+          // The server ended the connection by itself, at the limit and not before.
+          expect(outcome).not.toBe('complete');
+          expect(Date.now() - started).toBeGreaterThanOrEqual(350);
+          const deadline = Date.now() + 5_000;
+          while (slotTaken() && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          expect(slotTaken()).toBe(false);
+
+          // One line: the user's id and the limit. Nothing of the query.
+          const lines = cutLines(warn);
+          expect(lines).toHaveLength(1);
+          expect(lines[0]).toContain(`user=${me}`);
+          expect(lines[0]).toContain('after_ms=400');
+          expect(lines[0]).not.toContain(asset);
+          expect(lines[0]).not.toMatch(/p[0-7]|5m|previous_period/);
+        } finally {
+          sendLimit.maxSendMs = before;
+          warn.mockRestore();
+        }
+        // The user can export again straight away.
+        const again = await fx.post(
+          '/v1/explorer/export',
+          {
+            series: [{ assetId: asset, parameter: 'p0' }],
+            from: new Date(Date.now() - DAY).toISOString(),
+            to: new Date().toISOString(),
+            resolution: '1h',
+          },
+          'project_manager',
+        );
+        expect(again.statusCode).toBe(200);
+      },
+      30_000,
+    );
+
+    it('does not cut a download that is read, and its timer is gone when it ends', async () => {
+      const sendLimit = fx.app.get(ExportSendLimit, { strict: false });
+      const before = sendLimit.maxSendMs;
+      const warn = vi.spyOn(Logger.prototype, 'warn');
+      // Long enough for the whole file on a slow CI machine, short enough to wait past it below.
+      sendLimit.maxSendMs = 4_000;
+      try {
+        const res = await send(bigBody(), undefined);
+        const chunks: Buffer[] = [];
+        await new Promise<void>((resolve, reject) => {
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('end', resolve);
+          res.on('error', reject);
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.complete).toBe(true);
+        const bytes = Buffer.concat(chunks);
+        expect(bytes.length).toBeGreaterThan(1_000_000);
+        // The file ends with a whole row.
+        expect(bytes.subarray(-2).toString()).toBe('\r\n');
+        // Past the limit: the timer was cleared when the response closed, so nothing is cut and nothing logged.
+        await new Promise((r) => setTimeout(r, 4_500));
+        expect(cutLines(warn)).toEqual([]);
+        expect(slotTaken()).toBe(false);
+      } finally {
+        sendLimit.maxSendMs = before;
+        warn.mockRestore();
+      }
+    }, 30_000);
+  });
 
   // P2-COMPRESS: the export is a stream, and the compressor is put into its pipeline (docs/10 "Compression").
   it.each([

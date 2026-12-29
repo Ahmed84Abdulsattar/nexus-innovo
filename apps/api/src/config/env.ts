@@ -148,6 +148,15 @@ const envSchema = z
      * is set to compress them instead (Q580): one place compresses, never both.
      */
     RESPONSE_COMPRESSION: z.preprocess(blankToUndefined, z.enum(['on', 'off']).default('on')),
+    /**
+     * The longest a CSV export may take to send, in seconds (export-send-limit.ts). The largest export is
+     * 50,000 rows of about 250 bytes, 12.5 MB: 100 seconds at 1 Mbit/s uncompressed. The default leaves six
+     * times that. Keep the idle timeout of anything in front of the API at or above it (Q580).
+     */
+    EXPORT_MAX_SEND_SECONDS: z.preprocess(
+      blankToUndefined,
+      z.coerce.number().int().min(10).max(3600).default(600),
+    ),
     // Whitespace-only counts as unset, so it cannot satisfy the required-outside-local check.
     TRUST_PROXY: z.preprocess(
       (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
@@ -310,6 +319,10 @@ export interface AppConfig {
     trustProxy: TrustProxy;
     rateLimit: { userPerMinute: number; ipPerMinute: number };
   };
+  explorer: {
+    /** The longest a CSV export may take to send (`EXPORT_MAX_SEND_SECONDS`, default 600). */
+    exportMaxSendSeconds: number;
+  };
   arcgis: {
     /** A credential (referrer-restricted, but still): never log it. Undefined when not configured. */
     apiKey: string | undefined;
@@ -388,6 +401,7 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
         ipPerMinute: e.RATE_LIMIT_IP_PER_MINUTE,
       },
     },
+    explorer: { exportMaxSendSeconds: e.EXPORT_MAX_SEND_SECONDS },
     arcgis: {
       apiKey: e.ARCGIS_API_KEY,
       buildingShapes: {
