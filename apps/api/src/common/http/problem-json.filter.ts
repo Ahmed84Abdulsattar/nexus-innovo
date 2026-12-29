@@ -16,6 +16,7 @@ import { correlationId } from './correlation.js';
 import { FieldErrorException } from './field-error.js';
 import { problemCodeOf } from './problem-code.js';
 import { RetryLaterException, TooManyRequestsException } from '../rate-limit/rate-limit.js';
+import { UnavailableException } from './unavailable.js';
 import type { ZodError } from 'zod';
 
 interface Reply {
@@ -76,6 +77,12 @@ export class ProblemJsonFilter implements ExceptionFilter {
       status = 422;
       errors = [{ path: exception.path, message: exception.message }];
       detail = VALIDATION_DETAIL;
+    } else if (exception instanceof UnavailableException) {
+      // A coded 503 (for example `model_host_unavailable`): its code and its fixed detail are shown. Its raiser
+      // logged the reason, so it is not logged again below as an unexpected error.
+      status = exception.getStatus();
+      detail = exception.detail;
+      code = exception.code;
     } else if (exception instanceof HttpException) {
       status = exception.getStatus();
       detail = detailFor(status, () => messageOf(exception));
@@ -88,7 +95,7 @@ export class ProblemJsonFilter implements ExceptionFilter {
         detail = detailFor(status, () => GENERIC_DETAIL);
       }
     }
-    if (status >= 500) {
+    if (status >= 500 && !(exception instanceof UnavailableException)) {
       // Never put the cause in the response; the correlationId links it to this log line.
       const stack = exception instanceof Error ? exception.stack : String(exception);
       this.logger.error(`status=${status} correlationId=${cid ?? '-'} ${stack}`);
