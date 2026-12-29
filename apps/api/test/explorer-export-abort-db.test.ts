@@ -184,27 +184,27 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('CSV export: client abort (S
           const started = Date.now();
           // Read nothing, and do not leave: without the limit this would hold the slot for good. With Brotli the
           // first byte may not have been sent at the limit; the cut then ends the request before its response.
-          const outcome = await new Promise<
-            'cut before the headers' | 'cut mid-stream' | 'complete'
-          >((resolve) => {
-            send(bigBody(), accept).then(
-              (res) => {
-                expect(res.statusCode).toBe(200);
-                res.pause();
-                res.on('error', () => undefined); // the cut is an aborted response on this side
-                res.once('close', () => resolve(res.complete ? 'complete' : 'cut mid-stream'));
-              },
-              () => resolve('cut before the headers'),
-            );
-          });
-          // The server ended the connection by itself, at the limit and not before.
-          expect(outcome).not.toBe('complete');
-          expect(Date.now() - started).toBeGreaterThanOrEqual(350);
-          const deadline = Date.now() + 5_000;
+          const res = await send(bigBody(), accept).catch(() => null);
+          if (res) {
+            expect(res.statusCode).toBe(200);
+            res.pause();
+            res.on('error', () => undefined); // the cut is an aborted response on this side
+          }
+          // A client that reads nothing does not see the cut. The server does: the slot is freed at the limit,
+          // and not before.
+          const deadline = Date.now() + 10_000;
           while (slotTaken() && Date.now() < deadline) {
             await new Promise((r) => setTimeout(r, 25));
           }
           expect(slotTaken()).toBe(false);
+          expect(Date.now() - started).toBeGreaterThanOrEqual(350);
+          // When the client reads on, the file ends early and is not whole.
+          if (res) {
+            const closed = new Promise<void>((resolve) => res.once('close', () => resolve()));
+            res.resume();
+            await closed;
+            expect(res.complete).toBe(false);
+          }
 
           // One line: the user's id and the limit. Nothing of the query.
           const lines = cutLines(warn);
