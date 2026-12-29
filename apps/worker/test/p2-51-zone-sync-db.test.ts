@@ -906,15 +906,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
        SELECT 'P2-51 scale ' || g || ' ' || $1, 25.0, 55.2 FROM generate_series(1, 50) g`,
       [Math.random().toString(36).slice(2)],
     );
-    // 100 models (the modelId is all a zone keeps of one), 1,000 rooms each, a tenth of them retired.
+    // 100 models (the modelId is all a zone keeps of one) of 1,000 rooms each, a tenth of them retired. A model's
+    // rooms are written together, in one project, as the sync writes them.
     await admin.query(
       `INSERT INTO core.zone (project_id, name, source_system, external_id, bim_ref, retired_at)
-       SELECT p.id, 'Room ' || g, 'bim', 'scale-file-' || (g % 100) || ':r' || g,
-              jsonb_build_object('modelId', md5((g % 100)::text)::uuid::text, 'roomId', 'r' || g),
+       SELECT p.id, 'Room ' || g, 'bim', 'scale-file-' || ((g - 1) / 1000) || ':r' || g,
+              jsonb_build_object('modelId', md5(((g - 1) / 1000)::text)::uuid::text, 'roomId', 'r' || g),
               CASE WHEN g % 10 = 0 THEN now() END
          FROM generate_series(1, 100000) g
          JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM core.project WHERE name LIKE 'P2-51 scale %') p
-           ON p.n = (g % 50) + 1`,
+           ON p.n = ((g - 1) / 1000) % 50 + 1`,
     );
     await admin.query(`ANALYZE core.zone, core.project, core.level, core.building, bim.model`);
 
@@ -948,10 +949,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
 
     const someModel = (
       await rows<{ model: string; project: string }>(
-        `SELECT bim_ref ->> 'modelId' AS model, project_id AS project FROM core.zone LIMIT 1`,
+        `SELECT bim_ref ->> 'modelId' AS model, project_id AS project FROM core.zone
+          WHERE external_id = 'scale-file-1:r1001'`,
       )
     )[0]!;
-    const keys = Array.from({ length: 1000 }, (_, i) => `scale-file-1:r${i * 100 + 1}`);
+    // A read of that model: its 1,000 room keys.
+    const keys = Array.from({ length: 1000 }, (_, i) => `scale-file-1:r${1001 + i}`);
     const read = await scans(
       storedZonesQuery(db, { id: someModel.model, projectId: someModel.project }, keys).compile(),
     );
