@@ -138,7 +138,7 @@ describe('the report', () => {
     expect(withLink).toContain('developer.api.autodesk.com:443 182.4 ms');
     expect(withLink).toContain('a lower bound: one download');
     expect(withLink).toContain('cdn.derivative.autodesk.com:443 — (timeout)');
-    expect(withLink).toContain('41.9 Mbit/s (4.00 MB of the viewer script)');
+    expect(withLink).toContain('at least 41.9 Mbit/s (4.00 MB of the viewer script;');
   });
 
   it('says in bold when the real link limited route A for a profile (re-check 2, L2)', () => {
