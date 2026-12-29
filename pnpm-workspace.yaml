@@ -3,6 +3,8 @@ packages:
   - packages/*
   - packages/connectors/*
   - db
+  # tools/ is NOT here on purpose: a developer tool is a project of its own, with its own lockfile, so no
+  # install of the product can ever resolve or build it (P2-60, P2-40b).
 
 # One place for shared dependency versions. Renovate proposes upgrades.
 catalog:

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nexus · model route bake-off</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header>
+        <div class="logo">NEXUS <b>·</b> model route bake-off</div>
+        <label>
+          Model
+          <select id="model"></select>
+        </label>
+        <nav id="routes" aria-label="Route">
+          <a id="route-a" href="#">A · Autodesk viewer</a>
+          <a id="route-b" href="#">B · Fragments</a>
+        </nav>
+        <output id="times" aria-live="polite"></output>
+      </header>
+      <aside id="left">
+        <h2>Floors</h2>
+        <div id="floors"></div>
+        <button class="btn" id="all" type="button">Show all</button>
+        <p class="note" id="status">Pick a model and a route.</p>
+      </aside>
+      <main id="view"></main>
+      <aside id="right">
+        <h2>Properties</h2>
+        <div id="props"><p class="note">Click an element.</p></div>
+      </aside>
+    </div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>
