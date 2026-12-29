@@ -188,6 +188,7 @@ export interface BimSourceLevel {
   last_seen_version_id: string;
   level_guid: string | null;
   name: string;
+  plan_view_id: string | null;
   retired_at: Timestamp | null;
   source_item_id: string;
   updated_at: Generated<Timestamp>;
@@ -217,6 +218,7 @@ export interface BimSourceProject {
 export interface BimSourceVersion {
   authoring_version: string | null;
   derivative_state: string | null;
+  detail_read_at: Timestamp | null;
   external_id: string;
   first_seen_at: Generated<Timestamp>;
   has_derivative: boolean | null;

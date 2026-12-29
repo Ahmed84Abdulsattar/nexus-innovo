@@ -2311,6 +2311,9 @@ CREATE TABLE bim.source_version (
   first_seen_at      timestamptz NOT NULL DEFAULT now(),
   retired_at         timestamptz,
   updated_at         timestamptz NOT NULL DEFAULT now(),
+  -- Migration 0033 (P2-39): when the worker read this version's views and levels to the end. NULL = not read yet,
+  -- not converted yet, or the last read dropped a row: the step reads the version again at its next run.
+  detail_read_at     timestamptz,
   CONSTRAINT source_version_item_external_key UNIQUE (source_item_id, external_id),
   CONSTRAINT source_version_id_item_key UNIQUE (id, source_item_id)   -- target of the view and level foreign keys
 );
@@ -2358,16 +2361,23 @@ CREATE TABLE bim.source_level (
   retired_at             timestamptz,
   created_at             timestamptz NOT NULL DEFAULT now(),
   updated_at             timestamptz NOT NULL DEFAULT now(),
+  -- Migration 0033 (P2-39): the 2D view that the MODEL'S OWN DATA ties to this level (a viewport that names the
+  -- level, never a name). NULL = the model ties none: the level has no plan. bim.floor_plan is written from it once
+  -- the level's core.level row exists.
+  plan_view_id           uuid,
   CONSTRAINT source_level_first_version_fk FOREIGN KEY (first_seen_version_id, source_item_id)
     REFERENCES bim.source_version (id, source_item_id),
   CONSTRAINT source_level_last_version_fk FOREIGN KEY (last_seen_version_id, source_item_id)
-    REFERENCES bim.source_version (id, source_item_id)
+    REFERENCES bim.source_version (id, source_item_id),
+  CONSTRAINT source_level_plan_view_fk FOREIGN KEY (plan_view_id, source_item_id)
+    REFERENCES bim.source_view (id, source_item_id)
 );
 -- Names are NOT unique (Q460: a sync never fails on a name; a model may hold two storeys with one name). The live
 -- levels of a file are found by this index; a level with no guid is matched by name in the worker's code.
 CREATE INDEX source_level_live_item_idx ON bim.source_level (source_item_id, name) WHERE retired_at IS NULL;
 CREATE UNIQUE INDEX source_level_live_guid_uq ON bim.source_level (source_item_id, level_guid)
   WHERE retired_at IS NULL AND level_guid IS NOT NULL;
+CREATE INDEX source_level_plan_view_idx ON bim.source_level (plan_view_id) WHERE plan_view_id IS NOT NULL;
 CREATE TRIGGER source_level_touch BEFORE UPDATE ON bim.source_level
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 

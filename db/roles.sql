@@ -343,15 +343,17 @@ GRANT INSERT (id, source_item_id, external_id, version_no, source_created_at, si
               has_derivative, derivative_state)
   ON bim.source_version TO nexus_worker;
 GRANT UPDATE (version_no, source_created_at, size_bytes, authoring_version, has_derivative, derivative_state,
-              missed_reads, retired_at)
+              missed_reads, retired_at, detail_read_at)
   ON bim.source_version TO nexus_worker;
 GRANT INSERT (id, source_item_id, external_id, name, kind, dimension, first_seen_version_id, last_seen_version_id)
   ON bim.source_view TO nexus_worker;
 GRANT UPDATE (name, kind, dimension, last_seen_version_id, retired_at) ON bim.source_view TO nexus_worker;
+-- plan_view_id and detail_read_at: migration 0033 (P2-39), the step that reads what is inside a file version.
 GRANT INSERT (id, source_item_id, level_guid, name, elevation, elevation_unit, height, building_story,
-              first_seen_version_id, last_seen_version_id)
+              first_seen_version_id, last_seen_version_id, plan_view_id)
   ON bim.source_level TO nexus_worker;
-GRANT UPDATE (level_guid, name, elevation, elevation_unit, height, building_story, last_seen_version_id, retired_at)
+GRANT UPDATE (level_guid, name, elevation, elevation_unit, height, building_story, last_seen_version_id, retired_at,
+              plan_view_id)
   ON bim.source_level TO nexus_worker;
 GRANT INSERT (id, project_id, level_id, source_view_id, source_item_id) ON bim.floor_plan TO nexus_worker;
 GRANT UPDATE (retired_at) ON bim.floor_plan TO nexus_worker;

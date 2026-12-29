@@ -135,7 +135,9 @@ async function retireBelowItems(
 ): Promise<void> {
   if (itemIds.length === 0) return;
   const ids = [...itemIds];
-  await sql`UPDATE bim.source_version SET retired_at = ${at}::timestamptz
+  // detail_read_at goes too: when the file comes back, the step of P2-39 reads its newest version again and makes
+  // the views, levels and plan links live again (review N5).
+  await sql`UPDATE bim.source_version SET retired_at = ${at}::timestamptz, detail_read_at = NULL
               WHERE source_item_id = ANY(${ids}::uuid[]) AND retired_at IS NULL`.execute(trx);
   await sql`UPDATE bim.source_view SET retired_at = ${at}::timestamptz
               WHERE source_item_id = ANY(${ids}::uuid[]) AND retired_at IS NULL`.execute(trx);

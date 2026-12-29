@@ -95,6 +95,7 @@ export type BimSourceVersionWorkerUpdate = Pick<
   | 'derivative_state'
   | 'missed_reads'
   | 'retired_at'
+  | 'detail_read_at'
 >;
 
 /** A sheet or a view. `kind` is null when the source does not say which: it is never guessed from a name. */
@@ -126,10 +127,19 @@ export type BimSourceLevelWorkerInsert = Pick<
   | 'building_story'
   | 'first_seen_version_id'
   | 'last_seen_version_id'
+  | 'plan_view_id'
 >;
 export type BimSourceLevelWorkerUpdate = Pick<
   Updateable<BimSourceLevel>,
-  'level_guid' | 'name' | 'elevation' | 'elevation_unit' | 'height' | 'building_story' | 'last_seen_version_id' | 'retired_at'
+  | 'level_guid'
+  | 'name'
+  | 'elevation'
+  | 'elevation_unit'
+  | 'height'
+  | 'building_story'
+  | 'last_seen_version_id'
+  | 'retired_at'
+  | 'plan_view_id'
 >;
 
 /**

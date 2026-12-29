@@ -39,6 +39,8 @@ const LIMITS: Record<SyntheticModelCallClass, { perMinute: number }> = {
   folders: { perMinute: 300 },
   versions: { perMinute: 800 },
   download: { perMinute: 60 },
+  manifest: { perMinute: 300 },
+  derivative: { perMinute: 300 },
 };
 
 describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (PostgreSQL)', () => {
@@ -614,7 +616,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
       budget: budgetOf(),
     });
     const perClass = () => {
-      const out = { projects: 0, folders: 0, versions: 0, download: 0 };
+      const out = { projects: 0, folders: 0, versions: 0, download: 0, manifest: 0, derivative: 0 };
       for (const call of connector.calls) out[call.endpointClass] += 1;
       return out;
     };
