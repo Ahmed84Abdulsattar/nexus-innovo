@@ -29,8 +29,21 @@ export interface PerUserLimitOptions {
  * For a route where every call of a signed-in user must cost one of its count, also a call that ends as a 403 or a
  * 404: a caller that tries ids it may not see spends the same count as one that asks for what it may see (P2-38).
  */
-export const PerUserLimit = (options: PerUserLimitOptions): MethodDecorator =>
-  SetMetadata(PER_USER_LIMIT_KEY, options);
+export const PerUserLimit = (options: PerUserLimitOptions): MethodDecorator => {
+  // Routes with one name share one count, so they must agree on its size. A second size would be dropped
+  // silently (the count is made at the first call): refuse it when the route is declared, at start-up.
+  const declared = declaredLimits.get(options.name);
+  if (declared !== undefined && declared !== options.maxPerMinute) {
+    throw new Error(
+      `@PerUserLimit "${options.name}" is declared with ${declared} and with ${options.maxPerMinute} a minute. Routes that share a name share one limit.`,
+    );
+  }
+  declaredLimits.set(options.name, options.maxPerMinute);
+  return SetMetadata(PER_USER_LIMIT_KEY, options);
+};
+
+/** The size each name was declared with, in this process. */
+const declaredLimits = new Map<string, number>();
 
 /**
  * Global guard, after EntraJwtGuard and before PermissionGuard and ProjectScopeGuard (the order of APP_GUARD in

@@ -10,7 +10,7 @@ import type { AccessContext } from '../../common/auth/access-context.js';
 import { UnavailableException } from '../../common/http/unavailable.js';
 import { MODEL_HOST, ModelHostUnavailableError, type ModelHost } from './autodesk/model-host.js';
 import { MODELS_REPOSITORY, type ModelsRepository } from './models.repository.js';
-import { OncePerInterval } from '../spatial/shape-warnings.js';
+import { OncePerInterval } from '../../common/logging/once-per-interval.js';
 
 /** The fixed texts of the 503 (docs/10 "Errors"). Never Autodesk's text. */
 const TIMEOUT_DETAIL = 'The model host did not answer in time.';
