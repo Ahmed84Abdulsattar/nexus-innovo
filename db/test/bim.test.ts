@@ -178,12 +178,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
                                  || coalesce(' DEFAULT ' || pg_get_expr(d.adbin, d.adrelid), ''), E'\\n' ORDER BY a.attnum)
                  FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
                 WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS cols
-         FROM pg_class c WHERE c.relnamespace = 'bim'::regnamespace AND c.relkind = 'r' ORDER BY 1`,
+         FROM pg_class c WHERE c.relnamespace = 'bim'::regnamespace AND c.relkind = 'r'
+          AND c.relname NOT LIKE 'source\\_%' AND c.relname <> 'floor_plan' ORDER BY 1`,
     );
     const shape = Object.fromEntries(rows.map((r) => [r.t, r.cols.split('\n')]));
     expect(rows.every((r) => !r.rls && r.options === null)).toBe(true);
     const ts = 'timestamp with time zone';
-    // Exactly these two: bim.file and bim.element_link are not created (ADR 0026).
+    // Exactly these two: bim.file and bim.element_link are not created (ADR 0026). The source catalogue (bim.source_*
+    // and bim.floor_plan, migration 0032) has its own test, db/test/bim-source.test.ts.
     expect(shape).toEqual({
       'bim.model': [
         'id uuid NOT NULL DEFAULT gen_random_uuid()',
@@ -212,13 +214,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
         `retired_at ${ts}`,
       ],
     });
-    // No person column anywhere in the registry. 0029 seeds no setting; 0031 adds exactly two (their test is below).
+    // No person column anywhere in the registry. 0029 seeds no setting; 0031 adds exactly two (their test is below);
+    // the bim.source_* settings of 0032 have their own test, db/test/bim-source.test.ts.
     expect(
       (await admin.query(`SELECT 1 FROM pg_constraint WHERE connamespace = 'bim'::regnamespace AND confrelid = 'access.app_user'::regclass`)).rowCount,
     ).toBe(0);
-    expect((await admin.query(`SELECT 1 FROM core.setting WHERE key LIKE 'bim.%'`)).rowCount).toBe(2);
+    expect((await admin.query(`SELECT 1 FROM core.setting WHERE key LIKE 'bim.%' AND key NOT LIKE 'bim.source\\_%'`)).rowCount).toBe(2);
     expect(
-      (await admin.query(`SELECT proname::text FROM pg_proc WHERE pronamespace = 'bim'::regnamespace ORDER BY 1`)).rows,
+      (
+        await admin.query(
+          `SELECT proname::text FROM pg_proc WHERE pronamespace = 'bim'::regnamespace AND proname LIKE 'model\\_%' ORDER BY 1`,
+        )
+      ).rows,
     ).toEqual([{ proname: 'model_guard' }, { proname: 'model_version_guard' }]);
     // The current version is the one 'ready' version: the model keeps no pointer to it (review L1).
     expect(
@@ -228,7 +235,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
 
   it('has the indexes of the design and nothing else', async () => {
     const { rows } = await admin.query<{ d: string }>(
-      `SELECT regexp_replace(indexdef, '^CREATE (UNIQUE )?INDEX ', '\\1') AS d FROM pg_indexes WHERE schemaname = 'bim'`,
+      `SELECT regexp_replace(indexdef, '^CREATE (UNIQUE )?INDEX ', '\\1') AS d FROM pg_indexes
+        WHERE schemaname = 'bim' AND tablename IN ('model', 'model_version')`,
     );
     expect(rows.map((r) => r.d).sort()).toEqual(
       [
@@ -649,7 +657,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
   });
 
   it('0031: the two settings are seeded and deploy-only', async () => {
-    const rows = (await admin.query(`SELECT key, value FROM core.setting WHERE key LIKE 'bim.%' ORDER BY key`)).rows;
+    // The bim.source_* settings belong to 0032 (db/test/bim-source.test.ts).
+    const rows = (await admin.query(`SELECT key, value FROM core.setting WHERE key LIKE 'bim.%' AND key NOT LIKE 'bim.source\\_%' ORDER BY key`)).rows;
     expect(rows).toEqual([
       { key: 'bim.autodesk_token_timeout_ms', value: 5000 },
       { key: 'bim.delivery_allowed', value: ['aps_viewable'] },
@@ -713,7 +722,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
             ORDER BY conname`,
         )
       ).rows;
-    const settings = async () => (await c.query(`SELECT count(*)::int AS n FROM core.setting WHERE key LIKE 'bim.%'`)).rows[0].n;
+    const settings = async () => (await c.query(`SELECT count(*)::int AS n FROM core.setting WHERE key LIKE 'bim.%' AND key NOT LIKE 'bim.source\\_%'`)).rows[0].n;
     try {
       const p = await project(c);
       const m = await insert(c, 'bim.model', { project_id: p, kind: 'site', name: 'Site', source_system: 'bim', external_id: 'f1' });
@@ -753,7 +762,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
         { conname: 'model_version_delivery_chk', convalidated: true },
         { conname: 'model_version_provider_ref_chk', convalidated: true },
       ]);
-      expect((await c.query(`SELECT key, value FROM core.setting WHERE key LIKE 'bim.%' ORDER BY key`)).rows).toEqual([
+      expect((await c.query(`SELECT key, value FROM core.setting WHERE key LIKE 'bim.%' AND key NOT LIKE 'bim.source\\_%' ORDER BY key`)).rows).toEqual([
         { key: 'bim.autodesk_token_timeout_ms', value: 8000 },
         { key: 'bim.delivery_allowed', value: ['aps_viewable'] },
       ]);

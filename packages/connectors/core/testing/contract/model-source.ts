@@ -223,9 +223,11 @@ export function modelItemPagesViolations(
 /** The rules a `listVersions` answer breaks. */
 export function modelVersionListViolations(list: SourceModelVersionList): string[] {
   const out: string[] = [];
-  const extra = extraKeys(list, ['versions', 'skippedInvalid']);
+  const extra = extraKeys(list, ['versions', 'skippedInvalid', 'attempts']);
   if (extra.length > 0) out.push(`version list: unknown keys ${extra.join(', ')}`);
   if (!isCount(list.skippedInvalid)) out.push('version list: skippedInvalid is not a count');
+  if (list.attempts !== undefined && !(isCount(list.attempts) && list.attempts >= 1))
+    out.push('version list: attempts is not a count of 1 or more');
   if (!Array.isArray(list.versions)) return [...out, 'version list: versions is not an array'];
   return [...out, ...modelVersionsViolations(list.versions)];
 }
