@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { resultsToMarkdown, type BenchResults } from '../src/lib/report.js';
-import type { RunRecord } from '../src/lib/runner.js';
+import type { AutodeskLink } from '../src/lib/link.js';
+import { realLinkWarnings, resultsToMarkdown, type BenchResults } from '../src/lib/report.js';
+import type { DeviceProfile, RunRecord } from '../src/lib/runner.js';
 
 const run = (drawn: number, extra: Partial<RunRecord> = {}): RunRecord => ({
   modelId: 'duplex-a',
@@ -40,6 +41,7 @@ const run = (drawn: number, extra: Partial<RunRecord> = {}): RunRecord => ({
   orbitP95FrameMs: 40,
   recordedFps: 24,
   viewChanged: null,
+  reframed: null,
   detail: {},
   ...extra,
 });
@@ -82,6 +84,23 @@ describe('the report', () => {
     expect(markdown).toContain('412×300 became 412×250');
   });
 
+  it('leaves out a route A run whose camera was framed again after the load (re-check 2, L1)', () => {
+    const markdown = resultsToMarkdown(
+      results([
+        run(1000, { route: 'a' }),
+        run(1400, { route: 'a' }),
+        run(900, {
+          route: 'a',
+          reframed: 'the camera was framed again after the load: the model box changed',
+        }),
+      ]),
+    );
+    expect(markdown).toContain('Route A (n=2)');
+    expect(markdown).toContain('| **Model drawn** (screen) | 1200 ms / 1400 ms |');
+    expect(markdown).toContain('**Route A: 1 run(s) left out of the medians');
+    expect(markdown).toContain('the model box changed');
+  });
+
   it('reports the frames the recording took per second (review L4)', () => {
     const markdown = resultsToMarkdown(results([run(1000), run(1000, { recordedFps: 30 })]));
     expect(markdown).toContain(
@@ -117,7 +136,43 @@ describe('the report', () => {
       }),
     );
     expect(withLink).toContain('developer.api.autodesk.com:443 182.4 ms');
+    expect(withLink).toContain('a lower bound: one download');
     expect(withLink).toContain('cdn.derivative.autodesk.com:443 — (timeout)');
     expect(withLink).toContain('41.9 Mbit/s (4.00 MB of the viewer script)');
+  });
+
+  it('says in bold when the real link limited route A for a profile (re-check 2, L2)', () => {
+    const laptop: DeviceProfile = {
+      id: 'laptop',
+      label: 'laptop',
+      cpuSlowdown: 1,
+      network: { downloadBps: 50_000_000, uploadBps: 20_000_000, rttMs: 25 },
+      viewport: { width: 1366, height: 768 },
+    };
+    const phone: DeviceProfile = {
+      id: 'mid-phone',
+      label: 'mid phone',
+      cpuSlowdown: 4,
+      network: { downloadBps: 9_000_000, uploadBps: 3_000_000, rttMs: 150 },
+      viewport: { width: 412, height: 915 },
+    };
+    const link = (mbit: number, rttMs: number): AutodeskLink => ({
+      measuredAt: '2026-12-29T10:30:00.000Z',
+      hosts: [{ host: 'developer.api.autodesk.com:443', rttMs, samplesMs: [rttMs] }],
+      throughput: { url: 'x', bytes: 1, ms: 1, mbitPerSecond: mbit },
+    });
+    const profiles = { laptop, 'mid-phone': phone };
+    // A fast, near link limits neither profile.
+    expect(realLinkWarnings(link(200, 20), profiles)).toEqual([]);
+    // 30 Mbit/s is below the laptop's 50, and 180 ms is more than 1.5 × 25 ms: the laptop only.
+    const slow = realLinkWarnings(link(30, 180), profiles);
+    expect(slow).toHaveLength(1);
+    expect(slow[0]).toContain(
+      '**laptop: route A was limited by the real link; its times are pessimistic for this profile**',
+    );
+    expect(slow[0]).toContain('at least 30 Mbit/s');
+    expect(slow[0]).toContain('180 ms');
+    // 240 ms is more than 1.5 × 150 ms: the phone too.
+    expect(realLinkWarnings(link(30, 240), profiles)).toHaveLength(2);
   });
 });

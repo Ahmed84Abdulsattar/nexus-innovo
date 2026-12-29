@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { flag, has } from '../lib/args.js';
 import { takeApsClient } from '../lib/aps.js';
 import { listModels, readApsEntry, readConvertRecord } from '../lib/catalogue.js';
 import { measureAutodeskLink } from '../lib/link.js';
@@ -38,11 +39,6 @@ import { startBenchServer } from '../lib/server.js';
  */
 const MIN_FREE_BYTES = 3 * 1024 ** 3;
 
-function flag(name: string): string | undefined {
-  const index = process.argv.indexOf(`--${name}`);
-  return index >= 0 ? process.argv[index + 1] : undefined;
-}
-const has = (name: string) => process.argv.includes(`--${name}`);
 const list = (value: string | undefined) =>
   value
     ?.split(',')

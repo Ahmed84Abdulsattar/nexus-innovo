@@ -198,7 +198,7 @@ h2 {
    * A MEASURED RUN (`&beat=1`, main.ts): the floor list and the properties get a fixed height. Otherwise the floor
    * list grows when it is filled in after the load, the viewer area below it shrinks and moves, the canvas is
    * drawn again, and the runner's pixel check reads a stale part of the frames (review H1: the mid-phone "drawn"
-   * came 64 to 486 ms after "floors-ready" only because of that). The runner also checks it (`viewSizes`).
+   * came 64 to 486 ms after "floors-ready" only because of that). The runner also checks it (`viewRects`).
    */
   .measured #app {
     grid-template-rows: 52px 26vh 1fr 26vh;

@@ -38,10 +38,12 @@ interface BenchApi {
   /** The viewer's quality settings, for the results. */
   settings: Record<string, string>;
   /**
-   * Every size the viewer area (`#view`) has had, with its `performance.now()` time (a ResizeObserver). The runner
-   * reads where the area is once; a run in which it changed size after that is left out of the medians (H1).
+   * Every place and size the viewer area (`#view`) has had, with its `performance.now()` time: logged by a
+   * ResizeObserver and, in a measured run, at every beat of the heartbeat, whenever it differs from the last
+   * entry. The runner reads where the area is once and compares every later entry with that, so a move that
+   * went back is caught too; a run in which it changed is left out of the medians (H1, re-check 2 N4).
    */
-  viewSizes: { at: number; width: number; height: number }[];
+  viewRects: { at: number; left: number; top: number; width: number; height: number }[];
   /** The number of the storey with this name (case ignored), or of this number in the list. -1: no such storey. */
   findFloor(wanted: string): number;
   floorName(index: number): string | null;
@@ -101,7 +103,7 @@ const api: BenchApi = {
   floors: 0,
   benchFloor: -1,
   settings: {},
-  viewSizes: [],
+  viewRects: [],
   findFloor: (wanted) => {
     const storeys = need().storeys();
     const text = wanted.trim();
@@ -129,10 +131,22 @@ const api: BenchApi = {
 };
 window.__bench = api;
 
-new ResizeObserver(() => {
-  const rect = viewEl.getBoundingClientRect();
-  api.viewSizes.push({ at: performance.now(), width: rect.width, height: rect.height });
-}).observe(viewEl);
+function logViewRect(): void {
+  const { left, top, width, height } = viewEl.getBoundingClientRect();
+  const last = api.viewRects[api.viewRects.length - 1];
+  if (
+    last &&
+    last.left === left &&
+    last.top === top &&
+    last.width === width &&
+    last.height === height
+  )
+    return;
+  api.viewRects.push({ at: performance.now(), left, top, width, height });
+}
+new ResizeObserver(logViewRect).observe(viewEl);
+// A ResizeObserver does not see a move: in a measured run, the place is sampled at the heartbeat's pace too.
+if (params.has('beat')) setInterval(logViewRect, 50);
 
 function need(): BenchViewer {
   if (!viewer || !api.ready) throw new Error('The viewer is not ready.');

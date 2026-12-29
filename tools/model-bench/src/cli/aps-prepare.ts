@@ -11,6 +11,7 @@ import {
   type ApsRegion,
   type ConversionMethod,
 } from '../lib/aps.js';
+import { flag } from '../lib/args.js';
 import { modelOutDir } from '../lib/convert.js';
 import { isModelId, modelIdFromFile } from '../lib/paths.js';
 import { resolveIfcArgument } from '../lib/samples-on-disk.js';
@@ -29,11 +30,6 @@ import { resolveIfcArgument } from '../lib/samples-on-disk.js';
  * Needs APS_CLIENT_ID and APS_CLIENT_SECRET in the environment of the command. Prints only the URN on standard
  * output; the steps go to standard error. No credential and no token is printed or written anywhere.
  */
-function flag(name: string): string | undefined {
-  const index = process.argv.indexOf(`--${name}`);
-  return index >= 0 ? process.argv[index + 1] : undefined;
-}
-
 async function record(
   modelId: string,
   urn: string,

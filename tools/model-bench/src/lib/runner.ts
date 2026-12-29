@@ -128,6 +128,11 @@ export interface RunMetrics {
    * pixel check then read the wrong part of the frames, so the run is left out of the medians and counted.
    */
   viewChanged: string | null;
+  /**
+   * Set when the viewer had to frame the camera again after the load (route A, re-check 2 of PR #25, L1): its
+   * first pictures were another view than route B's. Left out of the medians and counted, like `viewChanged`.
+   */
+  reframed: string | null;
   /** Which signals the viewer's marks came from, the viewer's quality settings, and notes of the pixel check. */
   detail: Record<string, string>;
 }
@@ -306,6 +311,7 @@ const emptyMetrics = (): RunMetrics => ({
   orbitP95FrameMs: null,
   recordedFps: null,
   viewChanged: null,
+  reframed: null,
   detail: {},
 });
 
@@ -479,6 +485,9 @@ async function measureOne(
       .join(', ');
     // How the viewer framed the model, and whether it had to frame it again after the load (review H2).
     if (state.settings['camera']) metrics.detail['camera'] = state.settings['camera'];
+    const reframed = state.settings['cameraReframed'];
+    if (reframed && reframed !== 'no')
+      metrics.reframed = `the camera was framed again after the load: ${reframed}`;
 
     // The viewer says it is done. The screen decides: wait until the picture has stopped changing.
     const loadSettled = await settled(pixels, quietMs, 60_000, flush);
@@ -592,8 +601,20 @@ async function measureOne(
 }
 
 /**
- * Whether the viewer area changed size (the page's ResizeObserver log, `__bench.viewSizes`) or place (read now)
- * since the runner read it at `readAt`. A sentence for the result when it did; `null` when it did not.
+ * Why a run that did not fail is left out of the medians, or `null` when it counts: the viewer area moved after
+ * it was read (H1), or the camera was framed again after the load (re-check 2, L1). The report and the smoke
+ * check use this one rule.
+ */
+export function leftOutReason(run: Pick<RunMetrics, 'viewChanged' | 'reframed'>): string | null {
+  return run.viewChanged || run.reframed || null;
+}
+
+/**
+ * Whether the viewer area changed size or place since the runner read it at `readAt`. The page logs the area's
+ * place and size whenever either changed (`__bench.viewRects`: a ResizeObserver, and a sample at every beat of
+ * the heartbeat), and EVERY sample after the read is compared, so a move that went back before the end is
+ * caught too (re-check 2, N4). The area as it is now is compared as well. A sentence for the result when it
+ * changed; `null` when it did not.
  */
 async function viewChangedSince(
   page: Page,
@@ -604,16 +625,17 @@ async function viewChangedSince(
     const read = ${JSON.stringify(read)};
     const readAt = ${JSON.stringify(readAt)};
     const off = (a, b) => Math.abs(a - b) > 0.5;
-    const resized = (one) => off(one.width, read.width) || off(one.height, read.height);
-    const changes = (window.__bench.viewSizes || []).filter((one) => one.at >= readAt && resized(one));
+    const changed = (one) =>
+      off(one.left, read.left) || off(one.top, read.top) || off(one.width, read.width) || off(one.height, read.height);
+    const changes = (window.__bench.viewRects || []).filter((one) => one.at >= readAt && changed(one));
     const now = document.getElementById('view').getBoundingClientRect();
-    const moved = off(now.left, read.left) || off(now.top, read.top);
-    if (changes.length === 0 && !moved && !resized(now)) return null;
-    const size = (one) => Math.round(one.width) + '×' + Math.round(one.height);
-    return 'the viewer area changed after it was read: ' + size(read) + ' at ' + Math.round(read.left) + ',' +
-      Math.round(read.top) + ' became ' + size(now) + ' at ' + Math.round(now.left) + ',' + Math.round(now.top) +
-      ' (' + changes.length + ' size change(s), the first ' +
-      (changes[0] ? Math.round(changes[0].at - readAt) + ' ms after the read' : 'not seen') + ')';
+    if (changes.length === 0 && !changed(now)) return null;
+    const rect = (one) =>
+      Math.round(one.width) + '×' + Math.round(one.height) + ' at ' + Math.round(one.left) + ',' + Math.round(one.top);
+    const first = changes[0];
+    return 'the viewer area changed after it was read: ' + rect(read) + ' became ' +
+      (first ? rect(first) + ' ' + Math.round(first.at - readAt) + ' ms after the read' : rect(now)) +
+      ' (' + changes.length + ' change(s) seen; now ' + rect(now) + ')';
   })()`);
 }
 
@@ -1014,7 +1036,7 @@ export async function runProfile(
       options.onProgress?.(
         `  ${benchCase.modelId} · route ${benchCase.route.toUpperCase()} · ${profile.id} · ${cache} ${run}: ` +
           (result.error ?? `drawn in ${drawn === null ? '—' : Math.round(drawn)} ms`) +
-          (result.metrics.viewChanged ? ` (LEFT OUT: ${result.metrics.viewChanged})` : ''),
+          (leftOutReason(result.metrics) ? ` (LEFT OUT: ${leftOutReason(result.metrics)})` : ''),
       );
     };
     /** Run 1 in the given order, run 2 reversed, and so on. */

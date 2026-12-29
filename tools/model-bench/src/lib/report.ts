@@ -1,7 +1,7 @@
 import type { ApsEntry } from './catalogue.js';
 import type { ConvertRecord } from './convert.js';
 import type { AutodeskLink } from './link.js';
-import type { BrowserInfo, DeviceProfile, RunRecord } from './runner.js';
+import { leftOutReason, type BrowserInfo, type DeviceProfile, type RunRecord } from './runner.js';
 import { formatSummary, formatValue, markdownTable, summarise } from './stats.js';
 
 /** What one measurement run writes: `out/results/<label>.json`, and a markdown table made from it. */
@@ -82,6 +82,40 @@ const METRICS: readonly {
   },
 ];
 
+/** How much longer than the profile's the real round trip may be before it is said to limit route A. */
+export const REAL_RTT_LIMIT = 1.5;
+
+/**
+ * A bold line for each profile that the real link to Autodesk could not give (re-check 2 of PR #25, L2): the
+ * measured download rate is below the profile's download speed, or the real round trip is more than 1.5 times
+ * the profile's. Route A's bytes cross the real link before the proxy shapes them, so then route A was limited
+ * by the real link, not by the profile, and its times are pessimistic for that profile.
+ */
+export function realLinkWarnings(
+  link: AutodeskLink,
+  profiles: Readonly<Record<string, DeviceProfile>>,
+): string[] {
+  const rate = link.throughput.mbitPerSecond;
+  const rtts = link.hosts.map((one) => one.rttMs).filter((ms): ms is number => ms !== null);
+  const worstRtt = rtts.length > 0 ? Math.max(...rtts) : null;
+  const warnings: string[] = [];
+  for (const [id, profile] of Object.entries(profiles)) {
+    const profileMbit = profile.network.downloadBps / 1e6;
+    const why: string[] = [];
+    if (rate !== null && rate < profileMbit)
+      why.push(`a download rate of at least ${rate} Mbit/s against the profile's ${profileMbit}`);
+    if (worstRtt !== null && worstRtt > REAL_RTT_LIMIT * profile.network.rttMs)
+      why.push(`a round trip of ${worstRtt} ms against the profile's ${profile.network.rttMs} ms`);
+    if (why.length > 0) {
+      warnings.push(
+        `- **${id}: route A was limited by the real link; its times are pessimistic for this profile** ` +
+          `(${why.join('; ')}).`,
+      );
+    }
+  }
+  return warnings;
+}
+
 export function resultsToMarkdown(results: BenchResults): string {
   const lines: string[] = [];
   lines.push(`# Model route bake-off: ${results.label}`, '');
@@ -131,9 +165,11 @@ export function resultsToMarkdown(results: BenchResults): string {
         `TCP round trip (median of 5) ${hosts}; download rate ` +
         (rate.mbitPerSecond === null
           ? `— (${rate.error ?? 'not measured'})`
-          : `${rate.mbitPerSecond} Mbit/s (${formatValue(rate.bytes, 'bytes')} of the viewer script)`) +
+          : `at least ${rate.mbitPerSecond} Mbit/s (${formatValue(rate.bytes, 'bytes')} of the viewer script; ` +
+            'a lower bound: one download, held back by TCP slow start)') +
         '.',
     );
+    for (const warning of realLinkWarnings(link, results.profiles)) lines.push(warning);
   }
   lines.push(
     '',
@@ -198,9 +234,10 @@ export function resultsToMarkdown(results: BenchResults): string {
     lines.push(`## ${modelId} · ${profile} · ${cache}`, '');
     const columns = keys.sort().map((key) => {
       const runs = cases.get(key) ?? [];
-      // A run whose viewer area moved after the runner read it (review H1) is left out, and counted below.
-      const good = runs.filter((run) => run.error === null && !run.viewChanged);
-      const moved = runs.filter((run) => run.error === null && Boolean(run.viewChanged));
+      // A run whose viewer area moved after the runner read it (H1), or whose camera was framed again after the
+      // load (re-check 2, L1), is left out, and counted below.
+      const good = runs.filter((run) => run.error === null && leftOutReason(run) === null);
+      const moved = runs.filter((run) => run.error === null && leftOutReason(run) !== null);
       return { route: key.split('|')[3] ?? '', runs, good, moved };
     });
     lines.push(
@@ -219,7 +256,8 @@ export function resultsToMarkdown(results: BenchResults): string {
       if (column.moved.length > 0) {
         lines.push(
           `- **Route ${column.route.toUpperCase()}: ${column.moved.length} run(s) left out of the medians: the viewer ` +
-            `area changed size or place after the runner read it** (first: ${column.moved[0]?.viewChanged ?? '—'}).`,
+            'area changed size or place after the runner read it, or the camera was framed again after the load** ' +
+            `(first: ${column.moved[0] ? leftOutReason(column.moved[0]) : '—'}).`,
         );
       }
       const first = column.good[0];

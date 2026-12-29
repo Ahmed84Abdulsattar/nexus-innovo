@@ -10,7 +10,7 @@ The method, the fairness notes and the numbers: `docs/proposals/phase2/model-rou
 
 ## Commands
 
-**The bench is a project of its own, outside the Nexus pnpm workspace**, with its own `pnpm-lock.yaml` and `pnpm-workspace.yaml` (the same 7-day release-age rule). Install it once with `pnpm --dir tools/model-bench install`; the product's `pnpm install` does not touch it, and the product's `pnpm typecheck` and `pnpm test` do not run it (its own workflow does). `pnpm lint` and `pnpm format:check` at the root do cover its files. The bench also has its own lint, `pnpm --dir tools/model-bench lint` (`eslint.bench.config.js`, passed with `-c`: it is not named `eslint.config.js`, so the root's lint never picks it up), and its workflow runs that lint and `pnpm --dir tools/model-bench audit --audit-level=high`.
+**The bench is a project of its own, outside the Nexus pnpm workspace**, with its own `pnpm-lock.yaml` and `pnpm-workspace.yaml` (the same 7-day release-age rule). Install it once with `pnpm --dir tools/model-bench install`; the product's `pnpm install` does not touch it, and the product's `pnpm typecheck` and `pnpm test` do not run it (its own workflow does). `pnpm lint` and `pnpm format:check` at the root do cover its files. The bench also has its own lint, `pnpm --dir tools/model-bench lint` (`eslint.bench.config.js`, passed with `-c`: it is not named `eslint.config.js`, so the root's lint never picks it up), and its workflow runs that lint and `pnpm --dir tools/model-bench audit --audit-level=high` (high and critical advisories fail). Two moderate advisories are accepted: minimatch 10 under typescript-eslint, lint only (GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4), accepted at the root too.
 
 All from the repository root. `<model>` is a sample id (`duplex-a`, `clinic-architectural`, `clinic-plumbing`)
 or a path to any `.ifc` file.
@@ -45,10 +45,13 @@ The same code measures both routes (`src/lib/runner.ts`):
   gives them `--origin-rtt` more round trip (default 20 ms, an estimate of Nexus in Azure UAE North until a
   round trip from a site is measured, Q550). Route A comes from Autodesk over the real internet and pays that
   distance on top of the profile; a session that runs route A measures it (the TCP round trip to each Autodesk
-  host it used and one download of the viewer script, unshaped) and writes it into the result.
+  host it used and one download of the viewer script, unshaped; the rate is a lower bound) and writes it into
+  the result, with a bold line for a profile the real link could not give.
 - **The viewer area never moves** (`main.ts`, `style.css`): a measured run fixes the page's layout, and the page
-  logs every size of the viewer area. A run in which it changed size or place after the runner read it is left
-  out of the medians and counted in the report.
+  logs every place and size of the viewer area. A run in which it changed after the runner read it, or in which
+  route A had to frame the camera again after the load, is left out of the medians and counted in the report.
+- **Flags** (`src/lib/args.ts`): every command reads `--name value` the same way, and a flag whose value would be
+  the next flag (`--id --confirm`) is refused.
 - **Over HTTPS** (`cert.ts`, `server.ts`): the bench server speaks HTTPS and HTTP/2 like Autodesk's hosts, with a
   certificate made in memory at start. It is never written to a file.
 - **The routes take turns**, each cold run is a new browser, the text files are compressed and the token is asked

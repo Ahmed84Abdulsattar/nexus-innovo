@@ -69,6 +69,8 @@ jobs:
       - name: Chromium for Playwright
         run: pnpm --dir tools/model-bench exec playwright install --with-deps chromium
       # The bench's own lockfile is not in the product's audit: a high or critical advisory fails here.
+      # Accepted, moderate, lint only: minimatch 10 under typescript-eslint (GHSA-g3hv-75wg-m249,
+      # GHSA-c859-jr93-m5j4), accepted at the root for the same reason (a major override would be forced).
       - name: Audit the bench's dependencies
         run: pnpm --dir tools/model-bench audit --audit-level=high
       # The bench is in no turbo run of the product, so its own checks run here.

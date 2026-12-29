@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { convertIfc, modelOutDir } from '../lib/convert.js';
 import { modelIdFromFile, RESULTS_DIR } from '../lib/paths.js';
-import { PROFILES, runProfile, type RunnerOptions } from '../lib/runner.js';
+import { leftOutReason, PROFILES, runProfile, type RunnerOptions } from '../lib/runner.js';
 import { resolveIfcArgument } from '../lib/samples-on-disk.js';
 import { startBenchServer } from '../lib/server.js';
 
@@ -134,7 +134,8 @@ async function main(): Promise<void> {
       ) {
         problems.push(`${where}: first geometry came after "loaded"`);
       }
-      if (run.viewChanged) problems.push(`${where}: ${run.viewChanged}`);
+      const leftOut = leftOutReason(run);
+      if (leftOut) problems.push(`${where}: ${leftOut}`);
       if (run.recordedFps === null) problems.push(`${where}: no frame rate of the recording`);
       if (run.bytesModel <= 0 && run.cache === 'cold')
         problems.push(`${where}: no model bytes were counted`);

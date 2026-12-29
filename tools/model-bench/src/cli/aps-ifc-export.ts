@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ApsClient, ApsError, exportIfc, takeApsCredentials, type ApsRegion } from '../lib/aps.js';
+import { flag, has } from '../lib/args.js';
 import { readModelIndex, storeyHeightMismatches } from '../lib/ifc-index.js';
 import { DOWNLOADS_DIR, isModelId, RESULTS_DIR } from '../lib/paths.js';
 
@@ -26,20 +27,6 @@ import { DOWNLOADS_DIR, isModelId, RESULTS_DIR } from '../lib/paths.js';
  * - Prints the result on standard output; the steps go to standard error. No credential, token or cookie is
  *   printed or written.
  */
-/**
- * The value after `--name`. A value that starts with `--` is the next flag, not a value: `--id --confirm` must
- * not take "--confirm" as the model id and then start the paid job without the confirmation (review N3).
- */
-function flag(name: string): string | undefined {
-  const index = process.argv.indexOf(`--${name}`);
-  if (index < 0) return undefined;
-  const value = process.argv[index + 1];
-  if (value === undefined || value.startsWith('--')) {
-    console.error(`--${name} needs a value.`);
-    process.exit(2);
-  }
-  return value;
-}
 
 async function main(): Promise<void> {
   const urn = flag('urn')?.replace(/^urn:/, '');
@@ -59,7 +46,7 @@ async function main(): Promise<void> {
     );
     process.exit(2);
   }
-  if (!process.argv.includes('--confirm')) {
+  if (!has('confirm')) {
     console.error(
       'This starts one paid Model Derivative job at Autodesk on a real model. Add --confirm when that is meant.',
     );

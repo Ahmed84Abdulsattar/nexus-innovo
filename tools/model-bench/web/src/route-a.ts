@@ -126,6 +126,11 @@ export async function createRouteA(
   let treeReady: Promise<Av> | null = null;
   /** How the camera was framed, for the results (review H2). */
   let cameraNote = 'not framed yet';
+  /**
+   * Why the camera had to be framed again after the load, or `null`. A run with a reason is left out of the
+   * medians by the runner, like a moved viewer area: its first pictures were another view (re-check 2, L1).
+   */
+  let reframed: string | null = null;
   /** What the levels extension put into the viewer area, for the pixel check (Q559 item 13). */
   let levelsOverlay = 'not loaded (the floor list is storeys.json)';
 
@@ -231,6 +236,7 @@ export async function createRouteA(
       progressive: `${read('progressiveRendering')} for the load, off for the orbit`,
       background: `#${VIEWER_BACKGROUND.hex.toString(16)}`,
       camera: cameraNote,
+      cameraReframed: reframed ?? 'no',
       levelsOverlay,
     };
   }
@@ -315,7 +321,11 @@ export async function createRouteA(
     }
     const viewable = doc.getRoot().getDefaultGeometry();
     if (!viewable) throw new Error('The model has no 3D view to show.');
-    model = await orFail(viewer.loadDocumentNode(doc, viewable, { skipHiddenFragments: false }));
+    // `preserveView`: the viewer must not set a camera of its own (the model's saved view) when the model
+    // arrives; the bench frames it, the same way as route B (re-check 2 of PR #25, L1).
+    model = await orFail(
+      viewer.loadDocumentNode(doc, viewable, { skipHiddenFragments: false, preserveView: true }),
+    );
     // Loading a model can bring its own light preset, and a preset brings its own background.
     applyQuality();
 
@@ -343,7 +353,8 @@ export async function createRouteA(
       why.push('the viewer moved the camera itself');
     if (why.length > 0) {
       frameWholeModel();
-      cameraNote = `framed before the geometry, and FRAMED AGAIN after GEOMETRY_LOADED_EVENT: ${why.join('; ')}`;
+      reframed = why.join('; ');
+      cameraNote = `framed before the geometry, and FRAMED AGAIN after GEOMETRY_LOADED_EVENT: ${reframed}`;
       host.log(`route A camera: ${cameraNote}`);
     }
     await drawn();
