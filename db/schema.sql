@@ -1105,6 +1105,8 @@ CREATE TRIGGER project_module_touch BEFORE UPDATE ON core.project_module
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 
 -- The worker is the only writer (migration worker_only, ADR 0026): the API reads. There is no API guard trigger.
+-- Since migration 0036 (P2-50b) the worker's INSERT and UPDATE are column lists (db/roles.sql): never connected_at,
+-- and never the key or feed_kind of a row after the insert.
 
 CREATE TABLE access.role (
   code             text PRIMARY KEY,      -- admin, leadership, project_manager, site_user, viewer

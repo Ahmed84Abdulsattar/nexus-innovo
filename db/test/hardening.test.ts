@@ -453,7 +453,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       ['core.level', ['SELECT']], ['core.setting', ['SELECT']], ['core.source_system', ['SELECT']], ['core.zone', ['SELECT']],
       ['core.nameplate_field', ['SELECT']], // reference data (0017, Q85), read-only like every core table
       ['core.source_site', ['SELECT']], // INSERT and UPDATE are column-level, checked in source-sites.test.ts (0020)
-      ['core.project_module', rw], // the worker writes every module (0026, phase 2); no DELETE; project-module.test.ts
+      ['core.project_module', ['SELECT']], // INSERT and UPDATE are column-level since 0036 (P2-50b), checked below and in project-module.test.ts; no DELETE
       ...telemetryTables.map((t): [string, string[]] => ['telemetry.' + t, t === 'parameter' ? ['SELECT'] : rw]), // parameter: INSERT and UPDATE are column-level, checked below (0017 review M1)
       ['telemetry.status_map', ['SELECT']],
       ['events.event', ['INSERT', 'SELECT']],        // UPDATE is column-level, checked below
@@ -493,6 +493,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       SELECT attname AS a FROM pg_attribute WHERE attrelid = 'integration.link_todo'::regclass AND attnum > 0 AND NOT attisdropped
         AND has_column_privilege('nexus_worker', 'integration.link_todo', attname, 'UPDATE') ORDER BY 1`);
     expect(todoUpdate.rows.map((x) => x.a)).toEqual(['payload', 'resolved_at', 'resolved_by', 'status', 'suggested_project_id']);
+    // 0036 (P2-50b): the module rows, the columns the freshness step and the model sync write. Never connected_at,
+    // and never the key or feed_kind after the insert.
+    const moduleCols = async (priv: string) =>
+      (
+        await admin.query<{ a: string }>(
+          `SELECT attname AS a FROM pg_attribute WHERE attrelid = 'core.project_module'::regclass AND attnum > 0 AND NOT attisdropped
+             AND has_column_privilege('nexus_worker', 'core.project_module', attname, $1) ORDER BY 1`,
+          [priv],
+        )
+      ).rows.map((x) => x.a);
+    expect(await moduleCols('INSERT')).toEqual([
+      'feed_kind', 'last_checked_at', 'last_data_at', 'module_key', 'poll_interval_seconds', 'project_id', 'source_system',
+    ]);
+    expect(await moduleCols('UPDATE')).toEqual(['last_checked_at', 'last_data_at', 'poll_interval_seconds', 'retired_at']);
   });
 
   it('L4: unlinked assets are not in the equipment views', async () => {

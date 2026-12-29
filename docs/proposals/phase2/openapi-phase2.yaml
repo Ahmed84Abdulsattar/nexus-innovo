@@ -1478,10 +1478,11 @@ paths:
         core.source_system. `jobs[]` then holds that source's jobs. `GET /v1/admin/integrations/sources`
         lists the sources.
 
-        The Autodesk jobs (ADR 0026): `bim_source_sync` (the catalogue), `bim_model_sync` (models, versions,
-        levels, and the tie from a 2D view to a level: that tie is a step of this job, not a job of its own),
-        `bim_zone_sync` and `bim_shape_fill`. There is no `bim_check`. Later: `daily_facts_sync`,
-        `camera_catalogue`.
+        The Autodesk jobs (ADR 0026): `bim_source_sync`, with `sourceSystem=autodesk_forma`. As built (Q601,
+        P2-50b), the model sync (models, versions, levels and the tie from a 2D view to a level) and the zone
+        sync are steps of that one job, not jobs of their own: one run, one `sync_run` row, one list. The shape
+        fill (P2-48b) writes its lines into the same list. There is no `bim_check`. Later: `daily_facts_sync`,
+        `camera_catalogue`. A code that is not in core.source_system is 404 (Q670).
 
         **Where "why is it missing" is said (P2-50, before the freeze).** Nobody links or fixes anything by
         hand, so each of the Autodesk jobs writes into its run's `details` a list `notShown[]`
@@ -1533,22 +1534,16 @@ paths:
                                   description: True exactly when `notShownCount` is above 200.
               example:
                 jobs:
-                  - job: bim_model_sync
+                  - job: bim_source_sync
                     lastRun:
                       details:
                         notShown:
                           - { kind: source_project, projectId: null, name: Example source project, reason: no_project_code_match }
-                        notShownCount: 1
-                        notShownTruncated: false
-                  - job: bim_shape_fill
-                    lastRun:
-                      details:
-                        notShown:
                           - kind: building_shape
                             projectId: 0193a7c2-0000-7000-8000-000000000001
                             name: Building D
                             reason: no_georeference
-                        notShownCount: 1
+                        notShownCount: 2
                         notShownTruncated: false
 
   /v1/admin/integrations/sources:

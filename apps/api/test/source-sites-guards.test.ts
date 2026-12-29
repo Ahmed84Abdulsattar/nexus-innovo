@@ -225,9 +225,9 @@ describe('integration health without all projects: no site or link details (defe
     const controller = new AdminIntegrationsController(repo);
     const query = { job: 'catalogue_sync', limit: 25 } as IntegrationRunsQuery;
 
-    const scopedHealth = await controller.health(principal(false));
+    const scopedHealth = await controller.health(principal(false), { sourceSystem: 'datoms' });
     expect(scopedHealth.jobs[0]!.lastRun?.details).not.toHaveProperty('sites');
-    const fullHealth = await controller.health(principal(true));
+    const fullHealth = await controller.health(principal(true), { sourceSystem: 'datoms' });
     expect(fullHealth.jobs[0]!.lastRun?.details).toHaveProperty('sites');
     expect(fullHealth.jobs[0]!.lastRun?.details).toHaveProperty('linking');
 

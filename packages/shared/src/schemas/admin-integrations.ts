@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { pageSchema } from '../paging.js';
+import { SYNC_NOT_SHOWN_MAX, syncNotShownItemSchema } from './modules.js';
 
 // Integration health (S3-06, R-61, docs/10). Needs `admin.integrations`. Everything here is read from
 // Nexus's own database (`integration.sync_run`, `integration.api_call`, `integration.link_todo`,
@@ -19,9 +20,29 @@ export const SYNC_RUN_JOBS = [
   'maintenance',
   // DATOMS Customer Events (ADR 0015). The job itself is D21-03f; until it runs, its card shows "never ran".
   'events_sync',
+  // The model source's catalogue and its steps: link and track, levels and plans, the model sync, the zones (P2-28,
+  // P2-39, P2-50, P2-51; Q601). Its rows carry the model source's own code (`autodesk_forma`), not `datoms`.
+  'bim_source_sync',
 ] as const;
 export type SyncRunJob = (typeof SYNC_RUN_JOBS)[number];
 export const syncRunJobSchema = z.enum(SYNC_RUN_JOBS);
+
+/**
+ * The jobs the health answer lists for each source system (`?sourceSystem=`, P2-50b, Q670), in this order. The
+ * maintenance and rollup jobs are Nexus's own (their rows have `source_system = 'nexus'`); they are listed with
+ * DATOMS, as in phase 1. A known source system with no entry here lists no job. Code wiring, not data: a job is code.
+ */
+export const INTEGRATION_HEALTH_JOBS: Readonly<Record<string, readonly SyncRunJob[]>> = {
+  datoms: ['catalogue_sync', 'asset_state', 'live_poll', 'rollup', 'maintenance', 'events_sync'],
+  autodesk_forma: ['bim_source_sync'],
+};
+
+/** The jobs of one source system for the health answer; none for a source with no entry. */
+export function integrationHealthJobsOf(sourceSystem: string): readonly SyncRunJob[] {
+  return Object.prototype.hasOwnProperty.call(INTEGRATION_HEALTH_JOBS, sourceSystem)
+    ? INTEGRATION_HEALTH_JOBS[sourceSystem]!
+    : [];
+}
 
 /** The values of the `integration.sync_run.status` CHECK constraint. */
 export const SYNC_RUN_STATUSES = ['running', 'ok', 'partial', 'failed', 'skipped'] as const;
@@ -40,6 +61,35 @@ export const RUNS_DEFAULT_LIMIT = 25;
 
 /** Why the `details` of a run are shown or not: there are none (older rows), they did not match the typed shape, or they are too large. */
 export const runDetailsStateSchema = z.enum(['ok', 'none', 'unreadable', 'too_large']);
+
+/**
+ * Most JSON characters of a run's `details` in an answer. `bim_source_sync` may carry 200 `notShown` lines with the
+ * source's own names (up to 300 characters each), so its newest run in the health answer gets more room: that answer
+ * is the one place where an admin reads the list (P2-50b, Q671). A list that still does not fit is cut from its end
+ * and says so with `notShownTruncated: true`; `notShownCount` stays the real number.
+ */
+export const RUN_DETAILS_MAX_CHARS = 20_000;
+export const HEALTH_NOT_SHOWN_DETAILS_MAX_CHARS = 100_000;
+
+/**
+ * A run's `details` in an answer: the typed `SyncRunDetails` of its job (`packages/shared` sync-run.ts), checked
+ * against that schema before it leaves the API. Every job's own members pass as they are (a loose object); this
+ * names the members that the jobs share and that the model source's job adds (P2-50, ADR 0026):
+ * - `warnings`: the job's typed warnings, each with its fixed `code`. `bim_source_sync` adds `model_files_failed`
+ *   (`count`), `source_project_ambiguous` (`kept`, `others`: the source's own project ids) and
+ *   `source_project_ambiguous_more` (`count`).
+ * - `notShown`, `notShownCount`, `notShownTruncated`: what the model sync could not show, and why
+ *   (`SyncNotShownItem`). The job's full current list, in a fixed order, at most 200 lines.
+ */
+export const integrationRunDetailsSchema = z.looseObject({
+  warnings: z.array(z.looseObject({ code: z.string().max(64) })).optional(),
+  notShown: z.array(syncNotShownItemSchema).max(SYNC_NOT_SHOWN_MAX).optional(),
+  /** How many lines the full list has, also when it is over 200. */
+  notShownCount: z.number().int().min(0).optional(),
+  /** True when lines were left out: by the worker (over 200) or by this answer (over its size limit). */
+  notShownTruncated: z.boolean().optional(),
+});
+export type IntegrationRunDetails = z.infer<typeof integrationRunDetailsSchema>;
 
 /**
  * One job run as stored. `details` is the typed `SyncRunDetails` of the job (packages/shared sync-run.ts),
@@ -63,7 +113,7 @@ export const integrationRunSchema = z.object({
   lagSeconds: orNull(z.number().int().min(0)),
   error: orNull(z.object({ message: orNull(z.string().max(300)) })),
   detailsState: runDetailsStateSchema,
-  details: orNull(z.looseObject({})),
+  details: orNull(integrationRunDetailsSchema),
 });
 export type IntegrationRun = z.infer<typeof integrationRunSchema>;
 

@@ -1,7 +1,8 @@
 import { Module } from '@nestjs/common';
 import { BuildingsController } from './buildings.controller.js';
 import { BUILDINGS_REPOSITORY, PostgresBuildingsRepository } from './buildings.repository.js';
-import { NoPlanLinks, PLAN_LINK_READER } from './level-plan.js';
+import { PLAN_LINK_READER } from './level-plan.js';
+import { PostgresPlanLinkReader } from './plan-links.repository.js';
 import { ZonesController } from './zones.controller.js';
 import { PostgresZonesRepository, ZONES_REPOSITORY } from './zones.repository.js';
 
@@ -11,8 +12,8 @@ import { PostgresZonesRepository, ZONES_REPOSITORY } from './zones.repository.js
   providers: [
     { provide: BUILDINGS_REPOSITORY, useClass: PostgresBuildingsRepository },
     { provide: ZONES_REPOSITORY, useClass: PostgresZonesRepository },
-    // Until bim.floor_plan exists (P2-28, P2-50): see level-plan.ts.
-    { provide: PLAN_LINK_READER, useClass: NoPlanLinks },
+    // The plan links the worker wrote (bim.floor_plan; P2-50b, Q616): see plan-links.repository.ts.
+    { provide: PLAN_LINK_READER, useClass: PostgresPlanLinkReader },
   ],
 })
 export class SpatialModule {}

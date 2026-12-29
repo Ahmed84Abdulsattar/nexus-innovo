@@ -156,7 +156,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
     expect(await sqlState(insert(admin, p, 'equipment', 'live'))).toBe('23505');
   });
 
-  it('grants the worker the table and the API only SELECT (P2-52); nobody may delete', async () => {
+  it('grants the worker the columns it writes (0036) and the API only SELECT (P2-52); nobody may delete', async () => {
     const { rows } = await admin.query(
       `SELECT r AS role,
               has_table_privilege(r, 'core.project_module', 'SELECT') AS sel,
@@ -195,8 +195,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
         insert_cols: null,
         update_cols: null,
       },
-      { role: 'nexus_worker', sel: true, table_insert: true, table_update: true, del: false, trunc: false, insert_cols: all, update_cols: all },
+      // P2-50b (0036): the columns of the two steps that write the table; never connected_at, never the key or
+      // feed_kind after the insert. updated_at is set by the trigger.
+      {
+        role: 'nexus_worker',
+        sel: true,
+        table_insert: false,
+        table_update: false,
+        del: false,
+        trunc: false,
+        insert_cols: ['feed_kind', 'last_checked_at', 'last_data_at', 'module_key', 'poll_interval_seconds', 'project_id', 'source_system'],
+        update_cols: ['last_checked_at', 'last_data_at', 'poll_interval_seconds', 'retired_at'],
+      },
     ]);
+    expect(all).toHaveLength(10);
   });
 
   it.each(['nexus_api', 'entra'])('%s reads every row and writes none: no insert, no update, no delete (P2-52, 42501)', async (who) => {
@@ -265,7 +277,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
       ] as const) {
         await insert(c, a, key, kind);
       }
-      await c.query(`UPDATE core.project_module SET retired_at = now(), connected_at = $2 WHERE project_id = $1 AND module_key = 'trips'`, [b, T_OLD]);
+      await c.query(`UPDATE core.project_module SET retired_at = now() WHERE project_id = $1 AND module_key = 'trips'`, [b]);
+      // 0036 (P2-50b): the worker never moves connected_at, the key or the feed kind of a row, and sets no
+      // connected_at on an insert (its default is the time of the insert).
+      for (const set of [`connected_at = '${T_OLD}'`, `module_key = 'cctv'`, `project_id = '${a}'`, `source_system = 'datoms'`, `feed_kind = 'static'`, 'updated_at = now()']) {
+        expect(await sqlState(c.query(`UPDATE core.project_module SET ${set} WHERE project_id = $1 AND module_key = 'trips'`, [b])), set).toBe('42501');
+      }
+      expect(await sqlState(insert(c, b, 'cctv', 'catalogue', ', connected_at', `, '${T_OLD}'`))).toBe('42501');
       expect((await c.query(`SELECT 1 FROM core.project_module WHERE project_id = ANY($1)`, [[a, b]])).rowCount).toBe(11);
       expect(await sqlState(c.query(`DELETE FROM core.project_module WHERE project_id = $1`, [a]))).toBe('42501');
       expect(await sqlState(c.query(`TRUNCATE core.project_module`))).toBe('42501');

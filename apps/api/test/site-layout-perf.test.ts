@@ -372,8 +372,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       60_000,
     );
 
+    // Buildings: the buildings, all their levels and all their plan links (P2-50b), whatever their number.
     it.each([
-      ['buildings', 2],
+      ['buildings', 3],
       ['models', 1],
     ] as const)(
       '%s: %i statement(s) on the site layout tables, each by index and within the page budget',
@@ -439,8 +440,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         60_000,
       );
 
-      it('buildings: still 2 statements, each by index and within the page budget', () =>
-        checkPlans('buildings', 2, `buildings, ${WORST_OUTLINE_POINTS} points`));
+      it('buildings: still 3 statements, each by index and within the page budget', () =>
+        checkPlans('buildings', 3, `buildings, ${WORST_OUTLINE_POINTS} points`));
     });
   },
 );

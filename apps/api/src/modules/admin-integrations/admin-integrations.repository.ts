@@ -3,8 +3,11 @@ import type { DB, Database } from '@nexus/db';
 import {
   API_CALL_ENDPOINTS,
   BUDGET_WINDOWS,
+  HEALTH_NOT_SHOWN_DETAILS_MAX_CHARS,
+  INTEGRATION_HEALTH_DEFAULT_SOURCE,
   LINK_TODO_KINDS,
-  SYNC_RUN_JOBS,
+  RUN_DETAILS_MAX_CHARS,
+  integrationHealthJobsOf,
   livePollDetailsSchema,
   redactSecrets,
   rollupDetailsSchema,
@@ -22,22 +25,25 @@ import { DB as DB_TOKEN } from '../../common/db/database.module.js';
 
 type Trx = Transaction<DB>;
 
-/** Phase 1 has one source. The tables carry `source_system`, so a second connector adds a parameter here. */
-export const SOURCE_SYSTEM = 'datoms';
+/** The source of the health answer when the query names none (phase 1 had only this one). */
+export const SOURCE_SYSTEM = INTEGRATION_HEALTH_DEFAULT_SOURCE;
 
 /**
- * The maintenance and rollup jobs are not tied to one source: the worker writes their rows with
- * `source_system = 'nexus'` (run-maintenance.ts writeMaintenanceRun, jobs/rollup.job.ts). Every other job belongs to
- * the source.
+ * The `source_system` of each job's `sync_run` rows. The maintenance and rollup jobs are not tied to one source: the
+ * worker writes their rows with `source_system = 'nexus'` (run-maintenance.ts writeMaintenanceRun, jobs/rollup.job.ts).
+ * `bim_source_sync` writes the model source's own code (`connector.sourceSystem`, `autodesk_forma`). Every other job
+ * belongs to DATOMS.
  */
-const JOB_SOURCE: Partial<Record<SyncRunJob, string>> = { maintenance: 'nexus', rollup: 'nexus' };
+const JOB_SOURCE: Partial<Record<SyncRunJob, string>> = {
+  maintenance: 'nexus',
+  rollup: 'nexus',
+  bim_source_sync: 'autodesk_forma',
+};
 export const sourceOf = (job: SyncRunJob): string => JOB_SOURCE[job] ?? SOURCE_SYSTEM;
 
 /** Health answers are shared for this long (single flight). */
 export const HEALTH_TTL_MS = 20_000;
 
-/** A run whose typed details are larger than this (JSON characters) is not returned. The worker writes counts only. */
-const MAX_DETAILS_CHARS = 20_000;
 const MAX_ERROR_CHARS = 300;
 const MAX_WARNING_CODES_PER_JOB = 20;
 
@@ -63,7 +69,8 @@ export const ADMIN_INTEGRATIONS_REPOSITORY = Symbol('ADMIN_INTEGRATIONS_REPOSITO
  * and runs in a read-only transaction with a 5 s statement timeout. `health()` is shared for 20 s (single flight).
  */
 export interface AdminIntegrationsRepository {
-  health(): Promise<IntegrationHealth>;
+  /** The health of one source system; null when `core.source_system` has no such code (P2-50b). */
+  health(sourceSystem: string): Promise<IntegrationHealth | null>;
   runs(
     filters: RunFilters,
     limit: number,
@@ -105,20 +112,73 @@ function errorOf(error: unknown): { message: string | null } | null {
   return { message: null };
 }
 
-/** The typed details when they match the job's schema; nothing else is ever passed on. */
-function detailsOf(row: RunRow): Pick<IntegrationRun, 'details' | 'detailsState'> {
+/**
+ * Details over `maxChars` with a `notShown[]` list (P2-50b, Q671): the lines are cut from the end of the list until
+ * the details fit, `notShownTruncated` becomes true and `notShownCount` stays the real number (the length of the
+ * whole list when the worker wrote no count). The list is in the worker's fixed order, so the first lines stay. null
+ * when they do not fit even with no line.
+ */
+export function cutNotShown(
+  details: Record<string, unknown>,
+  maxChars: number,
+): Record<string, unknown> | null {
+  const lines = details['notShown'];
+  if (!Array.isArray(lines)) return null;
+  const count =
+    typeof details['notShownCount'] === 'number' ? details['notShownCount'] : lines.length;
+  const cut = {
+    ...details,
+    notShown: [] as unknown[],
+    notShownCount: count,
+    notShownTruncated: true,
+  };
+  // The size with no line; each kept line adds its own JSON and one comma (none for the first).
+  let size = JSON.stringify(cut).length;
+  if (size > maxChars) return null;
+  const kept: unknown[] = [];
+  for (const line of lines) {
+    const add = JSON.stringify(line).length + (kept.length > 0 ? 1 : 0);
+    if (size + add > maxChars) break;
+    size += add;
+    kept.push(line);
+  }
+  cut.notShown = kept;
+  // The sum above is exact for JSON.stringify; this check only guards the answer against a mistake in it.
+  return JSON.stringify(cut).length <= maxChars ? cut : null;
+}
+
+/**
+ * The typed details when they match the job's schema; nothing else is ever passed on. Over `maxChars` JSON
+ * characters (the worker writes counts, codes and at most 200 `notShown` lines): a `notShown` list is cut to fit
+ * (`cutNotShown`), anything else is `too_large`.
+ */
+export function detailsOf(
+  row: { job: string; details: unknown },
+  maxChars: number = RUN_DETAILS_MAX_CHARS,
+): Pick<IntegrationRun, 'details' | 'detailsState'> {
   if (row.details === null || row.details === undefined)
     return { details: null, detailsState: 'none' };
   const parsed = syncRunDetailsSchema.safeParse(row.details);
   if (!parsed.success || parsed.data.job !== row.job)
     return { details: null, detailsState: 'unreadable' };
-  if (JSON.stringify(parsed.data).length > MAX_DETAILS_CHARS) {
-    return { details: null, detailsState: 'too_large' };
+  if (JSON.stringify(parsed.data).length > maxChars) {
+    const cut = cutNotShown(parsed.data, maxChars);
+    return cut === null
+      ? { details: null, detailsState: 'too_large' }
+      : // The same parsed details, with a shorter list: still the job's typed shape.
+        { details: cut as IntegrationRun['details'], detailsState: 'ok' };
   }
   return { details: parsed.data, detailsState: 'ok' };
 }
 
-function toRun(row: RunRow): IntegrationRun {
+/**
+ * The details limit of a job's newest run in the health answer: more room for the job whose `notShown[]` list an
+ * admin reads there (Q671). The run list (`/runs`, up to 100 runs a page) keeps `RUN_DETAILS_MAX_CHARS` for every job.
+ */
+export const healthDetailsMaxChars = (job: SyncRunJob): number =>
+  job === 'bim_source_sync' ? HEALTH_NOT_SHOWN_DETAILS_MAX_CHARS : RUN_DETAILS_MAX_CHARS;
+
+function toRun(row: RunRow, maxDetailsChars: number = RUN_DETAILS_MAX_CHARS): IntegrationRun {
   return {
     id: String(row.id),
     job: row.job as SyncRunJob,
@@ -132,7 +192,7 @@ function toRun(row: RunRow): IntegrationRun {
     creditsUsed: Number(row.credits_used),
     lagSeconds: row.lag_seconds === null ? null : Math.max(0, row.lag_seconds),
     error: errorOf(row.error),
-    ...detailsOf(row),
+    ...detailsOf(row, maxDetailsChars),
   };
 }
 
@@ -157,35 +217,45 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
    * browser still gets `no-store`. Tests set 0.
    */
   ttlMs = HEALTH_TTL_MS;
-  private cached: { at: number; value: IntegrationHealth } | undefined;
-  private inflight: Promise<IntegrationHealth> | undefined;
+  /** Per source system (P2-50b). The keys are codes that `core.source_system` holds, so the map stays small. */
+  private readonly cached = new Map<string, { at: number; value: IntegrationHealth | null }>();
+  private readonly inflight = new Map<string, Promise<IntegrationHealth | null>>();
 
   constructor(@Inject(DB_TOKEN) private readonly db: Database) {}
 
-  /** Single flight: one read at a time, shared by concurrent callers, reused for `ttlMs`. A failure is not cached. */
-  health(): Promise<IntegrationHealth> {
+  /**
+   * Single flight per source system: one read at a time, shared by concurrent callers, reused for `ttlMs`. A failure
+   * is not cached. An unknown code is not kept either, so the map holds known codes only.
+   */
+  health(sourceSystem: string): Promise<IntegrationHealth | null> {
     const now = Date.now();
-    if (this.cached && now - this.cached.at < this.ttlMs) return Promise.resolve(this.cached.value);
-    if (this.inflight) return this.inflight;
-    const flight = this.readHealth()
+    const cached = this.cached.get(sourceSystem);
+    if (cached && now - cached.at < this.ttlMs) return Promise.resolve(cached.value);
+    const running = this.inflight.get(sourceSystem);
+    if (running) return running;
+    const flight = this.readHealth(sourceSystem)
       .then((value) => {
-        this.cached = { at: Date.now(), value };
+        if (value !== null) this.cached.set(sourceSystem, { at: Date.now(), value });
         return value;
       })
       .finally(() => {
-        this.inflight = undefined;
+        this.inflight.delete(sourceSystem);
       });
-    this.inflight = flight;
+    this.inflight.set(sourceSystem, flight);
     return flight;
   }
 
-  private async readHealth(): Promise<IntegrationHealth> {
+  private async readHealth(sourceSystem: string): Promise<IntegrationHealth | null> {
     return this.db
       .transaction()
       .setAccessMode('read only')
       .execute(async (trx) => {
         await sql`SET LOCAL statement_timeout = '5s'`.execute(trx);
-        const jobs = [...SYNC_RUN_JOBS];
+        // Any code of core.source_system, enabled or not: a source that is switched off still has its runs to show.
+        const known = await sql<{ code: string }>`
+          SELECT code FROM core.source_system WHERE code = ${sourceSystem}`.execute(trx);
+        if (known.rows.length === 0) return null;
+        const jobs = [...integrationHealthJobsOf(sourceSystem)];
         const sources = jobs.map(sourceOf);
         const jobSources = sql`unnest(${jobs}::text[], ${sources}::text[]) AS j(job, src)`;
 
@@ -272,7 +342,7 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
           return {
             job,
             // A job that never ran still yields a row (LEFT JOIN) with an empty `id`.
-            lastRun: last && last.id !== null ? toRun(last) : null,
+            lastRun: last && last.id !== null ? toRun(last, healthDetailsMaxChars(job)) : null,
             lastSuccessAt: iso(last?.ok_at),
             lastCompletedAt: iso(last?.done_at),
             runs24h: c?.runs ?? 0,
@@ -287,10 +357,10 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
 
         return {
           generatedAt,
-          sourceSystem: SOURCE_SYSTEM,
+          sourceSystem,
           jobs: jobHealth,
-          budget: await this.budget(trx),
-          linkTodos: await this.linkTodos(trx),
+          budget: await this.budget(trx, sourceSystem),
+          linkTodos: await this.linkTodos(trx, sourceSystem),
         };
       });
   }
@@ -299,7 +369,7 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
    * One statement: the window sums, the newest call and the share setting. Calls are split by the logical endpoint the
    * worker stored (`API_CALL_ENDPOINTS`): asset list, events list, site list, and the rest (bulk reads). Counts only.
    */
-  private async budget(trx: Trx): Promise<BudgetUsage> {
+  private async budget(trx: Trx, sourceSystem: string): Promise<BudgetUsage> {
     const cols = BUDGET_WINDOWS.map((w) => {
       // The interval is a bound parameter; the alias names come from the fixed window list.
       const at = sql`at >= now() - ${WINDOW_INTERVAL[w]}::interval`;
@@ -315,15 +385,17 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
     });
     const res = await sql<Record<string, unknown>>`
       SELECT agg.*, latest.at AS latest_at, latest.endpoint AS latest_endpoint, latest.rate_limit AS latest_rate_limit,
-             (SELECT value FROM core.setting WHERE key = 'budget.max_share') AS share
+             -- budget.max_share is the DATOMS budget's setting: no other source has one (P2-50b).
+             (SELECT value FROM core.setting
+               WHERE key = 'budget.max_share' AND ${sourceSystem === SOURCE_SYSTEM}::boolean) AS share
       FROM (
         SELECT ${sql.join(cols)}
         FROM integration.api_call
-        WHERE source_system = ${SOURCE_SYSTEM} AND at >= now() - interval '30 days'
+        WHERE source_system = ${sourceSystem} AND at >= now() - interval '30 days'
       ) agg
       LEFT JOIN LATERAL (
         SELECT at, endpoint, rate_limit FROM integration.api_call
-        WHERE source_system = ${SOURCE_SYSTEM} AND at >= now() - interval '30 days'
+        WHERE source_system = ${sourceSystem} AND at >= now() - interval '30 days'
         ORDER BY at DESC LIMIT 1
       ) latest ON true`.execute(trx);
     const row = res.rows[0] ?? {};
@@ -360,10 +432,10 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
     };
   }
 
-  private async linkTodos(trx: Trx): Promise<IntegrationHealth['linkTodos']> {
+  private async linkTodos(trx: Trx, sourceSystem: string): Promise<IntegrationHealth['linkTodos']> {
     const res = await sql<{ entity_type: string; open: number }>`
       SELECT entity_type, count(*)::int AS open FROM integration.link_todo
-      WHERE source_system = ${SOURCE_SYSTEM} AND status = 'open'
+      WHERE source_system = ${sourceSystem} AND status = 'open'
       GROUP BY entity_type`.execute(trx);
     const byKind = new Map(res.rows.map((r) => [r.entity_type, r.open]));
     // A count of rows is a real number: a kind with no open row is 0, not missing.

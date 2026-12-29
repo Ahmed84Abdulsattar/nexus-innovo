@@ -453,7 +453,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       });
 
       it('works through the nexus_api role (grants)', async () => {
-        const h = await new PostgresAdminIntegrationsRepository(apiDb).health();
+        const h = (await new PostgresAdminIntegrationsRepository(apiDb).health('datoms'))!;
         expect(integrationHealthSchema.safeParse(h).success).toBe(true);
         expect(job(h, 'live_poll').runs24h).toBe(5);
       });
@@ -602,7 +602,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         it('shares one read between concurrent callers', async () => {
           const repo = app.get<PostgresAdminIntegrationsRepository>(ADMIN_INTEGRATIONS_REPOSITORY);
           repo.ttlMs = 0;
-          const [a, b] = await Promise.all([repo.health(), repo.health()]);
+          const [a, b] = await Promise.all([repo.health('datoms'), repo.health('datoms')]);
           expect(b).toBe(a);
         });
 

@@ -4,12 +4,10 @@ import type { AccessContext } from '../../common/auth/access-context.js';
 /**
  * A level's 2D plan in the buildings answer (`plan` and `planMissing`, ADR 0025 and ADR 0026 decision 7).
  *
- * THE SEAM FOR P2-28 AND P2-50. The link from a level to a 2D view is the table `bim.floor_plan`, which comes with
- * P2-28 (migration 0030), and the worker fills it in P2-50. Until both are merged the API has nothing to read, so
- * {@link NoPlanLinks} is the reader in use: no version has been read, and every level of a building with a current
- * model version answers `not_read_yet`. The task that adds the table writes a `PlanLinkReader` over it (one scoped
- * query for the whole project, never one per level) and binds it to `PLAN_LINK_READER` in spatial.module.ts.
- * Nothing else changes: {@link levelPlanOf} already knows all three reasons.
+ * The link from a level to a 2D view is the table `bim.floor_plan`, which the worker fills (P2-39, P2-50). The reader
+ * in use is `PostgresPlanLinkReader` (plan-links.repository.ts, P2-50b, Q616): one scoped query for the whole
+ * project, never one per level, bound to `PLAN_LINK_READER` in spatial.module.ts. {@link NoPlanLinks} stays for the
+ * unit tests: nothing has been read. {@link levelPlanOf} knows all three reasons.
  */
 export interface PlanLinks {
   /** The model versions whose 2D views the worker has read (also when it found none). */
@@ -27,7 +25,7 @@ export const PLAN_LINK_READER = Symbol('PLAN_LINK_READER');
 
 const NO_LINKS: PlanLinks = { readVersionIds: new Set(), byLevelId: new Map() };
 
-/** The reader until `bim.floor_plan` exists: nothing has been read. It runs no query. */
+/** A reader for which nothing has been read (unit tests). It runs no query. */
 export class NoPlanLinks implements PlanLinkReader {
   plansOfProject(): Promise<PlanLinks> {
     return Promise.resolve(NO_LINKS);

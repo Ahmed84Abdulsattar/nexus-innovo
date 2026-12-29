@@ -2378,7 +2378,19 @@
     "/v1/admin/integrations/health": {
       "get": {
         "operationId": "AdminIntegrationsController_health",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "sourceSystem",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minLength": 1,
+              "maxLength": 60,
+              "default": "datoms",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Integration health.",
@@ -2402,6 +2414,16 @@
           },
           "403": {
             "description": "Valid token, but missing the access_as_user scope or the required permission.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed; see `errors`.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2437,7 +2459,8 @@
                 "live_poll",
                 "rollup",
                 "maintenance",
-                "events_sync"
+                "events_sync",
+                "bim_source_sync"
               ]
             }
           },
@@ -11123,7 +11146,8 @@
                     "live_poll",
                     "rollup",
                     "maintenance",
-                    "events_sync"
+                    "events_sync",
+                    "bim_source_sync"
                   ]
                 },
                 "lastRun": {
@@ -11143,7 +11167,8 @@
                             "live_poll",
                             "rollup",
                             "maintenance",
-                            "events_sync"
+                            "events_sync",
+                            "bim_source_sync"
                           ]
                         },
                         "status": {
@@ -11257,7 +11282,102 @@
                           "anyOf": [
                             {
                               "type": "object",
-                              "properties": {},
+                              "properties": {
+                                "warnings": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "code": {
+                                        "type": "string",
+                                        "maxLength": 64
+                                      }
+                                    },
+                                    "required": [
+                                      "code"
+                                    ],
+                                    "additionalProperties": {}
+                                  }
+                                },
+                                "notShown": {
+                                  "maxItems": 200,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "enum": [
+                                          "source_project",
+                                          "model_file",
+                                          "model_version",
+                                          "building_shape",
+                                          "zone",
+                                          "floor_plan"
+                                        ]
+                                      },
+                                      "projectId": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "format": "uuid",
+                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "name": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "maxLength": 300
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reason": {
+                                        "type": "string",
+                                        "enum": [
+                                          "no_project_code_match",
+                                          "several_project_code_matches",
+                                          "viewable_not_finished",
+                                          "viewable_unknown_region",
+                                          "duplicate_version_number",
+                                          "model_in_other_project",
+                                          "levels_pending_newer_version",
+                                          "level_unit_unknown",
+                                          "no_georeference",
+                                          "outline_not_readable",
+                                          "geometry_invalid",
+                                          "too_far_from_project",
+                                          "no_boundary",
+                                          "no_view_for_level",
+                                          "several_views_for_level"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "projectId",
+                                      "name",
+                                      "reason"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "notShownCount": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "notShownTruncated": {
+                                  "type": "boolean"
+                                }
+                              },
                               "additionalProperties": {}
                             },
                             {
@@ -11747,7 +11867,8 @@
                     "live_poll",
                     "rollup",
                     "maintenance",
-                    "events_sync"
+                    "events_sync",
+                    "bim_source_sync"
                   ]
                 },
                 "status": {
@@ -11861,7 +11982,102 @@
                   "anyOf": [
                     {
                       "type": "object",
-                      "properties": {},
+                      "properties": {
+                        "warnings": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "maxLength": 64
+                              }
+                            },
+                            "required": [
+                              "code"
+                            ],
+                            "additionalProperties": {}
+                          }
+                        },
+                        "notShown": {
+                          "maxItems": 200,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "source_project",
+                                  "model_file",
+                                  "model_version",
+                                  "building_shape",
+                                  "zone",
+                                  "floor_plan"
+                                ]
+                              },
+                              "projectId": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "name": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "maxLength": 300
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "reason": {
+                                "type": "string",
+                                "enum": [
+                                  "no_project_code_match",
+                                  "several_project_code_matches",
+                                  "viewable_not_finished",
+                                  "viewable_unknown_region",
+                                  "duplicate_version_number",
+                                  "model_in_other_project",
+                                  "levels_pending_newer_version",
+                                  "level_unit_unknown",
+                                  "no_georeference",
+                                  "outline_not_readable",
+                                  "geometry_invalid",
+                                  "too_far_from_project",
+                                  "no_boundary",
+                                  "no_view_for_level",
+                                  "several_views_for_level"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "projectId",
+                              "name",
+                              "reason"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "notShownCount": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "notShownTruncated": {
+                          "type": "boolean"
+                        }
+                      },
                       "additionalProperties": {}
                     },
                     {
