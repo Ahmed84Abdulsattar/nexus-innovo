@@ -29,6 +29,7 @@ import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import { UUID } from '../trends/trends.controller.js';
 import { ExplorerService } from './explorer.service.js';
 import { ExportLimiter } from './export-limiter.js';
+import { ExportSendLimit, type SendingResponse } from './export-send-limit.js';
 
 class ExplorerQueryDto extends createZodDto(explorerQuerySchema) {}
 class ExplorerResponseDto extends createDto(explorerResponseSchema) {}
@@ -39,12 +40,6 @@ const NOT_FOUND = {
   description: "An asset is unknown or out of the caller's project scope.",
   content: { [PROBLEM_JSON]: { schema: { $ref: '#/components/schemas/ProblemDetails' } } },
 } as const;
-
-/** What the export needs of Node's response: whether the client has left, and when the response is closed. */
-interface ClosingResponse {
-  destroyed: boolean;
-  once(event: 'close', listener: () => void): unknown;
-}
 
 /**
  * The data explorer (S7-01, R-50): any asset, any parameter DATOMS sends, a time range, min / avg / max
@@ -57,6 +52,7 @@ export class ExplorerController {
   constructor(
     @Inject(ExplorerService) private readonly service: ExplorerService,
     @Inject(ExportLimiter) private readonly limiter: ExportLimiter,
+    @Inject(ExportSendLimit) private readonly sendLimit: ExportSendLimit,
   ) {}
 
   /** The parameters one asset reports, for the explorer's pickers. */
@@ -104,7 +100,7 @@ export class ExplorerController {
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() context: AuditContext,
     @Body() body: ExplorerQueryDto,
-    @Res({ passthrough: true }) reply: { raw: ClosingResponse },
+    @Res({ passthrough: true }) reply: { raw: SendingResponse },
   ): Promise<StreamableFile> {
     if (!(await this.service.exportEnabled())) {
       throw new ForbiddenException('CSV export is turned off.');
@@ -121,6 +117,8 @@ export class ExplorerController {
       // further 'close'; the stream is then closed as soon as it is handed over, and that frees the slot.
       if (reply.raw.destroyed) stream.once('close', release);
       else reply.raw.once('close', release);
+      // A client that does not take the file is cut after EXPORT_MAX_SEND_SECONDS; the close above frees the slot.
+      this.sendLimit.watch(reply.raw, auth.access.userId);
       return new StreamableFile(stream, {
         type: 'text/csv; charset=utf-8',
         disposition: `attachment; filename="nexus-explorer-${day}.csv"`,
