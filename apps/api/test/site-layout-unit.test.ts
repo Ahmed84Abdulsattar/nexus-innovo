@@ -8,8 +8,8 @@ import {
 import { levelPlanOf, NoPlanLinks, type PlanLinks } from '../src/modules/spatial/level-plan.js';
 import {
   OncePerInterval,
-  SHAPE_WARNING_INTERVAL_MS,
-  SHAPE_WARNING_MAX_KEYS,
+  ONCE_PER_INTERVAL_DEFAULT_MS,
+  ONCE_PER_INTERVAL_DEFAULT_MAX_KEYS,
 } from '../src/common/logging/once-per-interval.js';
 
 /** P2-09: the pure parts of the site layout reads. The routes themselves are in site-layout-db.test.ts. */
@@ -372,8 +372,8 @@ describe('OncePerInterval: the warn line of a bad stored shape, at most once an 
   const HOUR = 60 * 60 * 1000;
 
   it('is one hour and 10,000 keys by default', () => {
-    expect(SHAPE_WARNING_INTERVAL_MS).toBe(HOUR);
-    expect(SHAPE_WARNING_MAX_KEYS).toBe(10_000);
+    expect(ONCE_PER_INTERVAL_DEFAULT_MS).toBe(HOUR);
+    expect(ONCE_PER_INTERVAL_DEFAULT_MAX_KEYS).toBe(10_000);
   });
 
   it('lets a key through once, then again only when the hour has passed', () => {

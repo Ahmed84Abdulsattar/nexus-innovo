@@ -1,51 +1,63 @@
-import { readFileSync, readdirSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 /**
  * P2-40 part 2, ADR 0025 decision 2: NO CODE PATH OF NEXUS CAN START A CONVERSION AT AUTODESK, OR WRITE THERE.
  *
- * The connector package has its own guard (`packages/connectors/autodesk-forma/test/no-write.test.ts`): every
- * address it can build is a read address, and every request it sends is a GET or the token exchange. That guard
- * holds only if the connector is the one place that talks to Autodesk. This file checks the rest of the
- * repository, with no list of folders, so a new app, package or script is covered the day it is added:
+ * THIS FILE CATCHES ACCIDENTS. It reads text, and text can be written in ways a pattern does not see. The real
+ * barrier is elsewhere:
+ * - the lint rules (`eslint/boundaries.js`, tested in `boundaries.test.ts`): no HTTP client and no `fetch` in the
+ *   source of the API and of the worker, and the connectors only where they belong;
+ * - the connector's own guard (`packages/connectors/autodesk-forma/test/no-write.test.ts`): every address it can
+ *   build is a read address, and every request it sends is a GET or the token exchange;
+ * - `apps/api/test/model-access-db.test.ts`: the route asks Autodesk for the viewer scope only.
  *
- * 1. an Autodesk host is named in the connector's source only. No other code (the API, the worker, the web, a
- *    script, a workflow, a template) holds an address it could send a request to;
- * 2. nothing anywhere names a job address, an upload address, a write scope or a job option, not even in a comment;
+ * What this file adds is the rest of the repository, with no list of folders (every file git knows or would add),
+ * so a new app, package, script, template or workflow is covered the day it is added:
+ * 1. an Autodesk host is named in the connector's source only;
+ * 2. nothing names a job address, an upload address, a write scope or a job option, not even in a comment;
  * 3. no package depends on an Autodesk SDK, which would bring write calls with it.
  *
- * With `boundaries.test.ts` (the API imports the connector's sign-in entry only, and has no HTTP client) and
- * `apps/api/test/model-access-db.test.ts` (the route asks Autodesk for the viewer scope only), this is the whole
- * chain from a browser's request to Autodesk.
- *
- * WHEN THE WEB GETS THE AUTODESK VIEWER (the frontend team, from the guide in docs/11): the viewer's script and style addresses are Autodesk hosts. Add
- * the ONE file that holds them to `HOST_ALLOWED` below, in the same change, and nothing else.
+ * WHEN THE WEB GETS THE AUTODESK VIEWER (the frontend team, from the guide in docs/11): the viewer's script and
+ * style addresses are Autodesk hosts. Add the ONE file that holds them to `HOST_ALLOWED` below, in the same change,
+ * and nothing else.
  *
  * THE ONE EXCEPTION (Q621, Q558): `tools/model-bench/`. It is tooling for the speed test of the two ways to show a
- * model and for the spike of P2-41a: run by hand, with its own credentials, on sample files that are not Innovo's.
- * It orders a conversion on purpose. It is never deployed, and the last group of tests below keeps it that way: no
- * app or package imports it or depends on it, and no image or deploy workflow takes it in.
+ * model and for the spike of P2-41a: run by hand, with its own credentials (`APS_*`), on sample files that are not
+ * Innovo's. It orders a conversion on purpose. It is never deployed, and the last group of tests keeps it that way.
+ * Only rules 1 and 2 are lifted for it: the SDK ban (rule 3) holds there too.
  */
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
-/** Never source: installed, built or generated, or not part of what runs. */
-const SKIP_DIRS = new Set([
-  'node_modules',
-  'dist',
-  'build',
-  'coverage',
-  '.turbo',
-  '.cli-build',
-  '.git',
-  '.claude',
-  '.husky',
-  'docs',
-]);
+
+/**
+ * Every file git tracks, and every new file it would add (not ignored). So build output, reports, traces and
+ * installed packages never count, whatever folder they are in, and nothing has to be listed here.
+ */
+function repositoryFiles(): string[] {
+  const out = execFileSync(
+    'git',
+    ['ls-files', '--cached', '--others', '--exclude-standard', '-z'],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+  // A tracked file that was deleted in the working tree is still listed.
+  return [...new Set(out.split('\0').filter((name) => name !== ''))].filter((name) =>
+    existsSync(join(root, name)),
+  );
+}
+
+/** Not code, at the ROOT only: the docs (they describe the forbidden things), and tool folders of the checkout. */
+const ROOT_SKIP = /^(docs|\.husky|\.claude)\//;
 /** Code and configuration: everything a build, an image or a process could read. */
 const CODE =
-  /(\.(ts|tsx|js|jsx|mjs|cjs|json|ya?ml|bicep|sh|ps1|py|sql|toml|html|css)|(^|\/)Dockerfile[^/]*|(^|\/)\.env\.example)$/;
+  /(\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|json|ya?ml|bicep|bicepparam|sh|ps1|py|sql|toml|html|css)|(^|\/)Dockerfile[^/]*|(^|\/)\.env\.example)$/;
 /** Tests name the forbidden things to check for them, and fakes answer for Autodesk's hosts. */
 const isTest = (name: string): boolean =>
   /(^|\/)test\//.test(name) ||
@@ -64,12 +76,9 @@ const HOST_ALLOWED = (name: string): boolean =>
  */
 const TOOLING_EXCEPTION = 'tools/model-bench/';
 const isExcepted = (name: string): boolean => name.startsWith(TOOLING_EXCEPTION);
-/** Where what runs and ships lives (the workspace of pnpm-workspace.yaml). */
-const SHIPS = /^(apps|packages|db)\//;
-/** A quoted text that reaches into the tools folder: `../../tools/x`, `tools/model-bench`, `/repo/tools/…`. */
-const INTO_TOOLS = /['"`]([^'"`\n]*\/)?tools\/[^'"`\n]*['"`]|model-bench/;
 
-const AUTODESK_HOST = /autodesk\.(com|io|net)|autodesk-forge|\bforge\.autodesk\b/i;
+const AUTODESK_HOST =
+  /autodesk\.(com|io|net)|autodesk360\.com|bim360\.com|autodesk-forge|\bforge\.autodesk\b/i;
 
 /** Addresses, scopes and options that start work at Autodesk or write there. Narrow: each is Autodesk's own word. */
 const FORBIDDEN: [what: string, pattern: RegExp][] = [
@@ -78,33 +87,40 @@ const FORBIDDEN: [what: string, pattern: RegExp][] = [
   ['an upload address', /signeds3upload|batchsigneds3upload/i],
   [
     'a write scope',
-    /data:(write|create)|bucket:(create|update|delete)|code:all|account:write|viewables:write/i,
+    /data:(write|create)|bucket:(create|update|delete)|code:all|account:write|viewables:write|user:write|user-profile:write/i,
   ],
   ['a Design Automation address', /\/da\/us-east|design\.automation|workitems/i],
   ['a webhook of Autodesk', /webhooks\/v1/i],
 ];
 
-/** Autodesk's SDKs, old and new names. */
-const SDK = /^(@aps_sdk\/|forge-apis$|forge-data-management$|@autodesk\/|autodesk-forge|aps-sdk)/i;
-
-function files(dir: string, out: string[] = []): string[] {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (SKIP_DIRS.has(entry.name)) continue;
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) files(path, out);
-    else out.push(path);
-  }
-  return out;
+/** What is wrong with one file, by rules 1 and 2. The excepted tooling is the only file these do not apply to. */
+function problemsOf(name: string, text: string): string[] {
+  if (isExcepted(name)) return [];
+  const found = FORBIDDEN.filter(([, pattern]) => pattern.test(text)).map(([what]) => what);
+  if (AUTODESK_HOST.test(text) && !HOST_ALLOWED(name)) found.push('an Autodesk host');
+  return found;
 }
-const rel = (path: string): string => relative(root, path).split(sep).join('/');
 
-// The walk reads a few hundred files; under a full parallel run that can pass the 5 s default.
+/** A dependency that is an Autodesk SDK, old and new names. Our own packages (`@nexus/…`) are not one. */
+const isAutodeskSdk = (dependency: string): boolean =>
+  !dependency.startsWith('@nexus/') && /forge|aps[-_]?sdk|autodesk/i.test(dependency);
+const DEPENDENCY_GROUPS = [
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+] as const;
+type Manifest = Record<string, Record<string, string> | undefined>;
+
+const all = repositoryFiles().filter((name) => !ROOT_SKIP.test(name));
+const read = (name: string): string => readFileSync(join(root, name), 'utf8');
+/** Everything rules 1 and 2 read: code and configuration that is not a test. The excepted tooling is in it. */
+const scanned = all
+  .filter((name) => CODE.test(name) && !isTest(name) && !GENERATED.has(name))
+  .map((name) => ({ name, text: read(name) }));
+
+// The scan reads over a thousand files; under a full parallel run that can pass the 5 s default.
 describe('no code path can start a conversion at Autodesk', { timeout: 60_000 }, () => {
-  const all = files(root).map(rel);
-  const scanned = all
-    .filter((name) => CODE.test(name) && !isTest(name) && !GENERATED.has(name) && !isExcepted(name))
-    .map((name) => ({ name, text: readFileSync(join(root, name), 'utf8') }));
-
   it('scans the whole repository, not a list of folders', () => {
     expect(scanned.length).toBeGreaterThan(300);
     const names = scanned.map((file) => file.name);
@@ -121,63 +137,83 @@ describe('no code path can start a conversion at Autodesk', { timeout: 60_000 },
       'packages/connectors/core/src/index.ts',
       'packages/shared/src/schemas/bim.ts',
       'db/src/index.ts',
+      'infra/main.bicep',
       'scripts/dev-local.mjs',
+      '.github/workflows/deploy-prod.yml',
       'docker-compose.yml',
       '.env.example',
     ]) {
       expect(names, name).toContain(name);
     }
+    // Only the root folders that are not code are left out, and nothing that is installed or built is read.
+    expect(all.some((name) => name.startsWith('docs/'))).toBe(false);
+    expect(all.some((name) => /(^|\/)(node_modules|dist)\//.test(name))).toBe(false);
+    // The kinds of file a template or a module can be.
+    for (const name of ['infra/x.bicepparam', 'apps/api/src/x.mts', 'apps/api/src/x.cts']) {
+      expect(CODE.test(name), name).toBe(true);
+    }
   });
 
   it('the patterns see what they are for', () => {
-    const hit = (text: string): string[] =>
-      FORBIDDEN.filter(([, pattern]) => pattern.test(text)).map(([what]) => what);
+    const hit = (text: string): string[] => problemsOf('apps/api/src/x.ts', text);
     expect(hit("post('/modelderivative/v2/designdata/job')")).toEqual([
       'a Model Derivative job address',
     ]);
     expect(hit("headers['x-ads-force'] = 'true'")).toEqual(['a job option']);
     expect(hit("scope: 'data:read data:write'")).toEqual(['a write scope']);
+    expect(hit("scope: 'user-profile:write'")).toEqual(['a write scope']);
+    expect(hit("scope: 'user:write'")).toEqual(['a write scope']);
     expect(hit('`${bucket}/objects/${key}/signeds3upload`')).toEqual(['an upload address']);
+    for (const host of [
+      'https://developer.api.autodesk.com/x',
+      'https://cdn.derivative.autodesk.com/x',
+      'https://docs.b360.autodesk.com/x',
+      'https://a360.autodesk360.com/x',
+      'https://docs.bim360.com/x',
+    ]) {
+      expect(hit(`const a = '${host}';`), host).toEqual(['an Autodesk host']);
+    }
     // What Nexus does use is not caught.
     expect(hit("scope: 'data:read viewables:read'")).toEqual([]);
     expect(hit('/modelderivative/v2/designdata/${urn}/manifest')).toEqual([]);
     expect(hit('apps/worker/src/jobs/bim-source-sync/bim-source-sync.job.ts')).toEqual([]);
-    expect(AUTODESK_HOST.test('https://developer.api.autodesk.com/x')).toBe(true);
-    expect(AUTODESK_HOST.test('https://cdn.derivative.autodesk.com/x')).toBe(true);
-    expect(AUTODESK_HOST.test('@nexus/connectors-autodesk-forma')).toBe(false);
-    expect(AUTODESK_HOST.test('AUTODESK_CLIENT_ID')).toBe(false);
+    expect(hit("import { x } from '@nexus/connectors-autodesk-forma/sign-in';")).toEqual([]);
+    expect(hit('AUTODESK_CLIENT_ID')).toEqual([]);
+    // The connector's source may name a host, and still no job address.
+    const connector = 'packages/connectors/autodesk-forma/src/endpoints.ts';
+    expect(problemsOf(connector, "'https://developer.api.autodesk.com'")).toEqual([]);
+    expect(problemsOf(connector, "'/modelderivative/v2/designdata/job'")).toEqual([
+      'a Model Derivative job address',
+    ]);
   });
 
-  it('an Autodesk host is named in the connector source only', () => {
-    const named = scanned.filter((file) => AUTODESK_HOST.test(file.text)).map((file) => file.name);
-    // The connector does name them: the scan sees the real thing.
-    expect(named.filter(HOST_ALLOWED).length).toBeGreaterThan(0);
-    expect(named.filter((name) => !HOST_ALLOWED(name))).toEqual([]);
-  });
-
-  it('nothing names a job address, an upload address, a write scope or a job option, the connector included', () => {
+  it('an Autodesk host is named in the connector source only, and nothing names a job address, an upload address, a write scope or a job option', () => {
+    // The connector does name the hosts: the scan sees the real thing.
+    expect(
+      scanned.filter((file) => HOST_ALLOWED(file.name) && AUTODESK_HOST.test(file.text)).length,
+    ).toBeGreaterThan(0);
     const found = scanned.flatMap((file) =>
-      FORBIDDEN.filter(([, pattern]) => pattern.test(file.text)).map(
-        ([what]) => `${file.name}: ${what}`,
-      ),
+      problemsOf(file.name, file.text).map((what) => `${file.name}: ${what}`),
     );
     expect(found).toEqual([]);
   });
 
-  it('no package depends on an Autodesk SDK', () => {
-    const manifests = scanned.filter((file) => /(^|\/)package\.json$/.test(file.name));
+  it('no package depends on an Autodesk SDK, the excepted tooling included', () => {
+    expect(isAutodeskSdk('@aps_sdk/model-derivative')).toBe(true);
+    expect(isAutodeskSdk('forge-apis')).toBe(true);
+    expect(isAutodeskSdk('aps-sdk-node')).toBe(true);
+    expect(isAutodeskSdk('@autodesk/something')).toBe(true);
+    expect(isAutodeskSdk('@nexus/connectors-autodesk-forma')).toBe(false);
+    expect(isAutodeskSdk('fastify')).toBe(false);
+
+    const manifests = all.filter((name) => /(^|\/)package\.json$/.test(name));
     expect(manifests.length).toBeGreaterThan(8);
     const found: string[] = [];
-    for (const file of manifests) {
-      const pkg = JSON.parse(file.text) as Record<string, Record<string, string> | undefined>;
-      for (const group of [
-        'dependencies',
-        'devDependencies',
-        'optionalDependencies',
-        'peerDependencies',
-      ]) {
-        for (const name of Object.keys(pkg[group] ?? {})) {
-          if (SDK.test(name)) found.push(`${file.name}: ${name}`);
+    for (const name of manifests) {
+      const pkg = JSON.parse(read(name)) as Manifest;
+      for (const group of DEPENDENCY_GROUPS) {
+        for (const dependency of Object.keys(pkg[group] ?? {})) {
+          if (isAutodeskSdk(dependency)) found.push(`${name}: ${dependency}`);
         }
       }
     }
@@ -187,27 +223,83 @@ describe('no code path can start a conversion at Autodesk', { timeout: 60_000 },
 
 /**
  * Q621: the excepted tooling can never become part of what runs. These tests read the tests too (a test that
- * imported the tooling would run its code in CI), so they use every file of the workspace, not `scanned`.
+ * imported the tooling would run its code in CI), so they use every file, not `scanned`.
  */
 describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_000 }, () => {
-  const all = files(root).map(rel);
-  const read = (name: string): string => readFileSync(join(root, name), 'utf8');
+  const NAME = 'model-bench';
+  /** Where what runs, ships and deploys lives. */
+  const SHIPS = /^(apps|packages|db|infra|\.github)\//;
+  const isDockerfile = (name: string): boolean => /(^|\/)Dockerfile[^/]*$/.test(name);
+  /** A quoted text that reaches into the tools folder: `../../tools/x`, `tools/x`, `/repo/tools/…`. */
+  const INTO_TOOLS = /['"`]([^'"`\n]*\/)?tools\/[^'"`\n]*['"`]/;
+  /**
+   * Files that name the folder to keep it out: this file, and the lint boundary test (a made-up `tools/…` path).
+   * When P2-60's own CI workflow for the bench lives in `.github/`, it is listed here, alone, with that reason.
+   */
+  const KEEPERS = new Set([
+    'packages/config/test/no-conversion.guard.test.ts',
+    'packages/config/test/boundaries.test.ts',
+  ]);
 
-  it('the exception is one exact folder', () => {
-    expect(isExcepted('tools/model-bench/src/aps.ts')).toBe(true);
-    expect(isExcepted('tools/other/aps.ts')).toBe(false);
-    expect(isExcepted('tools/model-bench-2/aps.ts')).toBe(false);
-    expect(isExcepted('apps/api/src/tools/model-bench/aps.ts')).toBe(false);
-    expect(isExcepted('packages/tools/model-bench/aps.ts')).toBe(false);
+  it('the exception is one exact folder: a sibling path or a folder of the same name elsewhere still fails', () => {
+    const orders =
+      "await fetch('https://developer.api.autodesk.com/modelderivative/v2/designdata/job', { method: 'POST' });";
+    expect(problemsOf('tools/model-bench/src/aps.ts', orders)).toEqual([]);
+    for (const name of [
+      'tools/other/x.ts',
+      'tools/model-bench-2/aps.ts',
+      'tools/x.ts',
+      'apps/api/src/tools/model-bench/aps.ts',
+      'packages/tools/model-bench/aps.ts',
+      'scripts/model-bench/aps.ts',
+    ]) {
+      expect(problemsOf(name, orders), name).toEqual([
+        'a Model Derivative job address',
+        'an Autodesk host',
+      ]);
+    }
   });
 
-  it('the pattern sees every way of reaching into the tools folder', () => {
+  it('the tools folder is not a package of the workspace', () => {
+    // The list entries of the file (`  - apps/*`): the package globs.
+    const workspace = read('pnpm-workspace.yaml');
+    const entries = [...workspace.matchAll(/^\s+-\s+['"]?([^'"\s#]+)['"]?\s*$/gm)].map((m) => m[1]);
+    expect(entries).toEqual(expect.arrayContaining(['apps/*', 'packages/*']));
+    expect(
+      entries.filter((entry) => /(^|\/)tools(\/|$)|^\*\*?$|^\.\/?\*?$/.test(entry ?? '')),
+    ).toEqual([]);
+  });
+
+  it('no image takes the tools folder in: it is in .dockerignore, and no Dockerfile names it', () => {
+    // Every Dockerfile copies the repository (`COPY . .`), so the ignore list is what keeps a folder out.
+    const ignored = read('.dockerignore').split(/\r?\n/);
+    expect(ignored).toContain('tools');
+    // And nothing in the list brings it back.
+    expect(ignored.filter((line) => /^!.*tools/.test(line))).toEqual([]);
+    const dockerfiles = all.filter(isDockerfile);
+    expect(dockerfiles.length).toBeGreaterThanOrEqual(3);
+    expect(dockerfiles.filter((name) => /\btools\b/.test(read(name)))).toEqual([]);
+  });
+
+  it('its name is nowhere in the apps, the packages, the database, the templates, the workflows or a Dockerfile', () => {
+    const where = all.filter((name) => SHIPS.test(name) || isDockerfile(name));
+    expect(where.length).toBeGreaterThan(500);
+    expect(where).toEqual(
+      expect.arrayContaining([
+        '.github/workflows/ci.yml',
+        'infra/main.bicep',
+        'apps/api/Dockerfile',
+      ]),
+    );
+    const naming = where.filter((name) => !KEEPERS.has(name) && read(name).includes(NAME));
+    expect(naming).toEqual([]);
+  });
+
+  it('no file of an app or a package imports from the tools folder, and none depends on it', () => {
     for (const text of [
       "import { x } from '../../tools/model-bench/src/aps.js';",
       "import { x } from '../../../tools/other/x.js';",
       'const p = await import(`${root}/tools/model-bench/index.js`);',
-      '"model-bench": "workspace:*"',
-      '"@nexus/model-bench": "link:../../tools/model-bench"',
       "require('tools/x')",
     ]) {
       expect(INTO_TOOLS.test(text), text).toBe(true);
@@ -219,33 +311,16 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
     ]) {
       expect(INTO_TOOLS.test(text), text).toBe(false);
     }
-  });
+    const shipped = all.filter((name) => /^(apps|packages|db)\//.test(name) && CODE.test(name));
+    expect(shipped.filter((name) => !KEEPERS.has(name) && INTO_TOOLS.test(read(name)))).toEqual([]);
 
-  it('no file of an app or a package imports from tools, and none depends on model-bench', () => {
-    const shipped = all.filter((name) => SHIPS.test(name) && CODE.test(name));
-    expect(shipped.length).toBeGreaterThan(500);
-    // This file and the lint boundary test name the folder to keep it out.
-    const keepers = new Set([
-      'packages/config/test/no-conversion.guard.test.ts',
-      'packages/config/test/boundaries.test.ts',
-    ]);
-    const found = shipped.filter((name) => !keepers.has(name) && INTO_TOOLS.test(read(name)));
-    expect(found).toEqual([]);
-
-    const manifests = shipped.filter((name) => /(^|\/)package\.json$/.test(name));
-    expect(manifests.length).toBeGreaterThan(8);
     const depends: string[] = [];
-    for (const name of manifests) {
-      const pkg = JSON.parse(read(name)) as Record<string, Record<string, string> | undefined>;
-      for (const group of [
-        'dependencies',
-        'devDependencies',
-        'optionalDependencies',
-        'peerDependencies',
-      ]) {
-        for (const [dep, version] of Object.entries(pkg[group] ?? {})) {
-          if (/model-bench/.test(dep) || /(^|[:/])tools\//.test(version)) {
-            depends.push(`${name}: ${dep}`);
+    for (const name of shipped.filter((file) => /(^|\/)package\.json$/.test(file))) {
+      const pkg = JSON.parse(read(name)) as Manifest;
+      for (const group of DEPENDENCY_GROUPS) {
+        for (const [dependency, version] of Object.entries(pkg[group] ?? {})) {
+          if (dependency.includes(NAME) || /(^|[:/])tools\//.test(version)) {
+            depends.push(`${name}: ${dependency}`);
           }
         }
       }
@@ -253,26 +328,13 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
     expect(depends).toEqual([]);
   });
 
-  it('no image takes the tools folder in: it is in .dockerignore, and no Dockerfile names it', () => {
-    // Every Dockerfile copies the repository (`COPY . .`), so the ignore list is what keeps a folder out.
-    const ignored = read('.dockerignore').split(/\r?\n/);
-    expect(ignored).toContain('tools');
-    // And nothing later in the list brings it back.
-    expect(ignored.filter((line) => /^!.*tools/.test(line))).toEqual([]);
-    const dockerfiles = all.filter((name) => /(^|\/)Dockerfile[^/]*$/.test(name));
-    expect(dockerfiles.length).toBeGreaterThanOrEqual(3);
-    expect(dockerfiles.filter((name) => /\btools\b/.test(read(name)))).toEqual([]);
-  });
-
-  it('no workflow that builds or deploys names the tools folder', () => {
-    // All of them: CI, the web build, the release and the two deploys.
-    const workflows = readdirSync(join(root, '.github/workflows')).filter((name) =>
-      /\.ya?ml$/.test(name),
-    );
-    expect(workflows).toEqual(expect.arrayContaining(['deploy-dev.yml', 'deploy-prod.yml']));
-    const naming = workflows.filter((name) =>
-      /tools\/|model-bench/.test(read(`.github/workflows/${name}`)),
-    );
+  it('the tooling never names the Autodesk variables of Nexus: it has its own (APS_*)', () => {
+    // The service account of Nexus is for Nexus. A bench that read `AUTODESK_*` would order conversions with it.
+    const NEXUS_VARIABLE = /\bAUTODESK_[A-Z0-9_]+/;
+    expect(NEXUS_VARIABLE.test('process.env.AUTODESK_CLIENT_SECRET')).toBe(true);
+    expect(NEXUS_VARIABLE.test('process.env.APS_CLIENT_SECRET')).toBe(false);
+    // No file yet until P2-60 lands; the rule holds from its first file on.
+    const naming = all.filter((name) => isExcepted(name) && NEXUS_VARIABLE.test(read(name)));
     expect(naming).toEqual([]);
   });
 });

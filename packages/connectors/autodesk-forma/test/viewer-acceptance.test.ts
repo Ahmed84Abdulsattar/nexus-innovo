@@ -7,7 +7,7 @@ import {
   AUTODESK_SHAPED_MANIFEST_NOT_FOUND,
   type AutodeskManifestNode,
 } from '@nexus/connectors-core/testing';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { AUTODESK_TOKEN_URL } from '../src/endpoints.js';
 import { fakeAutodesk, makeConnector, type FakeAutodesk } from './fake-autodesk.js';
 
@@ -183,13 +183,12 @@ describe('the viewer fixtures through the connector (P2-40 part 2)', () => {
       ['GET', 'manifest'],
     ]);
   });
+});
 
-  it('in all four states together, the only request that is not a GET is the token exchange', () => {
-    expect(fakes).toHaveLength(4);
-    const notGet = fakes.flatMap((fake) => fake.calls).filter((c) => c.method !== 'GET');
-    expect(notGet.length).toBeGreaterThanOrEqual(4);
-    expect(new Set(notGet.map((c) => `${c.method} ${c.url}`))).toEqual(
-      new Set([`POST ${AUTODESK_TOKEN_URL}`]),
-    );
-  });
+// After every test of the file that ran (also when only some were chosen with -t): in all states together, the
+// only request that is not a GET is the token exchange.
+afterAll(() => {
+  const notGet = fakes.flatMap((fake) => fake.calls).filter((c) => c.method !== 'GET');
+  for (const call of notGet)
+    expect(`${call.method} ${call.url}`).toBe(`POST ${AUTODESK_TOKEN_URL}`);
 });
