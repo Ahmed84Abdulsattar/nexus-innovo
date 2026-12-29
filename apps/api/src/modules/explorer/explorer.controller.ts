@@ -9,6 +9,7 @@ import {
   NotFoundException,
   Param,
   Post,
+  Res,
   StreamableFile,
 } from '@nestjs/common';
 import { ApiProduces, ApiResponse, ApiTags } from '@nestjs/swagger';
@@ -38,6 +39,12 @@ const NOT_FOUND = {
   description: "An asset is unknown or out of the caller's project scope.",
   content: { [PROBLEM_JSON]: { schema: { $ref: '#/components/schemas/ProblemDetails' } } },
 } as const;
+
+/** What the export needs of Node's response: whether the client has left, and when the response is closed. */
+interface ClosingResponse {
+  destroyed: boolean;
+  once(event: 'close', listener: () => void): unknown;
+}
 
 /**
  * The data explorer (S7-01, R-50): any asset, any parameter DATOMS sends, a time range, min / avg / max
@@ -97,6 +104,7 @@ export class ExplorerController {
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() context: AuditContext,
     @Body() body: ExplorerQueryDto,
+    @Res({ passthrough: true }) reply: { raw: ClosingResponse },
   ): Promise<StreamableFile> {
     if (!(await this.service.exportEnabled())) {
       throw new ForbiddenException('CSV export is turned off.');
@@ -107,8 +115,12 @@ export class ExplorerController {
       const { lines } = await this.service.exportCsv(auth.access, body, context);
       const day = new Date().toISOString().slice(0, 10);
       const stream = Readable.from(lines, { objectMode: false });
-      // The rows stay in memory until the response has been sent.
-      stream.once('close', release);
+      // The rows stay in memory until the response has been sent, so the slot is held until the response is closed
+      // (sent whole, or the client left), not until the rows have been read: with compression the compressor reads
+      // them all long before the last byte is on the wire (P2-COMPRESS). A client that has left already gives no
+      // further 'close'; the stream is then closed as soon as it is handed over, and that frees the slot.
+      if (reply.raw.destroyed) stream.once('close', release);
+      else reply.raw.once('close', release);
       return new StreamableFile(stream, {
         type: 'text/csv; charset=utf-8',
         disposition: `attachment; filename="nexus-explorer-${day}.csv"`,

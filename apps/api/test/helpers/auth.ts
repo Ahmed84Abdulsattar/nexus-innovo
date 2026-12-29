@@ -1,5 +1,15 @@
 import 'reflect-metadata';
-import { Body, Controller, Get, Module, Param, Post, Query, SetMetadata } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Module,
+  Param,
+  Post,
+  Query,
+  SetMetadata,
+  type Type,
+} from '@nestjs/common';
 import { type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
 import { cursorPageQuerySchema } from '@nexus/shared';
@@ -283,6 +293,8 @@ export interface TestApp {
 export async function createTestApp(
   options: {
     withTestRoutes?: boolean;
+    /** More modules with routes that exist only in one test file. */
+    extraModules?: Type<unknown>[];
     /** Extra public keys published in the JWKS (other algorithms). */
     extraKeys?: TestKeys[];
     /** Replaces the local JWKS, e.g. createKeyResolver(url) against a test server. */
@@ -295,7 +307,11 @@ export async function createTestApp(
   const keys = await makeKeys();
   const config = loadConfig({ ...TEST_ENV, ...options.env });
   const moduleRef = await Test.createTestingModule({
-    imports: options.withTestRoutes ? [AppModule, TestRoutesModule] : [AppModule],
+    imports: [
+      AppModule,
+      ...(options.withTestRoutes ? [TestRoutesModule] : []),
+      ...(options.extraModules ?? []),
+    ],
   })
     .overrideProvider(APP_CONFIG)
     .useValue(config)
