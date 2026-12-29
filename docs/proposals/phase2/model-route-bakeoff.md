@@ -141,51 +141,81 @@ Source: `github.com/buildingsmart-community/Community-Sample-Test-Files`, folder
 
 ## 6. The numbers so far
 
-Route B only, from the CI job `model-bench / measure` of 2026-12-28 (run 2026-12-28 06:05 UTC): Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GB, Linux, Node v22.24.0, Chromium 156.0.8078.4 headless. **WebGL was drawn in software** (`SwiftShader`), because the runner has no GPU. 60 runs, none failed.
+**Route B only, with the method of section 3** (after the review), from the CI job `model-bench / measure` of 2026-12-29 (07:46 UTC, commit `7ae985c`): Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GB, Linux, Node v22.24.0, Chromium 156.0.8078.4 headless. **WebGL was drawn in software** (`SwiftShader`), because the runner has no GPU. 60 runs (5 cold and 5 warm per case, not the 10 of a decision run), none failed, and every one has all its screen numbers. The numbers of the first version of the harness (2026-12-28) are no longer here: they were taken another way and do not compare.
 
 ### 6.1 The one-time conversion (IFC to Fragments, `IfcImporter` in Node, one process per model)
 
-| Model | IFC in | Fragments out | Out / in | Conversion | Floor list | Peak memory |
-|---|---|---|---|---|---|---|
-| `duplex-a` | 2.27 MB | 243 kB | 10.4 % | 716 ms | 28 ms | 249.04 MB |
-| `clinic-architectural` | 12.40 MB | 1.45 MB | 11.7 % | 2224 ms | 101 ms | 345.84 MB |
-| `clinic-plumbing` | 53.25 MB | 5.39 MB | 10.1 % | 7076 ms | 401 ms | 680.04 MB |
+| Model | IFC in | Fragments out | Out / in | Conversion | Floor list | Peak memory | Version (SHA-256, first 16) |
+|---|---|---|---|---|---|---|---|
+| `duplex-a` | 2.27 MB | 243 kB | 10.4 % | 688 ms | 26 ms | 238.06 MB | `325b33079106c56d` |
+| `clinic-architectural` | 12.40 MB | 1.45 MB | 11.7 % | 2182 ms | 97 ms | 336.95 MB | `0333e49720f1161b` |
+| `clinic-plumbing` | 53.25 MB | 5.39 MB | 10.1 % | 6877 ms | 391 ms | 706.08 MB | `30465c736469b1ca` |
 
-### 6.2 Opening and using the model (median / 95th percentile of 5 runs)
+The version hashes are the same as in the CI run of the day before, on another machine: the conversion is deterministic.
 
-| Model | Profile | Cache | First geometry | Model loaded | Floor cut, viewer work | Bytes, model | Bytes, viewer code | JS heap, page | JS heap, workers | Orbit FPS (software) |
-|---|---|---|---|---|---|---|---|---|---|---|
-| `duplex-a` | laptop | cold | 429 ms / 660 ms | 548 ms / 745 ms | 1272 ms / 1322 ms | 244 kB | 480 kB | 8.31 MB | 3.34 MB | 28.1 / 28.4 |
-| `duplex-a` | laptop | warm | 428 ms / 443 ms | 554 ms / 570 ms | 1291 ms / 1338 ms | 0 kB | 0 kB | 8.30 MB | 3.34 MB | 27.9 / 28.6 |
-| `duplex-a` | mid-phone | cold | 2014 ms / 2021 ms | 2091 ms / 2098 ms | 548 ms / 607 ms | 244 kB | 480 kB | 8.20 MB | 3.34 MB | 32.0 / 32.2 |
-| `duplex-a` | mid-phone | warm | 890 ms / 952 ms | 972 ms / 1017 ms | 553 ms / 559 ms | 0 kB | 0 kB | 8.20 MB | 3.34 MB | 31.9 / 32.2 |
-| `clinic-architectural` | laptop | cold | 621 ms / 652 ms | 713 ms / 734 ms | 974 ms / 1030 ms | 1.46 MB | 480 kB | 8.30 MB | 7.94 MB | 9.9 / 10.4 |
-| `clinic-architectural` | laptop | warm | 611 ms / 642 ms | 692 ms / 711 ms | 853 ms / 997 ms | 0 kB | 0 kB | 8.31 MB | 7.94 MB | 9.9 / 10.4 |
-| `clinic-architectural` | mid-phone | cold | 3258 ms / 3299 ms | 3359 ms / 3402 ms | 1168 ms / 1224 ms | 1.46 MB | 480 kB | 8.31 MB | 7.88 MB | 9.7 / 9.8 |
-| `clinic-architectural` | mid-phone | warm | 1004 ms / 1046 ms | 1142 ms / 1190 ms | 1204 ms / 1320 ms | 0 kB | 0 kB | 8.32 MB | 7.87 MB | 9.6 / 9.9 |
-| `clinic-plumbing` | laptop | cold | 900 ms / 930 ms | 923 ms / 938 ms | 1151 ms / 1225 ms | 5.40 MB | 480 kB | 7.91 MB | 15.87 MB | 9.0 / 9.4 |
-| `clinic-plumbing` | laptop | warm | 892 ms / 918 ms | 917 ms / 936 ms | 1152 ms / 1293 ms | 0 kB | 0 kB | 7.92 MB | 15.86 MB | 9.1 / 9.4 |
-| `clinic-plumbing` | mid-phone | cold | 7264 ms / 7346 ms | 7364 ms / 7398 ms | 1244 ms / 1347 ms | 5.40 MB | 480 kB | 7.89 MB | 15.50 MB | 9.3 / 9.6 |
-| `clinic-plumbing` | mid-phone | warm | 1366 ms / 1401 ms | 1390 ms / 1412 ms | 1198 ms / 1248 ms | 0 kB | 0 kB | 7.89 MB | 15.49 MB | 9.4 / 9.6 |
+### 6.2 Opening and using the model (median / slowest of 5 runs)
 
-The floor that was cut: `duplex-a`: storey 1, 80 elements lifted; `clinic-architectural`: storey 1, 673 elements lifted; `clinic-plumbing`: storey 1, 1397 elements lifted.
+| Model | Profile | Cache | **First geometry** (screen) | **Model drawn** (screen) | **Floor cut** (screen, no animation) | **Bytes down** (proxy) | Cut with the lift, viewer work | Orbit FPS (software) |
+|---|---|---|---|---|---|---|---|---|
+| `duplex-a` | laptop | cold | 892 / 925 ms | 925 / 958 ms | 149 / 327 ms | 853 kB | 437 / 560 ms | 31.2 |
+| `duplex-a` | laptop | warm | 597 / 603 ms | 703 / 719 ms | 226 / 256 ms | 0 kB | 475 / 637 ms | 30.9 |
+| `duplex-a` | mid-phone | cold | 2802 / 2825 ms | 3375 / 3390 ms | 287 / 358 ms | 853 kB | 470 / 507 ms | 33.2 |
+| `duplex-a` | mid-phone | warm | 1131 / 1137 ms | 1725 / 1748 ms | 312 / 391 ms | 0 kB | 471 / 528 ms | 32.8 |
+| `clinic-architectural` | laptop | cold | 1418 / 1422 ms | 1588 / 1591 ms | 785 / 1132 ms | 2.05 MB | 970 / 1273 ms | 11.5 |
+| `clinic-architectural` | laptop | warm | 819 / 831 ms | 1664 / 1810 ms | 952 / 1234 ms | 0 kB | 869 / 1166 ms | 11.4 |
+| `clinic-architectural` | mid-phone | cold | 4170 / 4194 ms | 5070 / 5097 ms | 806 / 1034 ms | 2.05 MB | 793 / 1171 ms | 10.9 |
+| `clinic-architectural` | mid-phone | warm | 1374 / 1394 ms | 2277 / 2341 ms | 833 / 1121 ms | 0 kB | 963 / 1065 ms | 10.7 |
+| `clinic-plumbing` | laptop | cold | 2421 / 2498 ms | 2521 / 2582 ms | 1138 / 1580 ms | 6.00 MB | 1042 / 1350 ms | 10.8 |
+| `clinic-plumbing` | laptop | warm | 1272 / 1339 ms | 1322 / 1406 ms | 965 / 1078 ms | 0 kB | 1068 / 1205 ms | 11.0 |
+| `clinic-plumbing` | mid-phone | cold | 8211 / 8254 ms | 9004 / 9034 ms | 825 / 910 ms | 6.00 MB | 1147 / 1371 ms | 10.4 |
+| `clinic-plumbing` | mid-phone | warm | 1681 / 1734 ms | 2565 / 2717 ms | 630 / 832 ms | 0 kB | 946 / 1109 ms | 10.0 |
 
-Sizes are in binary units (1 MB = 1,048,576 bytes). A warm run's 0 kB is measured: the model and the code came from the browser's cache.
+The floor that was cut: `duplex-a`: Level 1 (number 1); `clinic-architectural`: First Floor (number 1); `clinic-plumbing`: Level 1 (number 1). Sizes are in binary units (1 MB = 1,048,576 bytes). The bytes are everything that crossed the link: the model, the viewer code (480 kB), the page, and the TLS and HTTP framing. A warm run's 0 kB is measured (about 0.4 kB of revalidation): the model and the code came from the browser's cache.
 
-### 6.3 What these numbers say, and what they do not
+### 6.3 Memory after load (cold runs, median)
+
+| Model | Profile | Renderer processes | GPU process | JS heap, page | Buffers, page | JS heap, workers | Buffers, workers |
+|---|---|---|---|---|---|---|---|
+| `duplex-a` | laptop | 158.75 MB | 199.86 MB | 8.03 MB | 2.76 MB | 3.37 MB | 1.82 MB |
+| `duplex-a` | mid-phone | 158.88 MB | 158.90 MB | 8.24 MB | 2.77 MB | 3.36 MB | 1.82 MB |
+| `clinic-architectural` | laptop | 183.09 MB | 208.57 MB | 8.22 MB | 3.73 MB | 7.97 MB | 9.16 MB |
+| `clinic-architectural` | mid-phone | 182.29 MB | 164.18 MB | 8.25 MB | 3.45 MB | 7.86 MB | 8.70 MB |
+| `clinic-plumbing` | laptop | 223.16 MB | 199.31 MB | 7.99 MB | 2.94 MB | 15.67 MB | 22.76 MB |
+| `clinic-plumbing` | mid-phone | 223.13 MB | 153.14 MB | 8.00 MB | 2.80 MB | 15.49 MB | 22.35 MB |
+
+### 6.4 The screen against the viewer's own signals (medians)
+
+| Model | Profile | Cache | First geometry: screen / viewer | Drawn: screen / viewer "loaded" | Cut: screen / viewer |
+|---|---|---|---|---|---|
+| `duplex-a` | laptop | cold | 892 / 889 ms | 925 / 909 ms | 149 / 223 ms |
+| `duplex-a` | laptop | warm | 597 / 590 ms | 703 / 687 ms | 226 / 248 ms |
+| `duplex-a` | mid-phone | cold | 2802 / 2796 ms | 3375 / 2892 ms | 287 / 264 ms |
+| `duplex-a` | mid-phone | warm | 1131 / 1118 ms | 1725 / 1348 ms | 312 / 260 ms |
+| `clinic-architectural` | laptop | cold | 1418 / 1412 ms | 1588 / 1555 ms | 785 / 588 ms |
+| `clinic-architectural` | laptop | warm | 819 / 812 ms | 1664 / 1003 ms | 952 / 475 ms |
+| `clinic-architectural` | mid-phone | cold | 4170 / 4173 ms | 5070 / 4303 ms | 806 / 604 ms |
+| `clinic-architectural` | mid-phone | warm | 1374 / 1371 ms | 2277 / 1477 ms | 833 / 587 ms |
+| `clinic-plumbing` | laptop | cold | 2421 / 2407 ms | 2521 / 2487 ms | 1138 / 553 ms |
+| `clinic-plumbing` | laptop | warm | 1272 / 1274 ms | 1322 / 1288 ms | 965 / 439 ms |
+| `clinic-plumbing` | mid-phone | cold | 8211 / 8241 ms | 9004 / 8244 ms | 825 / 403 ms |
+| `clinic-plumbing` | mid-phone | warm | 1681 / 1679 ms | 2565 / 1715 ms | 630 / 412 ms |
+
+### 6.5 What these numbers say, and what they do not
 
 - **They are route B alone. Nothing here compares the routes.** Route A has no number yet.
+- **The pixel check earns its place.** First geometry agrees with the viewer's own signal to a few milliseconds. But the picture is finished later than the viewer says "loaded" (by up to 0.8 s on the phone profile), and **on the two larger samples the floor cut is on the screen 0.2 to 0.6 s after the viewer says it is done**. A comparison on the viewers' own signals would have favoured whichever viewer reports earlier.
+- **The CPU slowdown check:** the page ran 4.08× slower, a worker 1.0×. Chromium refused to slow the worker. So the mid phone rows flatter a viewer that works in workers (section 4, note 7).
 - **The Fragments file is about a tenth of the IFC** (10 to 12 %), and it holds the geometry and the properties.
-- **The conversion is short and needs little memory at these sizes:** 7 s and 680 MB for the 53 MB file, on a 4-core CI machine. Memory grows more slowly than the file. How this scales to a tower of several hundred MB is not measured.
-- **On the slow network the download is nearly the whole time to open.** 5.4 MB at 9 Mbit/s is about 5 s of the 7.4 s for `clinic-plumbing`; the 480 kB of viewer code is about half a second of every cold load. From the cache, the same model opens in 1.4 s.
-- **First geometry and "loaded" are close together.** The page fetches the whole Fragments file before it shows anything, so nothing appears while it downloads. A streaming viewer may show a first picture earlier on a slow link; that is exactly what the decision run must compare (Q557 puts first geometry second for this reason).
-- **The floor cut costs about 0.5 to 1.3 s of viewer work on top of the 600 ms lift,** most of it making and showing the temporary model that is lifted. Without the lift (`--anim 0`) the cut is only a clipping plane and a visibility change. In CI this work is bound by software drawing, which is why the smaller phone viewport is sometimes faster than the "laptop": **these cut times and every frame rate here say nothing about a real GPU.**
-- **Memory:** the model lives in the viewer's workers (3 to 16 MB of JS heap here), not in the page (8 MB, constant). GPU memory is not measured.
-- **The "loaded" mark is not early:** the number of drawn tiles is the same at "loaded" and after the storeys were read, in all 60 runs.
+- **The conversion is short and needs little memory at these sizes:** 7 s and 706 MB for the 53 MB file, on a 4-core CI machine. How this scales to a tower of several hundred MB is not measured.
+- **On the slow link the download is most of the time to open.** 6.0 MB at 9 Mbit/s is about 5.3 s of the 8.2 s for `clinic-plumbing`. From the cache the same model shows in 1.7 s. On the laptop link (50 Mbit/s) the same cold load takes 2.4 s: before the review this profile had no link at all and showed 0.9 s.
+- **Nothing appears while the file downloads.** The page fetches the whole Fragments file before it shows anything. A streaming viewer may show a first picture earlier on a slow link; that is what the decision run must compare (Q557 puts first geometry second for this reason).
+- **The floor cut with no animation takes 0.15 to 1.1 s on the screen here**, and the cut with the lift costs 0.4 to 1.1 s of viewer work on top of its 600 ms animation. In CI all of this is bound by software drawing (10 frames a second on the larger samples): **these cut times and every frame rate here say nothing about a real GPU.**
+- **Memory:** the model's data lives in the viewer's workers (3 to 16 MB of JS heap and 2 to 23 MB of buffers), not in the page (8 MB of heap, constant). The renderer processes hold 159 to 223 MB in all. The GPU process number is software drawing's and means nothing for a real GPU.
+- **The recording needed the flush of section 3.1 in every one of the 60 runs.** In software drawing the browser regularly holds frames back; the frames' own times are used, so the numbers stand, but a first run on a real GPU should confirm that the note "held recorded frames back" becomes rare there.
 
-### 6.4 Route A
+### 6.6 Route A
 
-Not measured. `aps:prepare` passes its tests against a fake Autodesk (the token, the bucket, the signed upload, one job, the manifest, the regions, no secret in any error). The viewer page has never met Autodesk (Q559).
+Not measured. `aps:prepare` and `aps:ifc-export` pass their tests against a fake Autodesk (the token and its re-issue, the bucket, the paged signed upload, one job, the forced retry, the manifest, the regions, the time limits, the download, no secret in any error). The viewer page has never met Autodesk (Q559).
 
 ## 7. Decision inputs beside the timings
 

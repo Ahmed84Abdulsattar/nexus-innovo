@@ -7,7 +7,7 @@ name: model-bench
 # `secrets.` reference and must never get one.
 #
 # - smoke: on a pull request that touches the bench, when its code changes (opened, pushed to, reopened).
-#   It converts one small public sample, opens it in headless Chromium through the bench's proxy and over
+#   It runs the typecheck and the unit tests, converts two public samples, opens each in headless Chromium through the bench's proxy and over
 #   HTTPS, and checks the marks, the pixel check, the byte count and the CPU slowdown of workers. A few
 #   minutes. A label put on the pull request does not run it again.
 # - measure: by hand (workflow_dispatch), or on a pull request OF THIS REPOSITORY with the label
