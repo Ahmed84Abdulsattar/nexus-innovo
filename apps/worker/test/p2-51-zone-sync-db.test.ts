@@ -944,8 +944,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
       walk(plan[0]!.Plan);
       return found;
     };
-    const noZoneScan = (found: string[]) =>
-      expect(found.filter((s) => /^Seq Scan zone\b/.test(s))).toEqual([]);
+    const noZoneScan = (what: string, found: string[]) =>
+      expect(
+        found.filter((s) => /^Seq Scan zone\b/.test(s)),
+        `${what}: ${found.join('; ')}`,
+      ).toEqual([]);
 
     const someModel = (
       await rows<{ model: string; project: string }>(
@@ -958,12 +961,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
     const read = await scans(
       storedZonesQuery(db, { id: someModel.model, projectId: someModel.project }, keys).compile(),
     );
-    noZoneScan(read);
+    noZoneScan('storedZones', read);
     expect(read.join('\n')).toContain('zone_bim_model_idx');
 
-    for (const statement of retireOrphanStatements(new Date(clock))) {
-      const found = await scans(statement.compile(db));
-      noZoneScan(found);
+    for (const [index, statement] of retireOrphanStatements(new Date(clock)).entries()) {
+      noZoneScan(`retire statement ${index}`, await scans(statement.compile(db)));
     }
     // The net retires nothing here, and is quick.
     const started = Date.now();

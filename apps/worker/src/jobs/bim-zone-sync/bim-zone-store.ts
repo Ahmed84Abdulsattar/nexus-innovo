@@ -234,7 +234,9 @@ export class BimZoneStore {
     externalIds: readonly string[],
   ): Promise<StoredZone[]> {
     const rows = await this.tx((trx) => storedZonesQuery(trx, model, externalIds).execute());
-    return rows.map((r) => ({
+    // A zone of the model under one of the read keys comes from both parts: once is enough.
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return [...byId.values()].map((r) => ({
       id: r.id,
       projectId: r.project_id,
       externalId: r.external_id as string,
@@ -315,35 +317,41 @@ export class BimZoneStore {
 /** `core.zone.source_system` as a constant of the statement, so the partial index `zone_bim_model_idx` applies. */
 const BIM = sql.lit(ZONE_SOURCE_SYSTEM);
 
-/** The read of `storedZones`, on its own so its plan can be tested (EXPLAIN). */
+/**
+ * The read of `storedZones`, on its own so its plan can be tested (EXPLAIN). Two parts, each on its own index: the
+ * zones of the model in its project (`zone_bim_model_idx`), and the zones under the read keys (the unique key of
+ * `source_system` and `external_id`). As one `OR` the planner may not use both, and then reads every zone. A row in
+ * both parts comes twice; the caller keeps one.
+ */
 export function storedZonesQuery(
   db: Kysely<DB>,
   model: { id: string; projectId: string },
   externalIds: readonly string[],
 ) {
+  const columns = [
+    'id',
+    'project_id',
+    'external_id',
+    'level_id',
+    'name',
+    'kind',
+    'boundary',
+    'bim_ref',
+    'retired_at',
+  ] as const;
   return db
     .selectFrom('core.zone')
-    .select([
-      'id',
-      'project_id',
-      'external_id',
-      'level_id',
-      'name',
-      'kind',
-      'boundary',
-      'bim_ref',
-      'retired_at',
-    ])
+    .select(columns)
     .where('source_system', '=', BIM)
-    .where((eb) =>
-      eb.or([
-        eb.and([
-          eb('project_id', '=', model.projectId),
-          eb(sql<string>`bim_ref ->> 'modelId'`, '=', model.id),
-        ]),
+    .where('project_id', '=', model.projectId)
+    .where(sql<string>`bim_ref ->> 'modelId'`, '=', model.id)
+    .unionAll(
+      db
+        .selectFrom('core.zone')
+        .select(columns)
+        .where('source_system', '=', BIM)
         // One array parameter, whatever the number of rooms.
-        eb('external_id', '=', sql<string>`ANY(${sql.val([...externalIds])}::text[])`),
-      ]),
+        .where('external_id', '=', sql<string>`ANY(${sql.val([...externalIds])}::text[])`),
     );
 }
 
