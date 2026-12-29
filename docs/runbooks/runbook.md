@@ -505,7 +505,7 @@ A new DATOMS category, for example "Elevator", **appears by itself**. No code ch
 The five `AUTODESK_*` values (`docs/04`, `docs/07b` section 8.2) are read once, when a process starts.
 
 1. Add the new value as a new version of the secret (as for the DATOMS key, section 12 step 3). Never write the value in a ticket, a chat or a log.
-2. **Restart the API and the worker.** Until then both keep the old key and the tokens made with it, and model access (`POST /v1/projects/{id}/models/{id}/access`) answers 503 `model_host_unavailable` once Autodesk refuses the old key.
+2. **Restart the API and the worker.** Until then both keep the old key and the tokens made with it. Model access (`POST /v1/projects/{id}/models/{id}/access`) keeps answering 200 with the token it holds until that token is too old to hand out (at most about 45 minutes), and then answers 503 `model_host_unavailable`, because the next token is asked for with the old key. So it looks fine at first and fails later: that is why the restart is needed.
 3. Open a model in Nexus, then remove the old key at Autodesk.
 
 ## 13. Add a new data source (later phase)

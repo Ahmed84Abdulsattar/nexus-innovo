@@ -73,5 +73,7 @@ apps/web/e2e-nav
 .vscode
 infra
 docs
+# Hand-run tooling (tools/model-bench: the model speed test and the Autodesk spike). Never in an image (Q621)
+tools
 *.md
 docker-compose.yml
