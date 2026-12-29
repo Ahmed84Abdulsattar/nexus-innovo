@@ -81,6 +81,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     const url = (project: string, model: string): string =>
       `/v1/projects/${project}/models/${model}/access`;
 
+    /** Every request any test of this file made the API send to the fake Autodesk (P2-40 part 2). */
+    const sentToAutodesk: FakeAutodesk['calls'] = [];
+
     /** Everything the process wrote while a test ran: the Nest logger and the two streams. */
     const written: string[] = [];
     const expectNoSecretWritten = (): void => {
@@ -172,6 +175,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     afterEach(() => {
       // Every test: nothing that was written holds the token or a secret of the service account.
       expectNoSecretWritten();
+      sentToAutodesk.push(...autodesk.calls);
       vi.restoreAllMocks();
     });
 
@@ -529,6 +533,27 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect((await t.app.inject({ method: 'POST', url: url(A, alphaModel) })).statusCode).toBe(
             401,
           );
+        }
+      });
+    });
+
+    // Declared last, so it runs last: it looks at what every test above made the API send.
+    describe('no call of the route can start a conversion or write at Autodesk (P2-40 part 2)', () => {
+      it('whatever was asked of the route, the API sent Autodesk one kind of request: the token exchange for the viewer scope', () => {
+        // Many tests asked: 200s, 404s, 429s, 503s, a hanging Autodesk, a failing one.
+        expect(sentToAutodesk.length).toBeGreaterThan(5);
+        const kinds = new Set(
+          sentToAutodesk.map((call) => {
+            const address = new URL(call.url);
+            return `${call.method} ${address.pathname} scope=${call.form['scope']}`;
+          }),
+        );
+        expect([...kinds]).toEqual(['POST /authentication/v2/token scope=viewables:read']);
+        // Nothing of the caller's request goes into it: no model, no version, no project, no user.
+        for (const call of sentToAutodesk) {
+          expect(new URL(call.url).search).toBe('');
+          const sent = JSON.stringify(call.form);
+          for (const id of [A, B, alphaModel, bModel, alphaV2]) expect(sent).not.toContain(id);
         }
       });
     });
