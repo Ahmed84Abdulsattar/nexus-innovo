@@ -262,7 +262,12 @@ describe('import boundary rules', () => {
     const rules = async (filePath: string, code: string): Promise<string[]> => {
       const [result] = await eslint.lintText(code, { filePath: root + filePath });
       return (result?.messages ?? [])
-        .filter((m) => m.ruleId === 'no-restricted-imports' || m.ruleId === 'no-restricted-globals')
+        .filter(
+          (m) =>
+            m.ruleId === 'no-restricted-imports' ||
+            m.ruleId === 'no-restricted-globals' ||
+            m.ruleId === 'no-restricted-properties',
+        )
         .map((m) => `${m.ruleId}`);
     };
     const usesFetch = "export const r = await fetch('https://example.invalid');\n";
@@ -274,6 +279,15 @@ describe('import boundary rules', () => {
         'apps/api/src/modules/bim/autodesk/model-host.ts',
       ]) {
         expect(await rules(file, usesFetch), file).toEqual(['no-restricted-globals']);
+        // Also through the global object, called or only read.
+        for (const code of [
+          "export const r = await globalThis.fetch('https://example.invalid');\n",
+          'export const f = globalThis.fetch;\n',
+          "export const f = globalThis['fetch'];\n",
+          'export const x = new globalThis.XMLHttpRequest();\n',
+        ]) {
+          expect(await rules(file, code), `${file} ${code}`).toEqual(['no-restricted-properties']);
+        }
         for (const name of [
           'node:https',
           'https',

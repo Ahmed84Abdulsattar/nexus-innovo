@@ -33,8 +33,9 @@ import {
  * Who gets a token and for which model, what every refusal looks like, the per-user limit, and that the token and
  * the Autodesk secrets are in no log line and no kept answer.
  *
- * The limit is 30 calls a minute per user, in memory, for the whole file. So each group of tests calls as its own
- * user, or stays far below 30.
+ * The limit is 30 calls a minute per user, in memory, for the whole file, and every call of a signed-in user with
+ * `project.read` counts (also one that ends as a 404). So each user stays far below 30 until the last group, which
+ * is about the limit and uses the count up.
  */
 const NO_SUCH = '99999999-0000-4000-8000-000000000001';
 const PM_GROUP = '00000000-0000-4000-8000-00000000a003';
@@ -243,8 +244,65 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(res.body.split(SYNTHETIC_TOKEN)).toHaveLength(2);
       });
 
-      it('is a POST only: a GET of the address is not a route', async () => {
+      it('is a POST only: a GET or a HEAD of the address is not a route', async () => {
         expect((await t.get(url(A, alphaModel))).statusCode).toBe(404);
+        const head = await t.app.inject({
+          method: 'HEAD',
+          url: url(A, alphaModel),
+          headers: { authorization: `Bearer ${t.tokens['admin']}` },
+        });
+        expect(head.statusCode).toBe(404);
+        expect(head.headers['cache-control']).toBe('no-store');
+        expect(head.headers['etag']).toBeUndefined();
+      });
+
+      it('takes no body: no content type, a JSON content type with no body, and {} are all answered', async () => {
+        const authorization = `Bearer ${t.tokens['admin']}`;
+        const json = 'application/json';
+        const cases: [string, Record<string, string>, string | undefined][] = [
+          ['no content type, no body', {}, undefined],
+          ['JSON content type, no body', { 'content-type': json }, undefined],
+          [
+            'JSON content type, Content-Length 0',
+            { 'content-type': json, 'content-length': '0' },
+            undefined,
+          ],
+          ['JSON content type, {}', { 'content-type': json }, '{}'],
+        ];
+        for (const [name, headers, payload] of cases) {
+          const res = await t.app.inject({
+            method: 'POST',
+            url: url(A, alphaModel),
+            headers: { authorization, ...headers },
+            ...(payload === undefined ? {} : { payload }),
+          });
+          expect(res.statusCode, `${name}: ${res.body}`).toBe(200);
+          expect(res.headers['cache-control'], name).toBe('no-store');
+          // The normal statuses too: an unknown model is the same 404. (Once: every call counts to the limit.)
+          if (payload !== undefined || 'content-length' in headers || !('content-type' in headers))
+            continue;
+          const missing = await t.app.inject({
+            method: 'POST',
+            url: url(A, NO_SUCH),
+            headers: { authorization, ...headers },
+            ...(payload === undefined ? {} : { payload }),
+          });
+          expect(missing.statusCode, name).toBe(404);
+        }
+        // A body that is not JSON is still refused, and only this route is asked without one.
+        const broken = await t.app.inject({
+          method: 'POST',
+          url: url(A, alphaModel),
+          headers: { authorization, 'content-type': json },
+          payload: '{',
+        });
+        expect(broken.statusCode).toBe(400);
+        const other = await t.app.inject({
+          method: 'POST',
+          url: '/v1/data-issues',
+          headers: { authorization, 'content-type': json },
+        });
+        expect(other.statusCode).toBe(400);
       });
 
       it('the built document marks it as never kept: no 304 and no If-None-Match', () => {
@@ -434,10 +492,44 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         if (!refused) throw new Error('No call was refused.');
         expectLimited(refused);
         expect(autodesk.calls).toHaveLength(callsToAutodesk);
-        // A call that would be a 404 is refused the same way: the limit comes first.
+        // A call that would be a 404 is refused the same way: the limit comes first. Also when the 404 would
+        // come from the project (unknown, or no id at all), which is checked after the limit.
         expectLimited(await t.post(url(A, NO_SUCH), 'leadership'));
+        expectLimited(await t.post(url(NO_SUCH, alphaModel), 'leadership'));
+        expectLimited(await t.post(url('not-a-uuid', alphaModel), 'leadership'));
         // Another user is not held back by it.
         expect((await t.post(url(A, alphaModel), 'project_manager')).statusCode).toBe(200);
+      });
+
+      it('exactly: 30 calls of one user pass, the 31st is a 429, and a call that ends as a 404 counts', async () => {
+        // A user that no other test of this file calls as, so the count starts here.
+        const USER = 'viewer';
+        const statuses: number[] = [];
+        for (let i = 0; i < MODEL_ACCESS_MAX_PER_USER_PER_MINUTE; i++) {
+          // Every second call names a project that is not there: a 404 from the scope check, after the count.
+          const res = await t.post(
+            i % 2 === 0 ? url(A, alphaModel) : url(NO_SUCH, alphaModel),
+            USER,
+          );
+          statuses.push(res.statusCode);
+          if (i % 2 === 1) expect(res.statusCode, `call ${i + 1}`).toBe(404);
+        }
+        // None of the 30 was held back, though 15 of them were 404s.
+        expect(statuses).not.toContain(429);
+        expect(statuses.filter((s) => s === 404).length).toBeGreaterThanOrEqual(15);
+        const callsToAutodesk = autodesk.calls.length;
+        // The 31st, whatever it asks for.
+        expectLimited(await t.post(url(A, alphaModel), USER));
+        expectLimited(await t.post(url(NO_SUCH, alphaModel), USER));
+        expect(autodesk.calls).toHaveLength(callsToAutodesk);
+      });
+
+      it('a call with no token is a 401 however often: it is refused before the count', async () => {
+        for (let i = 0; i < MODEL_ACCESS_MAX_PER_USER_PER_MINUTE + 5; i++) {
+          expect((await t.app.inject({ method: 'POST', url: url(A, alphaModel) })).statusCode).toBe(
+            401,
+          );
+        }
       });
     });
   },

@@ -1,20 +1,31 @@
-import { HttpException, Logger, NotFoundException } from '@nestjs/common';
+import 'reflect-metadata';
+import {
+  type ExecutionContext,
+  HttpException,
+  Logger,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { APP_GUARD, Reflector } from '@nestjs/core';
 import { MODEL_ACCESS_MAX_PER_USER_PER_MINUTE } from '@nexus/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccessContext } from '../src/common/auth/access-context.js';
+import { AuthModule } from '../src/common/auth/auth.module.js';
 import { UnavailableException } from '../src/common/http/unavailable.js';
+import { PerUserLimitGuard } from '../src/common/rate-limit/per-user-limit.js';
 import { TooManyRequestsException } from '../src/common/rate-limit/rate-limit.js';
 import {
   ModelHostUnavailableError,
   type ModelHost,
 } from '../src/modules/bim/autodesk/model-host.js';
+import { ModelAccessController } from '../src/modules/bim/model-access.controller.js';
 import { ModelAccessService } from '../src/modules/bim/model-access.service.js';
 import type { ModelAccessTarget, ModelsRepository } from '../src/modules/bim/models.repository.js';
 import { stubModelHost, SYNTHETIC_TOKEN } from './helpers/fake-model-host.js';
 
 /**
- * P2-38: the access service on its own, with a clock the test holds. The exact count of the per-user limit, and
- * what the service does with what the repository and the model host give it. The route is in
+ * P2-38: the access service and the limit guard on their own, with a clock the test holds. The exact count of the
+ * per-user limit, and what the service does with what the repository and the model host give it. The route is in
  * model-access-db.test.ts.
  */
 const PROJECT = '0193a7c2-0000-7000-8000-0000000000a1';
@@ -68,27 +79,38 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('model access: the per-user limit (P2-38)', () => {
-  const refusal = async (call: Promise<unknown>): Promise<TooManyRequestsException> => {
-    const error = await call.then(
-      () => undefined,
-      (e: unknown) => e,
-    );
+describe('model access: the per-user limit, counted before the permission and scope checks (P2-38)', () => {
+  /** The route's own handler, so the test reads the `@PerUserLimit` that the route really carries. */
+  const handler = Object.getOwnPropertyDescriptor(ModelAccessController.prototype, 'access')
+    ?.value as () => unknown;
+  const contextOf = (userId: string | undefined, of: () => unknown = handler): ExecutionContext =>
+    ({
+      getHandler: () => of,
+      getClass: () => ModelAccessController,
+      switchToHttp: () => ({
+        getRequest: () => ({ headers: {}, ...(userId ? { auth: { userId } } : {}) }),
+      }),
+    }) as unknown as ExecutionContext;
+  const guard = (): PerUserLimitGuard => new PerUserLimitGuard(new Reflector());
+  const refusal = (call: () => unknown): TooManyRequestsException => {
+    let error: unknown;
+    try {
+      call();
+    } catch (e) {
+      error = e;
+    }
     expect(error).toBeInstanceOf(TooManyRequestsException);
     return error as TooManyRequestsException;
   };
 
-  it('the 30th call in a minute is answered, the 31st is refused with Retry-After, and nothing is read', async () => {
+  it('the 30th call in a minute passes, the 31st is refused with Retry-After and the code', () => {
     expect(MODEL_ACCESS_MAX_PER_USER_PER_MINUTE).toBe(30);
-    const s = service();
+    const g = guard();
     for (let i = 1; i <= 30; i++) {
       vi.advanceTimersByTime(1000);
-      expect((await s.service.access(caller('u1'), PROJECT, MODEL)).token, `call ${i}`).toBe(
-        SYNTHETIC_TOKEN,
-      );
+      expect(g.canActivate(contextOf('u1')), `call ${i}`).toBe(true);
     }
-    expect(s.reads).toHaveLength(30);
-    const error = await refusal(s.service.access(caller('u1'), PROJECT, MODEL));
+    const error = refusal(() => g.canActivate(contextOf('u1')));
     expect(error.getStatus()).toBe(429);
     expect(error.getResponse()).toEqual({
       message: 'Too many model access calls. Try again later.',
@@ -96,53 +118,49 @@ describe('model access: the per-user limit (P2-38)', () => {
     });
     // 29 s of the minute have passed since the first call: 31 s are left.
     expect(error.retryAfterSeconds).toBe(31);
-    // Refused before the database and before the model host.
-    expect(s.reads).toHaveLength(30);
-    expect(s.timeouts).toHaveLength(30);
   });
 
-  it('Retry-After is always from 1 to 60 seconds, and the next minute starts a new count', async () => {
-    const s = service();
-    for (let i = 0; i < 30; i++) await s.service.access(caller('u1'), PROJECT, MODEL);
-    expect((await refusal(s.service.access(caller('u1'), PROJECT, MODEL))).retryAfterSeconds).toBe(
-      60,
-    );
+  it('Retry-After is always from 1 to 60 seconds, and the next minute starts a new count', () => {
+    const g = guard();
+    for (let i = 0; i < 30; i++) g.canActivate(contextOf('u1'));
+    expect(refusal(() => g.canActivate(contextOf('u1'))).retryAfterSeconds).toBe(60);
     vi.advanceTimersByTime(59_999);
-    expect((await refusal(s.service.access(caller('u1'), PROJECT, MODEL))).retryAfterSeconds).toBe(
-      1,
-    );
+    expect(refusal(() => g.canActivate(contextOf('u1'))).retryAfterSeconds).toBe(1);
     vi.advanceTimersByTime(1);
-    expect((await s.service.access(caller('u1'), PROJECT, MODEL)).token).toBe(SYNTHETIC_TOKEN);
+    expect(g.canActivate(contextOf('u1'))).toBe(true);
   });
 
-  it('is per user and over all models: another user is not held back, another model does not help', async () => {
-    const s = service();
-    for (let i = 0; i < 30; i++) {
-      await s.service.access(caller('u1'), PROJECT, i % 2 === 0 ? MODEL : VERSION);
-    }
-    await refusal(s.service.access(caller('u1'), PROJECT, PROJECT));
-    expect((await s.service.access(caller('u2'), PROJECT, MODEL)).token).toBe(SYNTHETIC_TOKEN);
+  it('is per user: another user is not held back', () => {
+    const g = guard();
+    for (let i = 0; i < 30; i++) g.canActivate(contextOf('u1'));
+    refusal(() => g.canActivate(contextOf('u1')));
+    expect(g.canActivate(contextOf('u2'))).toBe(true);
   });
 
-  it('a call that ends as a 404 or a 503 counts too', async () => {
-    const missing = service(null);
-    for (let i = 0; i < 30; i++) {
-      await expect(missing.service.access(caller('u1'), PROJECT, MODEL)).rejects.toBeInstanceOf(
-        NotFoundException,
-      );
-    }
-    await refusal(missing.service.access(caller('u1'), PROJECT, MODEL));
+  it('a route without @PerUserLimit is never counted, and a call with no user is a 401', () => {
+    const g = guard();
+    const other = (): unknown => undefined;
+    for (let i = 0; i < 100; i++) expect(g.canActivate(contextOf('u1', other))).toBe(true);
+    expect(g.canActivate(contextOf(undefined, other))).toBe(true);
+    expect(() => g.canActivate(contextOf(undefined))).toThrow(UnauthorizedException);
+    // The 100 calls of the other route took nothing from this one.
+    expect(g.canActivate(contextOf('u1'))).toBe(true);
+  });
 
-    const down = service(TARGET, {
-      configured: true,
-      viewerToken: () => Promise.reject(new ModelHostUnavailableError('server')),
-    });
-    for (let i = 0; i < 30; i++) {
-      await expect(down.service.access(caller('u1'), PROJECT, MODEL)).rejects.toBeInstanceOf(
-        UnavailableException,
-      );
-    }
-    await refusal(down.service.access(caller('u1'), PROJECT, MODEL));
+  it('runs after the sign-in check and before the permission and the project scope checks', () => {
+    const guards = (Reflect.getMetadata('providers', AuthModule) as unknown[])
+      .filter(
+        (p): p is { provide: unknown; useClass: { name: string } } =>
+          typeof p === 'object' && p !== null && (p as { provide?: unknown }).provide === APP_GUARD,
+      )
+      .map((p) => p.useClass.name);
+    // Once the user is known, and before a 403 or a scope 404: both count.
+    expect(guards).toEqual([
+      'EntraJwtGuard',
+      'PerUserLimitGuard',
+      'PermissionGuard',
+      'ProjectScopeGuard',
+    ]);
   });
 });
 
@@ -209,6 +227,30 @@ describe('model access: what the service makes of the model and the host (P2-38)
       expect((error as UnavailableException).code).toBe('model_host_unavailable');
       expect(s.timeouts).toEqual([]);
     }
+  });
+
+  it('a bad stored provider_ref is logged once per model at warn level, with the model id only', async () => {
+    const OTHER_MODEL = '0193a7c2-0000-7000-8000-0000000000d2';
+    const s = service({
+      ...TARGET,
+      providerRef: { urn: 'https://host.example/viewable?token=NOT-FOR-LOGS', region: 'EMEA' },
+    });
+    const failed = (model: string): Promise<unknown> =>
+      s.service.access(caller('u1'), PROJECT, model).catch((e: unknown) => e);
+    for (let i = 0; i < 5; i++) expect(await failed(MODEL)).toBeInstanceOf(UnavailableException);
+    await failed(OTHER_MODEL);
+    await failed(MODEL);
+    // One line a model, however often it is asked for. Nothing of the stored value, no address, no version.
+    expect(logged).toEqual([
+      `Model ${MODEL}: the stored provider_ref is not a URN and a region`,
+      `Model ${OTHER_MODEL}: the stored provider_ref is not a URN and a region`,
+    ]);
+    expect(vi.mocked(Logger.prototype.warn)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(Logger.prototype.error)).not.toHaveBeenCalled();
+    // After an hour the line may be written once more.
+    vi.advanceTimersByTime(60 * 60 * 1000);
+    await failed(MODEL);
+    expect(logged).toHaveLength(3);
   });
 
   it.each([

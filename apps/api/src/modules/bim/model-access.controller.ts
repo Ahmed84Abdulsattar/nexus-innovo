@@ -1,9 +1,15 @@
 import { Controller, Header, HttpCode, Inject, Param, Post } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { modelAccessSchema, type modelAccessApsSchema } from '@nexus/shared';
+import {
+  MODEL_ACCESS_MAX_PER_USER_PER_MINUTE,
+  modelAccessSchema,
+  type modelAccessApsSchema,
+} from '@nexus/shared';
 import { ZodResponse } from 'nestjs-zod';
 import { RequirePermission } from '../../common/auth/decorators.js';
 import { createDto } from '../../common/http/dto.js';
+import { EmptyBodyAccepted } from '../../common/http/empty-body.js';
+import { PerUserLimit } from '../../common/rate-limit/per-user-limit.js';
 import {
   ApiServiceUnavailableCodes,
   ApiTooManyRequestsCodes,
@@ -30,7 +36,8 @@ class ModelAccessDto extends (createDto(modelAccessSchema) as unknown as ReturnT
  * - NEVER `@ConditionalGet`: no ETag, no 304, nothing a browser or a proxy may keep or compare;
  * - the token is never logged and never in an address (it is only in the body of the 200).
  *
- * `:projectId` is checked by the ProjectScopeGuard (404 out of scope) and again by the repository's query
+ * The per-user limit (30 a minute over all models) is counted by the PerUserLimitGuard for every signed-in call,
+ * before the permission and the scope checks. `:projectId` is then checked by the ProjectScopeGuard (404 out of scope) and again by the repository's query
  * (withProjectScope). A POST because each call may make a token; it changes nothing in Nexus.
  */
 @ApiTags('bim')
@@ -39,7 +46,17 @@ export class ModelAccessController {
   constructor(@Inject(ModelAccessService) private readonly service: ModelAccessService) {}
 
   @RequirePermission('project.read')
+  // Counted for every signed-in call, before the permission and the scope checks: a call that ends as a 403, a
+  // 404 (also a project out of scope) or a 503 counts too.
+  @PerUserLimit({
+    name: 'model-access',
+    maxPerMinute: MODEL_ACCESS_MAX_PER_USER_PER_MINUTE,
+    code: 'model_access_rate_limited',
+    message: 'Too many model access calls. Try again later.',
+  })
   @Post('models/:modelId/access')
+  // The route reads no body. A client that names a JSON body and sends none is answered like any other.
+  @EmptyBodyAccepted()
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
   @ApiOperation({

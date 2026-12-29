@@ -88,6 +88,17 @@ const noFetch = [
   { name: 'fetch', message: HTTP_CLIENT_MESSAGE },
   { name: 'XMLHttpRequest', message: HTTP_CLIENT_MESSAGE },
 ];
+// The same two, reached through the global object: `globalThis.fetch(...)`, `global.fetch`, `self.fetch`.
+const noFetchProperty = [
+  'error',
+  ...['globalThis', 'global', 'self', 'window'].flatMap((object) =>
+    ['fetch', 'XMLHttpRequest'].map((property) => ({
+      object,
+      property,
+      message: HTTP_CLIENT_MESSAGE,
+    })),
+  ),
+];
 
 const mocks = {
   group: ['msw', 'msw/*', '**/test', '**/test/**'],
@@ -250,6 +261,7 @@ export const boundaries = [
     rules: {
       'no-restricted-imports': apiRule(arcgis, datomsClient, connectors),
       'no-restricted-globals': noFetch,
+      'no-restricted-properties': noFetchProperty,
     },
   },
   // Its Autodesk folder (P2-38): the connector's sign-in entry, and nothing else of the connectors. Still no

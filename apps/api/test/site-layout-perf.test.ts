@@ -1,8 +1,15 @@
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
-import { buildingListSchema, modelListSchema, type Building } from '@nexus/shared';
+import {
+  buildingListSchema,
+  MODEL_ACCESS_MAX_PER_USER_PER_MINUTE,
+  modelAccessApsSchema,
+  modelListSchema,
+  type Building,
+} from '@nexus/shared';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
+import { fakeAutodesk, fakeModelHost, type FakeAutodesk } from './helpers/fake-model-host.js';
 import { sharedBuffers } from './helpers/plan-checks.js';
 import {
   setSiteLayoutFlag,
@@ -27,8 +34,15 @@ import {
  * version and the time. The whole file runs with outlines of 50 points (an ordinary building), and the buildings
  * read is then measured again with 500 points, the most the contract lets an outline have (the worst case: 20
  * buildings give 10,000 points in one answer). The same limit holds for both.
+ *
+ * P2-38: model access (`POST …/models/{modelId}/access`) for the models of the same project, against a fake
+ * Autodesk that answers at once: within 100 ms at the 95th percentile (the route's own line). The token is made
+ * once and shared, so the time is the API's own: the guards, one statement and the answer.
  */
 const P95_LIMIT_MS = 200;
+const ACCESS_P95_LIMIT_MS = 100;
+/** The route allows 30 calls a minute per user, so the 100 runs are shared by the five demo users. */
+const ACCESS_RUNS_PER_USER = 20;
 const RUNS = 100;
 const BUILDINGS = 20;
 const LEVELS = 40;
@@ -96,6 +110,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     let admin: pg.Client;
     let t: DbApp;
     let target: string;
+    let autodesk: FakeAutodesk;
     const report: string[] = [];
 
     beforeAll(async () => {
@@ -146,11 +161,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           `SELECT id FROM core.project WHERE name = 'P2-09 perf project 025'`,
         )
       ).rows[0]!.id;
-      t = await createDbApp(testDb.adminUrl, {
-        // The per-user and per-address limiters are not under test here.
-        RATE_LIMIT_USER_PER_MINUTE: '100000',
-        RATE_LIMIT_IP_PER_MINUTE: '100000',
-      });
+      autodesk = fakeAutodesk();
+      t = await createDbApp(
+        testDb.adminUrl,
+        {
+          // The per-user and per-address limiters are not under test here.
+          RATE_LIMIT_USER_PER_MINUTE: '100000',
+          RATE_LIMIT_IP_PER_MINUTE: '100000',
+        },
+        // Model access (P2-38): the API's own model host, on a fake Autodesk that answers at once.
+        { modelHost: fakeModelHost(autodesk) },
+      );
     }, 180_000);
 
     afterAll(async () => {
@@ -257,6 +278,38 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       '%s: %i statement(s) on the site layout tables, each by index and within the page budget',
       (route, statements) => checkPlans(route, statements, route),
     );
+
+    it(`model access: p95 under ${ACCESS_P95_LIMIT_MS} ms, and one call to Autodesk for all of them`, async () => {
+      const models = modelListSchema.parse(
+        (await t.get(`/v1/projects/${target}/models`)).json(),
+      ).items;
+      const users = Object.keys(t.tokens);
+      // One warm-up call a user, then the measured ones: under the route's own limit for each user.
+      expect(ACCESS_RUNS_PER_USER + 1).toBeLessThan(MODEL_ACCESS_MAX_PER_USER_PER_MINUTE);
+      expect(users.length * ACCESS_RUNS_PER_USER).toBe(RUNS);
+      const urlOf = (i: number): string =>
+        `/v1/projects/${target}/models/${models[i % models.length]?.id}/access`;
+      for (const user of users) expect((await t.post(urlOf(0), user)).statusCode).toBe(200);
+
+      const samples: number[] = [];
+      let bytes = 0;
+      for (let i = 0; i < RUNS; i++) {
+        const user = users[i % users.length] as string;
+        const start = performance.now();
+        const res = await t.post(urlOf(i), user);
+        samples.push(performance.now() - start);
+        expect(res.statusCode, res.body).toBe(200);
+        bytes = Buffer.byteLength(res.body);
+        if (i === 0) modelAccessApsSchema.parse(res.json());
+      }
+      const sorted = [...samples].sort((a, b) => a - b);
+      report.push(
+        `  ${'model access'.padEnd(28)} p50 ${sorted[RUNS / 2]?.toFixed(1)}  p95 ${p95(samples).toFixed(1)}  max ${sorted[RUNS - 1]?.toFixed(1)}  answer ${bytes} bytes`,
+      );
+      expect(p95(samples)).toBeLessThan(ACCESS_P95_LIMIT_MS);
+      // 105 calls by five users for 20 models: the token was asked of Autodesk once (rule 4 for this source).
+      expect(autodesk.calls).toHaveLength(1);
+    });
 
     // Declared last, so it runs last: it rewrites the outlines of every building.
     describe(`the worst case: outlines of ${WORST_OUTLINE_POINTS} points`, () => {
