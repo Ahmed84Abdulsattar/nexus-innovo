@@ -6,6 +6,7 @@ import type {
   ListVersionsOptions,
   ModelSourceConnector,
   ModelVersionDetailReader,
+  ModelViewableRefSource,
   SourceModelFolderRef,
   SourceModelItem,
   SourceModelItemPage,
@@ -15,6 +16,7 @@ import type {
   SourceModelVersion,
   SourceModelVersionDetail,
   SourceModelVersionList,
+  SourceModelViewableRef,
   WalkFoldersOptions,
 } from '../src/model-source-connector.js';
 import type { RequestBudget } from '../src/request-budget.js';
@@ -92,7 +94,7 @@ function versionNoOf(versionId: string | undefined): number | undefined {
 }
 
 export class SyntheticModelSourceConnector
-  implements ModelSourceConnector, ModelVersionDetailReader
+  implements ModelSourceConnector, ModelVersionDetailReader, ModelViewableRefSource
 {
   readonly sourceSystem: string;
   /** Every call the synthetic source answered, in order. */
@@ -113,6 +115,19 @@ export class SyntheticModelSourceConnector
     this.now = options.now ?? (() => new Date());
     this.budget = options.budget;
     this.sleep = options.sleep;
+  }
+
+  /**
+   * Where a viewer would find the version: worked out, no request. The urn is the version id in URL-safe base64
+   * without padding, like the real source's; a project with no region has no reference here.
+   */
+  viewableRef(version: {
+    externalId: string;
+    project: SourceModelProjectRef;
+  }): SourceModelViewableRef | undefined {
+    const region = version.project.region;
+    if (region === undefined) return undefined;
+    return { urn: Buffer.from(version.externalId, 'utf8').toString('base64url'), region };
   }
 
   /** The call about this id (a hub, a folder, an item or a version) throws this, every time, until cleared. */
@@ -146,12 +161,14 @@ export class SyntheticModelSourceConnector
           }
           const hubName = text(hub.attributes?.name);
           const region = text(hub.attributes?.region);
+          const jobNumber = text(row.attributes?.jobNumber);
           projects.push({
             externalId: row.id,
             hubExternalId: hub.id,
             name,
             ...(hubName !== undefined ? { hubName } : {}),
             ...(region !== undefined ? { region } : {}),
+            ...(jobNumber !== undefined ? { jobNumber } : {}),
           });
         }
         invalidTotal += invalidRows;

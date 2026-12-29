@@ -80,13 +80,15 @@ const EXPECTED_GRANTS = [
   { who: `nexus_api ${API_VIEW_OF_VIEWS}`, sel: true, ...none },
   {
     who: 'nexus_worker bim.source_project', sel: true, whole_table: false, del: false,
-    insert_cols: 'id source_system external_id hub_external_id hub_name name region',
-    update_cols: 'hub_external_id hub_name name region project_id walk_requested_at last_walk_at last_walk_complete walk_started_at last_walk_attempt_at walk_failed_runs missed_reads retired_at',
+    // job_number: migration 0035_bim_model_sync (P2-50), the key a source project is linked by.
+    insert_cols: 'id source_system external_id hub_external_id hub_name name region job_number',
+    update_cols: 'hub_external_id hub_name name region project_id walk_requested_at last_walk_at last_walk_complete walk_started_at last_walk_attempt_at walk_failed_runs missed_reads retired_at job_number job_number_misses',
   },
   {
     who: 'nexus_worker bim.source_item', sel: true, whole_table: false, del: false,
     insert_cols: 'id source_project_id external_id parent_id kind name path file_type latest_version_no',
-    update_cols: 'parent_id name path file_type latest_version_no tracked walk_seen_at walk_listed_at missed_reads retired_at',
+    // model_sync_failed_at: migration 0035 (P2-50 review L4).
+    update_cols: 'parent_id name path file_type latest_version_no tracked walk_seen_at walk_listed_at missed_reads retired_at model_sync_failed_at',
   },
   {
     who: 'nexus_worker bim.source_version', sel: true, whole_table: false, del: false,
@@ -710,6 +712,24 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
     }
     // The view cannot be deleted from under the tie, by anybody: rows are retired, never deleted.
     await expect(admin.query(`DELETE FROM bim.source_view WHERE id = $1`, [a.view])).rejects.toMatchObject({ code: '23503' });
+  });
+
+  it('0035: the worker writes the job number of a source project (1 to 100 characters); the API does not', async () => {
+    const sp = await sourceProject(worker, { job_number: 'JOB-1' });
+    for (const c of [worker, entraWorker]) {
+      await c.query(`UPDATE bim.source_project SET job_number = 'JOB-2' WHERE id = $1`, [sp]);
+      await c.query(`UPDATE bim.source_project SET job_number = NULL WHERE id = $1`, [sp]);
+    }
+    for (const bad of ['', 'x'.repeat(101)]) {
+      await expect(worker.query(`UPDATE bim.source_project SET job_number = $2 WHERE id = $1`, [sp, bad])).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'source_project_job_number_len_chk',
+      });
+    }
+    for (const c of [api, entraApi]) {
+      await expect(c.query(`UPDATE bim.source_project SET job_number = 'x' WHERE id = $1`, [sp])).rejects.toMatchObject({ code: '42501' });
+      await expect(c.query(`SELECT job_number FROM bim.source_project`)).rejects.toMatchObject({ code: '42501' });
+    }
   });
 
   it('down refuses while the catalogue holds a project, or a level holds a guid, unless nexus.allow_lossy_down = 0032; up brings it back', async () => {

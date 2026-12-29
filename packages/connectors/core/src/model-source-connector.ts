@@ -20,6 +20,12 @@ export interface SourceModelProject {
   name: string;
   /** The region the hub list reports. The connector sends it back with every call for this project. */
   region?: string;
+  /**
+   * The project's own code in the source (its job number), exactly as reported: no change of case, nothing cut but
+   * the spaces at its ends. Absent when the source reports none. The worker links a source project to a Nexus
+   * project only by an exact match of this code (Q490), never by a name.
+   */
+  jobNumber?: string;
 }
 
 /** One page of the project list. */
@@ -266,4 +272,22 @@ export interface ModelVersionDetailReader {
     version: { externalId: string; project: SourceModelProjectRef },
     options?: ConnectorCallOptions,
   ): Promise<SourceModelVersionDetail>;
+}
+
+/** Where the source keeps the viewable of a file version: what a viewer needs to open it. No secret. */
+export interface SourceModelViewableRef {
+  urn: string;
+  region: string;
+}
+
+/**
+ * A source whose own viewer shows a file version. `viewableRef` asks the source NOTHING: it works the reference out
+ * from the version's id and its project, the way the source defines it. `undefined`: this version cannot be given
+ * to a viewer (for example a region the connector does not know); nothing is guessed.
+ */
+export interface ModelViewableRefSource {
+  viewableRef(version: {
+    externalId: string;
+    project: SourceModelProjectRef;
+  }): SourceModelViewableRef | undefined;
 }

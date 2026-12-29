@@ -253,6 +253,14 @@ export const SYNC_NOT_SHOWN_REASONS = [
   'no_project_code_match',
   'several_project_code_matches',
   'viewable_not_finished',
+  /** P2-50: the source's region of the hub is not one the connector knows, so no viewer reference can be made. */
+  'viewable_unknown_region',
+  /** P2-50: two live versions of the file have one number (or a version row already holds it): none is made current. */
+  'duplicate_version_number',
+  /** P2-50 (Q609): the file's model belongs to another Nexus project than the one its source project feeds now. */
+  'model_in_other_project',
+  /** P2-50 (review M1): the floors shown are not yet those of the newest version; they wait until it is read. */
+  'levels_pending_newer_version',
   'level_unit_unknown',
   'no_georeference',
   'outline_not_readable',

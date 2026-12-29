@@ -25,12 +25,14 @@ import {
   type SourceModelFolderRef,
   type SourceModelItem,
   type SourceModelItemPage,
+  type ModelViewableRefSource,
   type SourceModelProject,
   type SourceModelProjectPage,
   type SourceModelProjectRef,
   type SourceModelVersion,
   type SourceModelVersionDetail,
   type SourceModelVersionList,
+  type SourceModelViewableRef,
   type WalkFoldersOptions,
 } from '@nexus/connectors-core';
 import {
@@ -185,7 +187,9 @@ function assertMaxDepth(maxDepth: number | undefined): void {
   }
 }
 
-export class AutodeskFormaConnector implements ModelSourceConnector, ModelVersionDetailReader {
+export class AutodeskFormaConnector
+  implements ModelSourceConnector, ModelVersionDetailReader, ModelViewableRefSource
+{
   readonly sourceSystem = AUTODESK_FORMA_SOURCE_SYSTEM;
   /**
    * The request budget, one set of limits per endpoint class. The job stores `budget.snapshot()` in
@@ -656,6 +660,21 @@ export class AutodeskFormaConnector implements ModelSourceConnector, ModelVersio
       throw new AutodeskRequestError('derivative', 'invalid_answer');
     }
     return { found: true, ...mapLevelData(body), attempts };
+  }
+
+  /**
+   * Where Autodesk keeps the viewable of a file version (P2-50): the urn the viewer and the manifest read use (the
+   * version id in URL-safe base64, `encodeVersionUrn`) and the hub's region. No request. A hub that reported no
+   * region is in Autodesk's default region, US, the same rule as the region header of a call (not verified against
+   * a real hub: Q605). A region Autodesk does not list gives no reference: nothing is guessed.
+   */
+  viewableRef(version: AutodeskVersionRef): SourceModelViewableRef | undefined {
+    const reported = version.project.region;
+    if (reported !== undefined && !isKnownRegion(reported)) return undefined;
+    return {
+      urn: encodeVersionUrn(version.externalId),
+      region: reported === undefined ? 'US' : reported.trim().toUpperCase(),
+    };
   }
 
   /**

@@ -33,6 +33,10 @@ export interface StoredSourceProject {
   hub_name: string | null;
   name: string;
   region: string | null;
+  /** The project's own code as the source reports it (Q490); the link to a Nexus project is made by it (P2-50). */
+  job_number: string | null;
+  /** Complete lists in a row that reported another code, or none (review M2). */
+  job_number_misses: number;
   missed_reads: number;
   retired_at: Date | null;
 }
@@ -253,6 +257,8 @@ export class BimSourceStore {
           'hub_name',
           'name',
           'region',
+          'job_number',
+          'job_number_misses',
           'missed_reads',
           'retired_at',
         ])
@@ -273,6 +279,33 @@ export class BimSourceStore {
       for (const { id, set } of updates) {
         await trx.updateTable('bim.source_project').set(set).where('id', '=', id).execute();
       }
+    });
+  }
+
+  /**
+   * P2-50 (review M2): one complete project list reported, for each of these projects, another valid code than the
+   * stored one, or none (`reported` null). The miss count goes up by one; at `retireAfter` misses in a row the
+   * reported value is taken (which may unlink the project at the next link step) and the count starts again. One
+   * bad read never changes a code. Returns how many codes changed.
+   */
+  async missJobNumbers(
+    misses: ReadonlyMap<string, string | null>,
+    retireAfter: number,
+  ): Promise<number> {
+    if (misses.size === 0) return 0;
+    const ids = [...misses.keys()];
+    const reported = ids.map((id) => misses.get(id) ?? null);
+    return this.tx(async (trx) => {
+      const result = await sql<{ changed: boolean }>`
+        UPDATE bim.source_project sp
+           SET job_number = CASE WHEN sp.job_number_misses + 1 >= ${retireAfter} THEN w.reported
+                                 ELSE sp.job_number END,
+               job_number_misses = CASE WHEN sp.job_number_misses + 1 >= ${retireAfter} THEN 0
+                                        ELSE sp.job_number_misses + 1 END
+          FROM unnest(${ids}::uuid[], ${reported}::text[]) AS w(id, reported)
+         WHERE sp.id = w.id AND sp.source_system = ${this.sourceSystem}
+        RETURNING sp.job_number_misses = 0 AS changed`.execute(trx);
+      return result.rows.filter((r) => r.changed).length;
     });
   }
 

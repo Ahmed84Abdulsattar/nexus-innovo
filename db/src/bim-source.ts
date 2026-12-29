@@ -23,7 +23,7 @@ import type {
 /** A project the source lists. `hub_name` and `region` are as reported, null when the source sends none. */
 export type BimSourceProjectWorkerInsert = Pick<
   Insertable<BimSourceProject>,
-  'id' | 'source_system' | 'external_id' | 'hub_external_id' | 'hub_name' | 'name' | 'region'
+  'id' | 'source_system' | 'external_id' | 'hub_external_id' | 'hub_name' | 'name' | 'region' | 'job_number'
 >;
 /**
  * What the source can change, the link to a Nexus project (by a key of the source, never by a similar name), the walk
@@ -45,6 +45,8 @@ export type BimSourceProjectWorkerUpdate = Pick<
   | 'walk_failed_runs'
   | 'missed_reads'
   | 'retired_at'
+  | 'job_number'
+  | 'job_number_misses'
 >;
 
 /** A folder or a file. A folder has no `file_type` and no `latest_version_no`. A new item is never tracked. */
@@ -70,6 +72,7 @@ export type BimSourceItemWorkerUpdate = Pick<
   | 'walk_listed_at'
   | 'missed_reads'
   | 'retired_at'
+  | 'model_sync_failed_at'
 >;
 
 /** A version of a file. `has_derivative` and `derivative_state` are read from the source, never requested. */

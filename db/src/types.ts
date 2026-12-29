@@ -166,6 +166,7 @@ export interface BimSourceItem {
   kind: string;
   latest_version_no: number | null;
   missed_reads: Generated<number>;
+  model_sync_failed_at: Timestamp | null;
   name: string;
   parent_id: string | null;
   path: string;
@@ -200,6 +201,8 @@ export interface BimSourceProject {
   hub_external_id: string;
   hub_name: string | null;
   id: Generated<string>;
+  job_number: string | null;
+  job_number_misses: Generated<number>;
   last_walk_at: Timestamp | null;
   last_walk_attempt_at: Timestamp | null;
   last_walk_complete: boolean | null;
