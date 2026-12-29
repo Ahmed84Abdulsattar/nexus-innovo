@@ -118,7 +118,7 @@ describe('real-API e2e run: one worker', () => {
 
   it('setAccessMode refuses a run with more than one worker', () => {
     expect(read('../e2e-api/access-mode.ts')).toMatch(
-      /expect\(\s*test\.info\(\)\.config\.workers,[^)]*\)\.toBe\(1\);/,
+      /expect\(\s*test\.info\(\)\.config\.workers,[^;]*\.toBe\(1\);/,
     );
   });
 });
