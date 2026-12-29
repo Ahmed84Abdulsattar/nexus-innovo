@@ -89,6 +89,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('zones read on PostgreSQL (P
     const goneBuilding = await addBuilding(admin, A, 'Gone building');
     id.goneBuildingLevel = await addLevel(admin, goneBuilding, { name: 'L00', sortOrder: 1 });
 
+    // Since migration 0034 the database refuses a boundary that is not a Polygon or MultiPolygon. The read still
+    // answers such a row as "no outline" (the second line, Q539): the state after the migration's down. So this
+    // test database drops the check to hold two such rows.
+    await admin.query('ALTER TABLE core.zone DROP CONSTRAINT zone_boundary_chk');
+
     id.plant = await addZone(admin, A, {
       name: 'Plant room 01',
       kind: 'Rooms',
