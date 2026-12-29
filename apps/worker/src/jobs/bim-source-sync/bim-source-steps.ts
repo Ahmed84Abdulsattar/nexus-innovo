@@ -74,8 +74,9 @@ export interface BimSourceStepContext {
    * The options of ONE outbound call, as the job itself makes them: call it right before every `run.call(...)`.
    * It tells the connector how long a request may wait for room in the budget (about a minute, never more than
    * the run has left) and returns the call's timeout: `baseTimeoutMs` (one read without that wait; the job's own
-   * page timeout when omitted) plus the wait. `budgetWaitMs` is that wait: a call that still times out while it
-   * was allowed to wait was cut by the budget, it did not fail.
+   * page timeout when omitted) plus the wait. `budgetWaitMs` is that wait, for the record: whether a call
+   * was stopped by the budget is told by the error of the read itself (`RequestBudgetExceededError`), never by
+   * this number.
    */
   callOptions(baseTimeoutMs?: number): { timeoutMs: number; budgetWaitMs: number };
 }

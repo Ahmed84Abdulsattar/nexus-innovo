@@ -1,4 +1,4 @@
-import { RequestBudget } from '@nexus/connectors-core';
+import { RequestBudget, type ModelVersionDetailReader } from '@nexus/connectors-core';
 import {
   AutodeskShapedTree,
   SyntheticModelSourceConnector,
@@ -112,10 +112,26 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
     const rows = async <T extends pg.QueryResultRow>(sql: string, params: unknown[] = []) =>
       (await admin.query<T>(sql, params)).rows;
+    /** The call that is running now, on the test's clock. */
+    let inCall: { started: number; timeoutMs: number; controller: AbortController } | undefined;
     /**
-     * The context `isolatedJob` gives a run. Its `call` keeps the call's timeout on the test's clock, as the job
-     * runner does on the real one: a call during which the clock moved further than its timeout (10 s when none is
-     * given, the runner's default) rejects with the runner's timeout error.
+     * Time passes (a wait for budget room, a slow read). As the job runner does on the real clock: when the call
+     * that is running has taken longer than its timeout, its signal aborts with the runner's timeout error.
+     */
+    const advance = (ms: number): void => {
+      clock += ms;
+      if (
+        inCall &&
+        !inCall.controller.signal.aborted &&
+        clock - inCall.started > inCall.timeoutMs
+      ) {
+        inCall.controller.abort(new JobCallTimeoutError(inCall.timeoutMs));
+      }
+    };
+    /**
+     * The context `isolatedJob` gives a run. Its `call` keeps the call's timeout (10 s when none is given, the
+     * runner's default): a call whose signal aborted at the timeout rejects with the runner's timeout error at
+     * once, whatever the work itself ends with later, like the runner's race.
      */
     const context = (): JobRunContext => {
       const controller = new AbortController();
@@ -125,11 +141,28 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         remainingMs: () => remaining,
         timedOut: false,
         call: async (fn, options) => {
-          const started = clock;
-          const result = await fn(controller.signal);
-          const timeoutMs = options?.timeoutMs ?? 10_000;
-          if (clock - started > timeoutMs) throw new JobCallTimeoutError(timeoutMs);
-          return result;
+          const call = {
+            started: clock,
+            timeoutMs: options?.timeoutMs ?? 10_000,
+            controller: new AbortController(),
+          };
+          inCall = call;
+          // The runner's race: the call rejects AT the timeout, before the work has said how it ended.
+          const timedOut = new Promise<never>((_, reject) => {
+            call.controller.signal.addEventListener(
+              'abort',
+              () => reject(call.controller.signal.reason as Error),
+              { once: true },
+            );
+          });
+          timedOut.catch(() => {});
+          const work = fn(call.controller.signal);
+          work.catch(() => {});
+          try {
+            return await Promise.race([work, timedOut]);
+          } finally {
+            inCall = undefined;
+          }
         },
       };
     };
@@ -147,7 +180,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         return { read: 0, written: Number(result.numUpdatedRows) };
       },
     };
-    const run = (): Promise<BimSourceSyncOutcome> =>
+    const run = (reader: ModelVersionDetailReader = connector): Promise<BimSourceSyncOutcome> =>
       runBimSourceSync(
         {
           db,
@@ -159,7 +192,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           steps: {
             markTracked: trackRvt,
             afterVersions: [
-              createLevelsPlansStep(connector, {
+              createLevelsPlansStep(reader, {
                 onSummary: (s) => summaries.push(s),
                 onError: (e) => errors.push(e),
               }),
@@ -965,7 +998,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           now: () => new Date(clock),
           sleep: (ms: number): void => {
             slept += ms;
-            clock += ms + overshoot;
+            advance(ms + overshoot);
           },
         });
       // Two reads a minute (half of 4). The third file waits for the next minute inside its call: far longer than
@@ -991,7 +1024,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(stepOf(short)).toMatchObject({ status: 'cut' });
       expect(lastSummary()).toMatchObject({ due: 3, complete: 2, failed: 0, cut: true });
 
-      // The wait takes far longer than the connector was allowed (the call times out while it waits for room):
+      // The wait takes far longer than the connector was allowed, so the call's timeout comes while the read is
+      // still waiting for room. The read says so itself (a budget refusal, not a source that did not answer):
       // still a cut, the file is not counted as failed and is not put off for a day.
       remaining = 3_000_000;
       nextTick();
@@ -1009,6 +1043,62 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       memory = { budgetRestored: false };
       await run();
       expect(lastSummary()).toMatchObject({ due: 1, complete: 1, failed: 0 });
+    });
+
+    it("R1: a read that does not answer in time, with no wait for the budget, is that file's failure: it is marked as tried and the next file is read in the same run", async () => {
+      const files = [model('A.rvt'), model('B.rvt'), model('C.rvt')];
+      for (const m of files) tree.setDetail(newest(m.file), tower());
+      await run();
+      const order = (
+        await rows<{ external_id: string }>(
+          `SELECT external_id FROM bim.source_item WHERE kind = 'file' ORDER BY id`,
+        )
+      ).map((r) => r.external_id);
+      for (const file of order) tree.setDetail(tree.addVersion(file), tower());
+      // The first file's read hangs for 200 s: longer than the download timeout plus any budget wait. The budget
+      // has room all along, and the job is allowed to wait for it (so a budget wait is "possible" for every call).
+      const slow = newest(order[0]!);
+      waits = true;
+      const reader: ModelVersionDetailReader = {
+        readVersionDetail: async (version, options) => {
+          if (version.externalId === slow) {
+            advance(200_000);
+            options?.signal?.throwIfAborted();
+          }
+          return connector.readVersionDetail(version, options);
+        },
+      };
+      nextTick();
+      const from = connector.calls.length;
+      const outcome = await run(reader);
+      expect(stepOf(outcome)).toMatchObject({ status: 'ok' });
+      expect(lastSummary()).toMatchObject({ due: 3, complete: 2, failed: 1, cut: false });
+      expect(errors).toHaveLength(1);
+      expect((errors[0] as Error).name).toBe('JobCallTimeoutError');
+      // The two files after it were read in this run.
+      expect(
+        connector.calls
+          .slice(from)
+          .filter((c) => c.endpointClass === 'manifest')
+          .map((c) => c.id),
+      ).toEqual([newest(order[1]!), newest(order[2]!)]);
+      expect(
+        await rows(
+          `SELECT i.external_id AS file, v.detail_read_at IS NOT NULL AS read, v.detail_tried_at IS NOT NULL AS tried
+             FROM bim.source_item i
+             JOIN bim.source_version v ON v.source_item_id = i.id AND v.version_no = 2
+            ORDER BY i.id`,
+        ),
+      ).toEqual(order.map((file, i) => ({ file, read: i !== 0, tried: i === 0 })));
+
+      // It does not come first again at the next run: it is tried again a day later.
+      nextTick();
+      const again = connector.calls.length;
+      await run(reader);
+      expect(lastSummary()).toMatchObject({ due: 0 });
+      expect(connector.calls.slice(again).filter((c) => c.endpointClass === 'manifest')).toEqual(
+        [],
+      );
     });
 
     it('M2: rows of one file that the database refuses do not stop the files after it', async () => {

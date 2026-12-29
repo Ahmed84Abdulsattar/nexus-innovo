@@ -603,25 +603,38 @@ export function createLevelsPlansStep(
         // time the connector may wait for room in the budget (the job sets that wait from what the run has left).
         const callOptions = context.callOptions(DOWNLOAD_CALL_TIMEOUT_MS);
         let detail: SourceModelVersionDetail;
+        // What the read itself ended with. The runner's `call` rejects AT the timeout, before the read has said why
+        // it stopped; the read's own error is the exact signal (review R1).
+        let readError: unknown;
         try {
           detail = await run.call(
-            (signal) =>
-              reader.readVersionDetail(
-                { externalId: version.version_external_id, project },
-                { signal },
-              ),
+            async (signal) => {
+              try {
+                return await reader.readVersionDetail(
+                  { externalId: version.version_external_id, project },
+                  { signal },
+                );
+              } catch (error) {
+                readError = error;
+                throw error;
+              }
+            },
             { timeoutMs: callOptions.timeoutMs },
           );
         } catch (error) {
-          const waitedForBudget =
-            error instanceof Error &&
-            error.name === 'JobCallTimeoutError' &&
-            callOptions.budgetWaitMs > 0;
-          if (run.signal.aborted || isBudgetRefusal(error) || waitedForBudget) {
+          // At a timeout the call's signal has just aborted. A read that was waiting for room in the budget ends
+          // with the budget's refusal at once (`RequestBudget.acquire`); one turn of the event loop lets it say so.
+          if (readError === undefined && !run.signal.aborted) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
+          if (run.signal.aborted || isBudgetRefusal(error) || isBudgetRefusal(readError)) {
             // The budget or the run's time, not this file: the files that are left are read at the next run.
             summary.cut = true;
             break;
           }
+          // Anything else is this file's own failure, a read that did not answer in time included: it is marked
+          // as tried (so it cannot come first again at every run and hold up the files after it), and the next
+          // file is read in this same run.
           // This file's read failed: its last good rows stay as they are, and the other files go on.
           summary.failed += 1;
           options.onError?.(error);
