@@ -154,9 +154,11 @@ jobs:
         with:
           persist-credentials: false
       # The ops script tests below run on the Node version of the repository, not on the runner's.
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
+          cache: pnpm
       - name: Bicep build, lint and build-params
         run: |
           az bicep install --version v0.49.2
@@ -168,7 +170,9 @@ jobs:
           az bicep build --file infra/roles.bicep --outdir "$RUNNER_TEMP/bicep"
       - name: Ops scripts parse (bash -n)
         run: for f in infra/scripts/*.sh; do bash -n "$f"; done
-      # The release order, the alert texts and the web config (S0-03, S8-02); no Azure needed.
+      # The release order, the alert texts and the web config (S0-03, S8-02); no Azure needed. The tests read
+      # .gitleaks.toml and the workflows with smol-toml and yaml (P1-GITLEAKS-PIN): the root packages only.
+      - run: pnpm install --frozen-lockfile --filter nexus
       - name: Ops script tests
         run: node --test infra/scripts/*.test.mjs
 
