@@ -81,8 +81,11 @@ jobs:
       # it only on a pull request that touches it. This reads the same lockfile every week (pnpm audit installs
       # nothing and runs none of its code): a high or critical advisory fails here. Accepted, moderate, lint only:
       # minimatch 10 under typescript-eslint (GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4), accepted at the root for
-      # the same reason (a major override would be forced; pnpm-workspace.yaml `overrides`).
+      # the same reason (a major override would be forced; pnpm-workspace.yaml `overrides`). It runs also when a
+      # step above failed (only a cancelled run skips it), so a week with an open advisory of the product still
+      # audits the bench; the job fails when either does.
       - name: Audit the lockfile of the model bench
+        if: ${{ !cancelled() }}
         run: pnpm --dir tools/model-bench audit --audit-level=high
 
   # Reads GitHub only. It has no environment: GitHub would create a missing environment `scan` by itself,
