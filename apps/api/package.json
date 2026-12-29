@@ -16,6 +16,7 @@
   "dependencies": {
     "@azure/identity": "catalog:",
     "@azure/monitor-opentelemetry": "catalog:",
+    "@fastify/compress": "catalog:",
     "@fastify/cors": "catalog:",
     "@fastify/helmet": "catalog:",
     "@fastify/static": "catalog:",

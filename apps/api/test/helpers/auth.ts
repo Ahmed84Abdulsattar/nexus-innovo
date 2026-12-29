@@ -299,6 +299,8 @@ export async function createTestApp(
     controllers?: Type<unknown>[];
     /** Stands for Application Insights when the env sets a connection string. Never the real one in a test. */
     telemetryStarter?: TelemetryStarter;
+    /** More modules with routes that exist only in one test file. */
+    extraModules?: Type<unknown>[];
     /** Extra public keys published in the JWKS (other algorithms). */
     extraKeys?: TestKeys[];
     /** Replaces the local JWKS, e.g. createKeyResolver(url) against a test server. */
@@ -311,7 +313,11 @@ export async function createTestApp(
   const keys = await makeKeys();
   const config = loadConfig({ ...TEST_ENV, ...options.env });
   const moduleRef = await Test.createTestingModule({
-    imports: options.withTestRoutes ? [AppModule, TestRoutesModule] : [AppModule],
+    imports: [
+      AppModule,
+      ...(options.withTestRoutes ? [TestRoutesModule] : []),
+      ...(options.extraModules ?? []),
+    ],
     controllers: options.controllers ?? [],
   })
     .overrideProvider(APP_CONFIG)

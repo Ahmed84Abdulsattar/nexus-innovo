@@ -162,7 +162,9 @@ nexus/
 │   │   │   │   │                     # project-gate.ts: the first read of a phase 2 module route (project in scope and feature flag on, else 404)
 │   │   │   │   ├── http/             # problem+json filter (problem-json.filter.ts), field-error.ts (a 422 that names its field, Q114), ProblemDetails DTO,
 │   │   │   │   │                     # configure-app.ts (the /v1 prefix, shared by main, generator and tests),
-│   │   │   │   │                     # conditional-get.ts (@ConditionalGet: ETag, 304, private no-cache; P2-09)
+│   │   │   │   │                     # conditional-get.ts (@ConditionalGet: ETag, 304, private no-cache; P2-09),
+│   │   │   │   │                     # compression.ts (Brotli or gzip on answers of 1 kB or more; @NoCompression for a route that answers a secret; P2-COMPRESS),
+│   │   │   │   │                     # route-marker.ts (the route config keys of the marker decorators, merged; refuses a kept and a secret answer on one handler; the only user of Nest's @RouteConfig),
 │   │   │   │   │                     # shutdown.ts (SIGTERM: finish running requests, then close; Q291)
 │   │   │   │   ├── observability/    # request times: one log line a minute (nexus.api.requests, with the p95) and, only when
 │   │   │   │   │                     #   APPLICATIONINSIGHTS_CONNECTION_STRING is set, request records to Application Insights (telemetry.ts)

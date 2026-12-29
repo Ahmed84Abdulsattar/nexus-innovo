@@ -1,10 +1,8 @@
 import { createHash } from 'node:crypto';
 import { applyDecorators } from '@nestjs/common';
-import { type NestFastifyApplication, RouteConfig } from '@nestjs/platform-fastify';
+import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { ApiHeader, ApiResponse } from '@nestjs/swagger';
-
-/** The key in a route's Fastify config that turns the hook below on for it. */
-const CONDITIONAL_GET = 'nexusConditionalGet';
+import { CONDITIONAL_GET, routeMarker } from './route-marker.js';
 
 /**
  * A read that the browser may keep and must ask about before every use (docs/10 "Kept answers"; the phase 2 site
@@ -19,11 +17,12 @@ const CONDITIONAL_GET = 'nexusConditionalGet';
  * `Cache-Control: no-store` with no tag, so an error is never kept and a 404 looks the same whoever raised it.
  *
  * NEVER put this on a route that answers a token or any other secret (the viewer token of P2-38, a client access
- * token): such an answer is `no-store`, and a browser must not keep it at all.
+ * token): such an answer is `no-store`, and a browser must not keep it at all. Such a route is marked
+ * `@NoCompression()` (compression.ts), and a handler with both decorators fails when its class is defined.
  */
 export const ConditionalGet = (): MethodDecorator =>
   applyDecorators(
-    RouteConfig({ [CONDITIONAL_GET]: true }),
+    routeMarker(CONDITIONAL_GET),
     ApiHeader({
       name: 'If-None-Match',
       required: false,

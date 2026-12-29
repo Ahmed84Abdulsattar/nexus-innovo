@@ -1,7 +1,8 @@
-import { Controller, Get, Header, Inject } from '@nestjs/common';
+import { Controller, Get, Inject } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { configResponseSchema } from '@nexus/shared';
 import { ZodResponse } from 'nestjs-zod';
+import { NoCompression } from '../../common/http/compression.js';
 import { createDto } from '../../common/http/dto.js';
 import { AnySignedIn } from '../../common/auth/decorators.js';
 import { APP_CONFIG, type AppConfig } from '../../config/env.js';
@@ -27,13 +28,13 @@ export class ClientConfigController {
 
   /**
    * docs/10. Carries the referrer-restricted ArcGIS key, the only credential allowed in a response,
-   * so it is never cached. Every other field is built here from an explicit list: no env value is
-   * passed through, except the two building shape numbers (P2-48a), which are checked whole numbers
-   * inside the contract's bounds and no secrets.
+   * so it is never cached and never compressed (`@NoCompression()` sets both). Every other field is built
+   * here from an explicit list: no env value is passed through, except the two building shape numbers
+   * (P2-48a), which are checked whole numbers inside the contract's bounds and no secrets.
    */
   @AnySignedIn()
   @Get()
-  @Header('Cache-Control', 'no-store')
+  @NoCompression()
   @ZodResponse({ status: 200, description: 'Client configuration.', type: ConfigResponseDto })
   async get(): Promise<ConfigResponseDto> {
     const [featureFlags, statusKeys] = await Promise.all([
