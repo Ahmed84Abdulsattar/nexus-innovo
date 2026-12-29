@@ -329,10 +329,12 @@ REVOKE ALL ON bim.source_project, bim.source_item, bim.source_version, bim.sourc
 GRANT SELECT ON bim.api_source_item, bim.api_source_view, bim.source_version, bim.floor_plan TO nexus_api;
 GRANT SELECT ON bim.source_project, bim.source_item, bim.source_version, bim.source_view, bim.source_level,
   bim.floor_plan TO nexus_worker;
-GRANT INSERT (id, source_system, external_id, hub_external_id, hub_name, name, region)
+-- job_number: migration 0034 (P2-50), the key a source project is linked by.
+GRANT INSERT (id, source_system, external_id, hub_external_id, hub_name, name, region, job_number)
   ON bim.source_project TO nexus_worker;
 GRANT UPDATE (hub_external_id, hub_name, name, region, project_id, walk_requested_at, last_walk_at,
-              last_walk_complete, walk_started_at, last_walk_attempt_at, walk_failed_runs, missed_reads, retired_at)
+              last_walk_complete, walk_started_at, last_walk_attempt_at, walk_failed_runs, missed_reads, retired_at,
+              job_number)
   ON bim.source_project TO nexus_worker;
 GRANT INSERT (id, source_project_id, external_id, parent_id, kind, name, path, file_type, latest_version_no)
   ON bim.source_item TO nexus_worker;

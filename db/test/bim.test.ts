@@ -502,11 +502,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
     expect(await sqlState(setStatus(worker, v4, 'retired', `, retired_at = now(), failure_reason = 'late'`))).toBe('42501');
     expect(await sqlState(setStatus(worker, v4, 'ready', `, ready_at = now(), failure_reason = 'late'`))).toBe('42501');
 
-    // Every pair of statuses: only the nine steps pass.
+    // Every pair of statuses: only the ten steps pass (retired > syncing since migration 0034: a version the source
+    // lists again comes back on its own row).
     const all = ['syncing', 'ready', 'failed', 'superseded', 'retired'];
     const steps = new Set([
       'syncing>ready', 'syncing>failed', 'syncing>retired', 'failed>syncing', 'failed>retired',
-      'ready>superseded', 'ready>retired', 'superseded>ready', 'superseded>retired',
+      'ready>superseded', 'ready>retired', 'superseded>ready', 'superseded>retired', 'retired>syncing',
     ]);
     const passed: string[] = [];
     for (const from of all) {
