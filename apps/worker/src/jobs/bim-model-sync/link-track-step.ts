@@ -1,3 +1,4 @@
+import type { BimSourceSyncWarning } from '@nexus/shared';
 import { shortTx } from '../../db/tx.js';
 import type {
   BimSourceStepContext,
@@ -7,6 +8,17 @@ import type {
 import { linkSourceProjects, markModelFiles, type ProjectLinkResult } from './model-rules.js';
 
 export const MODEL_LINK_TRACK_STEP_NAME = 'model-link-track';
+
+/** Most `source_project_ambiguous` warnings one run writes; the rest are one `source_project_ambiguous_more`. */
+export const MAX_AMBIGUOUS_WARNINGS = 10;
+
+function ambiguityWarnings(ambiguous: ProjectLinkResult['ambiguous']): BimSourceSyncWarning[] {
+  const named: BimSourceSyncWarning[] = ambiguous
+    .slice(0, MAX_AMBIGUOUS_WARNINGS)
+    .map((a) => ({ code: 'source_project_ambiguous', kept: a.kept, others: a.others }));
+  const rest = ambiguous.length - named.length;
+  return rest > 0 ? [...named, { code: 'source_project_ambiguous_more', count: rest }] : named;
+}
 
 export interface ModelLinkTrackOptions {
   /** Told once per run what the step did. Counts only. */
@@ -41,16 +53,9 @@ export function createModelLinkTrackStep(options: ModelLinkTrackOptions = {}): B
       return {
         read: 0,
         written: result.linked + result.unlinked + result.tracked,
-        // A newcomer that reports the code of a project another source project feeds (review M2).
-        ...(result.ambiguous.length > 0
-          ? {
-              warnings: result.ambiguous.map((a) => ({
-                code: 'source_project_ambiguous' as const,
-                kept: a.kept,
-                others: a.others,
-              })),
-            }
-          : {}),
+        // A newcomer that reports the code of a project another source project feeds (review M2): one warning
+        // each for the first `MAX_AMBIGUOUS_WARNINGS`, and one count for the rest (re-check L5).
+        ...(result.ambiguous.length > 0 ? { warnings: ambiguityWarnings(result.ambiguous) } : {}),
       };
     },
   };

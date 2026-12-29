@@ -283,11 +283,6 @@ export class BimSourceStore {
   }
 
   /**
-   * After a COMPLETE, non-empty project list: every live project that was not in it missed one more read, and is
-   * retired when that makes `retireAfter` in a row. A project that is retired takes its items, versions, views,
-   * levels and floor plan links with it, in the same transaction. Returns how many projects were retired.
-   */
-  /**
    * P2-50 (review M2): one complete project list reported, for each of these projects, another valid code than the
    * stored one, or none (`reported` null). The miss count goes up by one; at `retireAfter` misses in a row the
    * reported value is taken (which may unlink the project at the next link step) and the count starts again. One
@@ -314,6 +309,11 @@ export class BimSourceStore {
     });
   }
 
+  /**
+   * After a COMPLETE, non-empty project list: every live project that was not in it missed one more read, and is
+   * retired when that makes `retireAfter` in a row. A project that is retired takes its items, versions, views,
+   * levels and floor plan links with it, in the same transaction. Returns how many projects were retired.
+   */
   async missProjects(seenIds: readonly string[], retireAfter: number, at: Date): Promise<number> {
     return this.tx(async (trx) => {
       const result = await sql<{ id: string; retired: boolean }>`

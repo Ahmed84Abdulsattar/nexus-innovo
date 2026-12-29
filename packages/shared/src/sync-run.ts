@@ -634,6 +634,11 @@ export const bimSourceSyncWarningSchema = z.discriminatedUnion('code', [
     kept: z.string().min(1).max(500),
     others: z.array(z.string().min(1).max(500)).min(1).max(10),
   }),
+  /**
+   * P2-50 (re-check L5): the Nexus projects with such a newcomer beyond the first 10 `source_project_ambiguous`
+   * warnings of a run. Count only, so the other warnings of the run are never pushed out of the list.
+   */
+  z.object({ code: z.literal('source_project_ambiguous_more'), count: z.number().int().min(1) }),
 ]);
 export type BimSourceSyncWarning = z.infer<typeof bimSourceSyncWarningSchema>;
 

@@ -926,7 +926,14 @@ export async function runBimSourceSync(
   if (counts.invalidRows > 0) warnings.push({ code: 'invalid_rows', count: counts.invalidRows });
   if (counts.versionsFailed > 0)
     warnings.push({ code: 'versions_failed', count: counts.versionsFailed });
-  details.warnings = dedupe(warnings).slice(0, 30);
+  // The list is cut at 30. The warnings of one source project each go last, so the count and summary warnings
+  // (`versions_failed`, `step_failed`, `model_files_failed`, `source_project_ambiguous_more`, ...) always fit
+  // (P2-50 re-check L5).
+  const unique = dedupe(warnings);
+  details.warnings = [
+    ...unique.filter((w) => w.code !== 'source_project_ambiguous'),
+    ...unique.filter((w) => w.code === 'source_project_ambiguous'),
+  ].slice(0, 30);
   if (notShown) {
     const sorted = sortNotShown(notShown);
     details.notShown = sorted.slice(0, SYNC_NOT_SHOWN_MAX);

@@ -1172,4 +1172,51 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
     expect(await livePlans()).toHaveLength(2);
     expect(last()).toMatchObject({ buildingsRevived: 1, levelsRevived: 4 });
   });
+
+  it('L5: 35 ambiguous projects and a failed file: 10 ambiguity warnings, one count for the rest, and model_files_failed is still in the list', async () => {
+    // 35 Nexus projects, each fed by a source project; then a second source project with each code.
+    const holders: { code: string; projectId: string }[] = [];
+    for (let i = 1; i <= 35; i++) {
+      const nexus = await nexusProject(`Fed ${i}`);
+      holders.push({
+        code: nexus.code,
+        projectId: tree.addProject(`Holder ${i}`, { jobNumber: nexus.code }).projectId,
+      });
+    }
+    // One model file that the database refuses (a trigger of the test, dropped at the end).
+    const bad = await linked('Refused.rvt');
+    tree.setDetail(newest(bad.file), tower());
+    await admin.query(`
+      CREATE FUNCTION public.p2_50_refuse_l5() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'p2_50 test: refused'; END $$`);
+    await admin.query(`CREATE TRIGGER p2_50_refuse_l5 BEFORE INSERT OR UPDATE ON bim.model
+                         FOR EACH ROW EXECUTE FUNCTION public.p2_50_refuse_l5()`);
+    try {
+      await run();
+      expect(
+        await rows(
+          `SELECT count(*)::int AS n FROM bim.source_project WHERE project_id IS NOT NULL`,
+        ),
+      ).toEqual([{ n: 36 }]);
+      for (const [i, h] of holders.entries())
+        tree.addProject(`Newcomer ${i + 1}`, { jobNumber: h.code });
+      nextDay();
+      const outcome = await run();
+      const warnings = outcome.details.warnings;
+      expect(warnings.length).toBeLessThanOrEqual(30);
+      expect(warnings).toContainEqual({ code: 'model_files_failed', count: 1 });
+      expect(warnings.filter((w) => w.code === 'source_project_ambiguous')).toHaveLength(10);
+      expect(warnings).toContainEqual({ code: 'source_project_ambiguous_more', count: 25 });
+      expect(syncRunDetailsSchema.safeParse(outcome.details).success).toBe(true);
+      // Every link stayed where it was.
+      expect(
+        await rows(
+          `SELECT count(*)::int AS n FROM bim.source_project WHERE project_id IS NOT NULL`,
+        ),
+      ).toEqual([{ n: 36 }]);
+    } finally {
+      await admin.query(`DROP TRIGGER p2_50_refuse_l5 ON bim.model`);
+      await admin.query(`DROP FUNCTION public.p2_50_refuse_l5()`);
+    }
+  });
 });
