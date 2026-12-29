@@ -789,7 +789,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
       ]);
       expect(JSON.stringify(lines)).not.toContain('detail');
       const stored = await rows<{ model: string }>(
-        `SELECT bim_ref ->> 'modelId' AS model FROM core.zone ORDER BY 1 COLLATE "C"`,
+        `SELECT bim_ref ->> 'modelId' AS model FROM core.zone ORDER BY bim_ref ->> 'modelId' COLLATE "C"`,
       );
       expect(stored.map((r) => r.model)).toEqual([order[0], order[2]]);
       // Not tried again at the next run.
@@ -847,7 +847,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
     const live = async () =>
       (
         await rows<{ key: string }>(
-          `SELECT external_id AS key FROM core.zone WHERE retired_at IS NULL ORDER BY 1 COLLATE "C"`,
+          `SELECT external_id AS key FROM core.zone WHERE retired_at IS NULL ORDER BY external_id COLLATE "C"`,
         )
       ).map((r) => r.key);
     expect(await live()).toEqual([`${FILE}-b:r1`, `${FILE}:r1`]);
