@@ -191,8 +191,11 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
     }
     template: {
       // On SIGTERM the api finishes the requests that are running (apps/api/src/common/http/shutdown.ts).
-      // The longest one is a CSV export, at most 60 s (EXPORT_DEADLINE_MS), so the platform waits 75 s
-      // before it kills the container; its default of 30 s would cut an export.
+      // The longest one is a CSV export: it may run up to EXPORT_MAX_SEND_SECONDS (230 s), but on SIGTERM it is
+      // cut within 55 s (EXPORT_SHUTDOWN_CUT_MS), and a statement of its read ends within 60 s
+      // (EXPORT_DEADLINE_MS). So the platform waits 75 s before it kills the container, which leaves time to
+      // close the pool and the LISTEN connection; its default of 30 s would kill a running export without its
+      // csv_export_cut line. infra/scripts/alert-signals.test.mjs keeps these numbers in step.
       terminationGracePeriodSeconds: 75
       containers: [
         {

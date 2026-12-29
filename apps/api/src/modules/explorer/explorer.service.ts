@@ -319,14 +319,20 @@ export class ExplorerService {
    * The CSV of the same body. Reads and audit happen in ONE transaction with its own statement timeout:
    * the `export.explorer_csv` row (with the row count) is written before a byte is sent, and a failed
    * audit write cancels the export. The (bounded) rows are then streamed to the client.
+   *
+   * `notAfter` is the time (epoch ms) at which the whole request is cut (export-send-limit.ts): the read stops at
+   * EXPORT_DEADLINE_MS or at that time, whichever comes first. It is read again before every statement, because
+   * it moves earlier when the API is stopping.
    */
   async exportCsv(
     access: AccessContext,
     body: ExplorerQuery,
     context: AuditContext,
+    notAfter: () => number = () => Infinity,
   ): Promise<{ lines: Iterable<string>; rows: number }> {
     const now = new Date();
-    const deadline = Date.now() + EXPORT_DEADLINE_MS;
+    const own = Date.now() + EXPORT_DEADLINE_MS;
+    const deadline = (): number => Math.min(own, notAfter());
     const expired = (): ServiceUnavailableException =>
       new ServiceUnavailableException('The export took too long.');
     try {
@@ -343,13 +349,13 @@ export class ExplorerService {
     body: ExplorerQuery,
     context: AuditContext,
     now: Date,
-    deadline: number,
+    deadline: () => number,
     expired: () => Error,
   ): Promise<{ lines: Iterable<string>; rows: number }> {
     const lines = await this.db.transaction().execute(async (trx) => {
       // Before every statement: the time that is left becomes its statement_timeout.
       const guard = async (): Promise<void> => {
-        const left = deadline - Date.now();
+        const left = deadline() - Date.now();
         if (left <= 0) throw expired();
         await sql`SET LOCAL statement_timeout = ${sql.lit(`${Math.ceil(left)}ms`)}`.execute(trx);
       };

@@ -114,7 +114,18 @@ test('the api gets more time to stop than its longest request needs (Q291)', () 
       .replaceAll('_', ''),
   );
   assert.ok(exportMs >= 1000, 'EXPORT_DEADLINE_MS not found');
+  // A statement of the read that runs when SIGTERM comes may take the rest of the read deadline.
   assert.ok(grace >= exportMs / 1000 + 10, `grace ${grace} s for an export of ${exportMs} ms`);
+  // On SIGTERM every running export is cut within EXPORT_SHUTDOWN_CUT_MS (export-send-limit.ts); then the
+  // response, the HTTP server, the database pool and the LISTEN connection close. At least 10 s for those.
+  const cutMs = Number(
+    /export const EXPORT_SHUTDOWN_CUT_MS = ([\d_]+);/
+      .exec(read('apps/api/src/modules/explorer/export-send-limit.ts'))?.[1]
+      .replaceAll('_', ''),
+  );
+  assert.ok(cutMs >= 1000, 'EXPORT_SHUTDOWN_CUT_MS not found');
+  assert.ok(cutMs / 1000 + 10 <= grace, `grace ${grace} s for a shutdown cut of ${cutMs} ms`);
+  assert.ok(cutMs / 1000 + 10 <= 600, `a shutdown cut of ${cutMs} ms`);
   // Container Apps allows 600 s at most.
   assert.ok(grace <= 600);
 });

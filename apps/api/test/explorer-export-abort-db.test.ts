@@ -139,8 +139,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('CSV export: client abort (S
     },
   );
 
-  // P2-EXPORT-SENDLIMIT: a client that does not take the file holds its slot only up to the send limit
-  // (EXPORT_MAX_SEND_SECONDS, here a fraction of a second). The timer itself is in export-send-limit.test.ts.
+  // P2-EXPORT-SENDLIMIT: a client that does not take the file holds its slot only up to the limit of the whole
+  // request (EXPORT_MAX_SEND_SECONDS, here a fraction of a second). The timer starts with the request, so with
+  // this limit the cut may come during the read: the read then stops at its next statement (503 on a closed
+  // connection), and the slot is freed all the same. The timer itself is in export-send-limit.test.ts.
   describe('the send limit', () => {
     const bigBody = (): string =>
       JSON.stringify({
@@ -216,7 +218,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('CSV export: client abort (S
           const lines = cutLines(warn);
           expect(lines).toHaveLength(1);
           expect(lines[0]).toContain(`user=${me}`);
-          expect(lines[0]).toContain('after_ms=400');
+          expect(lines[0]).toContain(' reason=limit after_ms=400 ');
           expect(lines[0]).toMatch(/ sent_bytes=\d+:/);
           expect(lines[0]).not.toContain(asset);
           expect(lines[0]).not.toMatch(/p[0-7]|5m|previous_period/);
@@ -244,10 +246,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('CSV export: client abort (S
       const sendLimit = fx.app.get(ExportSendLimit, { strict: false });
       const before = sendLimit.maxSendMs;
       const warn = vi.spyOn(Logger.prototype, 'warn');
-      // About 8 MB over loopback takes well under 1 s, so 2 s is enough on a slow CI machine and short enough to
-      // wait past below.
-      sendLimit.maxSendMs = 2_000;
+      // The limit covers the read and the send. Reading the rows and sending about 8 MB over loopback take a few
+      // seconds at most, so 10 s is enough on a slow CI machine and short enough to wait past below.
+      const limitMs = 10_000;
+      sendLimit.maxSendMs = limitMs;
       try {
+        const started = Date.now();
         const res = await send(bigBody(), undefined);
         const chunks: Buffer[] = [];
         await new Promise<void>((resolve, reject) => {
@@ -262,7 +266,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('CSV export: client abort (S
         // The file ends with a whole row.
         expect(bytes.subarray(-2).toString()).toBe('\r\n');
         // Past the limit: the timer was cleared when the response closed, so nothing is cut and nothing logged.
-        await new Promise((r) => setTimeout(r, 2_500));
+        await new Promise((r) => setTimeout(r, Math.max(0, started + limitMs + 500 - Date.now())));
         expect(cutLines(warn)).toEqual([]);
         expect(slotTaken()).toBe(false);
       } finally {
