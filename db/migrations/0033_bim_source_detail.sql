@@ -50,6 +50,7 @@ SET LOCAL statement_timeout = DEFAULT;
 SET LOCAL lock_timeout = DEFAULT;
 
 -- Down Migration
+-- No lossy-down guard (orchestrator 2026-12-29): both columns are a read copy, and the next run reads them again.
 SET LOCAL lock_timeout = '5s';
 
 DROP INDEX bim.source_level_plan_view_idx;
