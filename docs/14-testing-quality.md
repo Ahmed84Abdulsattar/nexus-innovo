@@ -179,4 +179,19 @@ PowerShell: `$env:E2E_PORT=5401; $env:E2E_API_PORT=3401; pnpm --filter @nexus/we
 - **The rules, no database:** `apps/api/test/compression.test.ts`, on routes that exist only in that file. An answer of 50 kB and one of 500 kB with `br`, with `gzip` and with none, decoded to the same bytes; which encoding each `Accept-Encoding` gets (a browser's list, weights, `identity`, `deflate`, `zstd`, none); an answer under 1 kB and a small error left as they are; `Vary: Accept-Encoding` beside `Vary: Origin`, and the exposed CORS headers unchanged; a kept answer with one `ETag` for all three encodings, equal to the tag of the uncompressed bytes, its 304 (the tag, `W/`, a list) with no body and no encoding, and `HEAD`; a route marked `@NoCompression()` that holds a secret beside text the caller chose: never compressed, `no-store`, the same length whatever the guess, its errors too, and `GET /v1/config`; both decorators on one handler refused in either order; a streamed CSV; an event stream; an answer that already has a `Content-Encoding`; a compressed request body refused; the large answer, a 304 and a `HEAD` over a real socket; and `RESPONSE_COMPRESSION` (default on, `off`, anything else refused).
 - **The real routes on PostgreSQL:** `site-layout-db.test.ts` (the buildings with `br`, `gzip` and none, one tag, the 304 under each encoding, a 404 left alone, and `POST /v1/dev/token` never compressed) and `explorer-export-abort-db.test.ts` (the CSV export of about 32,000 rows through `br` and `gzip` over a real socket: the same file, and the export slot is freed).
 - **Sizes and cost:** `site-layout-perf.test.ts` (part `test (api-perf)`) sends the buildings and the models of the 20 x 40 project with each encoding in turn, 100 times, and prints the bytes, the p50 and p95 of the whole request, and the p95 of the compression alone on the same bytes (the processor time it adds), plus Brotli at qualities 4, 5, 6 and 11 for comparison. It fails when `br` or `gzip` sends more than a third of the bytes of the buildings (half for the models), when a compressed request is over the 200 ms limit, or when `br` is larger than `gzip`.
+- **Measured (CI machine, 2026-12-28, 100 runs each, Brotli quality 4, gzip level 6).** "Request p95" is the whole request through `inject`, the database read included; "compression alone" is the same bytes compressed with nothing else, which is the processor time compression adds.
+
+  | Answer | Encoding | Bytes | Share | Request p95 | Compression alone, p95 |
+  |---|---|---|---|---|---|
+  | Buildings, 20 x 40, outlines of 50 points | none | 253,411 | 100% | 10.9 ms | — |
+  | | gzip | 26,357 | 10.4% | 13.5 ms | 1.3 ms |
+  | | br | 23,452 | 9.3% | 13.2 ms | 1.1 ms |
+  | Buildings, outlines of 500 points (worst case) | none | 466,731 | 100% | 25.0 ms | — |
+  | | gzip | 56,022 | 12.0% | 33.0 ms | 2.6 ms |
+  | | br | 34,016 | 7.3% | 31.8 ms | 2.2 ms |
+  | Models, 20 | none | 6,851 | 100% | 2.7 ms | — |
+  | | gzip | 1,624 | 23.7% | 3.9 ms | under 0.1 ms |
+  | | br | 1,549 | 22.6% | 3.6 ms | 0.1 ms |
+
+  Brotli by quality on the worst case, compression alone: 4 gives 34,016 bytes in 2.5 ms, 5 gives 34,168 in 4.4 ms, 6 gives 34,584 in 5.4 ms, 11 gives 24,488 in 543 ms. So quality 4: the same bytes as 5 and 6 for half the time, and 11 is not for answers made per request. The request p95 of a large answer grows by more than the compression alone (about 7 ms on the worst case) because an answer over 4 to 64 kB (by the number of cores) is compressed as a stream on the thread pool, not in one call.
 - **Not tested here:** a proxy in front of the API (Q580). When one is added, check on the deployed environment that an answer has exactly one `Content-Encoding` and that `If-None-Match` still gets a 304 through it.
