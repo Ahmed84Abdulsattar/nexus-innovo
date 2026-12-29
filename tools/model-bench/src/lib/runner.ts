@@ -489,6 +489,42 @@ async function measureOne(
           metrics.detail['cut-pixels'] =
             `the picture did not settle in 30 s, or the recording stopped (${pixels.describe(cut.startEpochMs)})`;
         }
+        if (options.keepFrames && last === null) {
+          // TEMPORARY DIAGNOSTICS: why did the recording stop?
+          const before = pixels.frames;
+          const raf = await page.evaluate(
+            () =>
+              new Promise<number>((resolve) => {
+                let n = 0;
+                const tick = () => {
+                  n += 1;
+                  requestAnimationFrame(tick);
+                };
+                requestAnimationFrame(tick);
+                setTimeout(() => resolve(n), 500);
+              }),
+          );
+          const duringRaf = pixels.frames - before;
+          const shotStart = Date.now();
+          const shot = await session
+            .send('Page.captureScreenshot', { format: 'png' })
+            .then((answer) => answer.data.length)
+            .catch((failure: unknown) => String(failure));
+          const shotMs = Date.now() - shotStart;
+          const afterShot = pixels.frames - before;
+          await session.send('Page.stopScreencast').catch(() => undefined);
+          await session
+            .send('Page.startScreencast', {
+              format: 'png',
+              maxWidth: FRAME_MAX,
+              maxHeight: FRAME_MAX,
+              everyNthFrame: 1,
+            })
+            .catch(() => undefined);
+          await sleep(600);
+          metrics.detail['diag'] =
+            `rAF in 500 ms: ${raf}; frames during: ${duringRaf}; screenshot ${shot} in ${shotMs} ms; frames after shot: ${afterShot}; after restart: ${pixels.frames - before}; ${pixels.describe(cut.startEpochMs)}`;
+        }
         if (options.keepFrames) {
           metrics.detail['pixels-load'] = pixels.describe(place.origin);
           metrics.detail['pixels-cut'] = pixels.describe(cut.startEpochMs);
