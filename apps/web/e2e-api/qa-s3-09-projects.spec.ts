@@ -2,7 +2,11 @@ import AxeBuilder from '@axe-core/playwright';
 import { mkdirSync } from 'node:fs';
 import process from 'node:process';
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { withPerProjectAccess } from './access-mode';
 import { withDb } from './db';
+
+// These tests are about project scope: they run with per-project access, the way back of ADR 0024 (access-mode.ts).
+withPerProjectAccess();
 
 // QA of the admin Projects screen (S3-09 step 4) against the REAL local API and this run's own database: what is
 // stored after the browser flow (project periods, placements, linking items, audit rows, earlier readings), who is

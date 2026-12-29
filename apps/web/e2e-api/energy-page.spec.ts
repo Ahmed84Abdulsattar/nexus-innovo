@@ -2,7 +2,11 @@ import { mkdirSync } from 'node:fs';
 import process from 'node:process';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { withPerProjectAccess } from './access-mode';
 import { type Query, withDb } from './db';
+
+// These tests are about project scope: they run with per-project access, the way back of ADR 0024 (access-mode.ts).
+withPerProjectAccess();
 
 // The energy page (S5-06 to S5-08) against the REAL local API (AUTH_MODE=dev) and this
 // run's own database (`nexus_e2e_api_<suffix>`, see db.ts). The spec seeds four energy assets into sample project 01 with their

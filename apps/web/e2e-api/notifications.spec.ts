@@ -2,7 +2,11 @@ import { mkdirSync } from 'node:fs';
 import process from 'node:process';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { withPerProjectAccess } from './access-mode';
 import { type Query, withDb } from './db';
+
+// These tests are about project scope: they run with per-project access, the way back of ADR 0024 (access-mode.ts).
+withPerProjectAccess();
 
 // Notifications (D21-04c to D21-04e) against the REAL local API (AUTH_MODE=dev) and this run's own database
 // (`nexus_e2e_api_<suffix>`, see db.ts). The spec seeds DATOMS events straight into events.event (migrations 0015 and

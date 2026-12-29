@@ -112,6 +112,9 @@ describe('telemetry to Application Insights (Q292)', () => {
       managedIdentityClientId: '00000000-0000-4000-8000-00000000c333',
     });
 
+    // A user without a role and without the default role (ADR 0024 gives every signed-in user `viewer`): the
+    // route with the project id in its path answers 403, so the record must hold the template, not the id.
+    t.directory.setDefaultRole(null);
     const token = await t.token();
     const denied = await t.get(`/v1/test-auth/projects/${PROJECT}?q=secret-search`, token);
     expect(denied.statusCode).toBe(403);

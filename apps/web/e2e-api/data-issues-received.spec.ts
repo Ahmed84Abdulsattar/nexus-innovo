@@ -2,7 +2,11 @@ import { mkdirSync } from 'node:fs';
 import process from 'node:process';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { withPerProjectAccess } from './access-mode';
 import { type Query, withDb } from './db';
+
+// These tests are about project scope: they run with per-project access, the way back of ADR 0024 (access-mode.ts).
+withPerProjectAccess();
 
 // "Data issue reports" (DI-06) and their badge on the bell (DI-07) against the REAL local API (AUTH_MODE=dev) and this run's own database (see db.ts).
 // A viewer of sample project 01 sends a report; the project manager group holds project 01, so it receives it. The

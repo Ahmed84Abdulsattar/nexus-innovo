@@ -150,3 +150,25 @@ overrides:
   # DEPS-1225. From @esri/calcite-components (under @arcgis/core, which is pinned) and commitlint
   # (GHSA-mc5p-3gj7-h877, `compat` template injection).
   'es-toolkit@>=1.26.0 <1.53.1': 1.53.2
+  # P2-SYNC-MAIN (first run of the job `audit` on phase 2, 2026-12-29). Dev only, never in an image: both come
+  # from @stoplight/prism-cli 5.14.2, the mock API of P2-34 (pinned: later releases need Node 24).
+  # GHSA-r5fr-rjxr-66jc (code injection through `_.template`): postman-collection pins lodash 4.17.21.
+  'lodash@>=4.0.0 <4.18.1': 4.18.1
+  # GHSA-qxc2-j82w-r537 (`helpers.fake` runs code), the part that has a fix: prism-http 5.12 asks for faker ^6, and
+  # faker 10 is what prism-http 5.16 uses. `pnpm mock:api:smoke` (CI) proves the mock still serves every path.
+  # The other part, faker 5.5.3 pinned by postman-collection, is under `auditConfig` below.
+  '@stoplight/prism-http>@faker-js/faker': 10.6.0
+
+# Advisories that `pnpm audit` (the job `audit` of ci.yml and weekly-scan.yml) does not report. Each entry is an
+# open, accepted finding with its date, why no fix can be taken and why it cannot be reached. Remove the entry
+# when a fix can be taken.
+auditConfig:
+  ignoreGhsas:
+    # OPEN, accepted for now (P2-SYNC-MAIN, 2026-12-29; to be confirmed by the security review): high,
+    # @faker-js/faker 5.5.3, `helpers.fake` runs code from a template text. Fixed in 10.5.0. The copy comes from
+    # postman-collection 4.5.0, which pins 5.5.3 and does not load with faker 10 (tried: the mock stops at start).
+    # postman-collection comes from @stoplight/prism-cli 5.14.2, the mock API of P2-34 (the last release for
+    # Node 22). Dev only: it is in no image and no bundle. Not reachable: the mock reads only our own
+    # docs/proposals/phase2/openapi-phase2.yaml, listens on 127.0.0.1 only (scripts/mock-api/lib.mjs), and no
+    # Postman collection, the only caller of that code, is ever loaded.
+    - GHSA-qxc2-j82w-r537
