@@ -161,7 +161,7 @@ overrides:
 
 # Advisories that `pnpm audit` (the job `audit` of ci.yml and weekly-scan.yml) does not report. Each entry is an
 # open, accepted finding with its date, why no fix can be taken and why it cannot be reached. Remove the entry
-# when a fix can be taken.
+# when a fix can be taken. Every entry also needs its accepted path in infra/scripts/audit-accepted.mjs.
 auditConfig:
   ignoreGhsas:
     # OPEN, accepted for now (P2-SYNC-MAIN, 2026-12-29; to be confirmed by the security review): high,
@@ -171,4 +171,7 @@ auditConfig:
     # Node 22). Dev only: it is in no image and no bundle. Not reachable: the mock reads only our own
     # docs/proposals/phase2/openapi-phase2.yaml, listens on 127.0.0.1 only (scripts/mock-api/lib.mjs), and no
     # Postman collection, the only caller of that code, is ever loaded.
+    # Narrow: the job `audit` also runs infra/scripts/audit-accepted.mjs, which fails when this advisory is
+    # reached by any path other than @stoplight/prism-cli > ... > postman-collection > @faker-js/faker.
+    # Look again by 2027-03-31: is there a Prism or postman-collection release that takes faker 10.5 or later?
     - GHSA-qxc2-j82w-r537

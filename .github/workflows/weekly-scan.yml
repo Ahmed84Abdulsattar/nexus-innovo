@@ -68,6 +68,13 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: pnpm audit --audit-level high
+      # The ignore list of pnpm-workspace.yaml hides an advisory everywhere. This reads the audit without the
+      # list and fails when an accepted advisory is reached by any other path than the accepted one. pnpm ends
+      # with 1 when it reports anything, hence "|| true": the check fails by itself on an output it cannot read.
+      - name: Accepted advisories are reached only as accepted
+        run: |
+          pnpm audit --json --ignore-workspace > "$RUNNER_TEMP/audit.json" || true
+          node infra/scripts/audit-accepted.mjs "$RUNNER_TEMP/audit.json"
 
   # Reads GitHub only. It has no environment: GitHub would create a missing environment `scan` by itself,
   # without protection (release.md section 2). The image job below starts only when a release exists and

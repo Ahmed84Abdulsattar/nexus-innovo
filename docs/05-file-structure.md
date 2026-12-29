@@ -340,7 +340,8 @@ nexus/
 │   │                                 # container: database roles of the identities), app-logins.sh (way back),
 │   │                                 # release.mjs (the release order), release-checks.mjs
 │   │                                 # (checks around a release), fill-web-config.mjs (addresses in the web
-│   │                                 # headers), *.test.mjs (CI job `bicep`)
+│   │                                 # headers), audit-accepted.mjs (CI job `audit`: an accepted advisory is
+│   │                                 # reached only by its accepted path), *.test.mjs (CI job `bicep`)
 │   ├── modules/                      # network (VNet, NSGs, NAT gateway, private DNS), privateEndpoint,
 │   │                                 # appInsights (+ Log Analytics), identities (api, worker, migrate,
 │   │                                 # ops), keyVault, keyVaultGeneratedSecrets, keyVaultPlaceholders,

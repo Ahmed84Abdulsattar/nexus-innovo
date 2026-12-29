@@ -264,6 +264,13 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: pnpm audit --audit-level high
+      # The ignore list of pnpm-workspace.yaml hides an advisory everywhere. This reads the audit without the
+      # list and fails when an accepted advisory is reached by any other path than the accepted one. pnpm ends
+      # with 1 when it reports anything, hence "|| true": the check fails by itself on an output it cannot read.
+      - name: Accepted advisories are reached only as accepted
+        run: |
+          pnpm audit --json --ignore-workspace > "$RUNNER_TEMP/audit.json" || true
+          node infra/scripts/audit-accepted.mjs "$RUNNER_TEMP/audit.json"
 
   # actionlint (with shellcheck) on every workflow: syntax, expressions, unknown inputs and outputs, shell
   # quoting, and text of an event used inside a script. The container has no network.
