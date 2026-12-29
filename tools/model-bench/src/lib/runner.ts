@@ -492,17 +492,8 @@ async function measureOne(
         if (options.keepFrames && last === null) {
           // TEMPORARY DIAGNOSTICS: why did the recording stop?
           const before = pixels.frames;
-          const raf = await page.evaluate(
-            () =>
-              new Promise<number>((resolve) => {
-                let n = 0;
-                const tick = () => {
-                  n += 1;
-                  requestAnimationFrame(tick);
-                };
-                requestAnimationFrame(tick);
-                setTimeout(() => resolve(n), 500);
-              }),
+          const raf = await page.evaluate<number>(
+            'new Promise((resolve) => { let n = 0; const tick = () => { n += 1; requestAnimationFrame(tick); }; requestAnimationFrame(tick); setTimeout(() => resolve(n), 500); })',
           );
           const duringRaf = pixels.frames - before;
           const shotStart = Date.now();
