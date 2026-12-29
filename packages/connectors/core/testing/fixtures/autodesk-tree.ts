@@ -89,7 +89,10 @@ export class AutodeskShapedTree {
   }
 
   /** A project with one top folder. Returns both ids. */
-  addProject(name: string): { projectId: string; topFolderId: string } {
+  addProject(
+    name: string,
+    options: { jobNumber?: string } = {},
+  ): { projectId: string; topFolderId: string } {
     const n = this.next();
     const projectId = `b.00000000-0000-4000-8000-000000${n}`;
     const topFolderId = `urn:adsk.wipprod:fs.folder:co.syn-tree-${n}`;
@@ -98,6 +101,8 @@ export class AutodeskShapedTree {
       id: projectId,
       attributes: {
         name,
+        // SYNTHETIC: where the real source reports a project's job number is not verified (Q600).
+        ...(options.jobNumber !== undefined ? { jobNumber: options.jobNumber } : {}),
         extension: { type: 'projects:autodesk.bim360:Project', version: '1.0' },
       },
       relationships: { rootFolder: { data: { type: 'folders', id: topFolderId } } },
@@ -109,6 +114,17 @@ export class AutodeskShapedTree {
     this.publish(topFolderId);
     this.publishProjects();
     return { projectId, topFolderId };
+  }
+
+  /** The source now reports this job number for the project (undefined: none). */
+  setJobNumber(projectId: string, jobNumber: string | undefined): void {
+    const row = this.projects.find((p) => p.id === projectId);
+    if (!row) throw new Error('synthetic tree: unknown project');
+    const rest = Object.fromEntries(
+      Object.entries(row.attributes ?? {}).filter(([key]) => key !== 'jobNumber'),
+    );
+    row.attributes = { ...rest, ...(jobNumber !== undefined ? { jobNumber } : {}) };
+    this.publishProjects();
   }
 
   /** The project is gone from the project list. Its folders stay in the fixture, unlisted. */

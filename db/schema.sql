@@ -2219,7 +2219,8 @@ BEGIN
        ('syncing', 'ready'), ('syncing', 'failed'), ('syncing', 'retired'),
        ('failed', 'syncing'), ('failed', 'retired'),
        ('ready', 'superseded'), ('ready', 'retired'),
-       ('superseded', 'ready'), ('superseded', 'retired')) THEN
+       ('superseded', 'ready'), ('superseded', 'retired'),
+       ('retired', 'syncing')) THEN
     RAISE EXCEPTION 'bim.model_version: status "%" to "%" is not a step of the sync (docs/06 section 3)', OLD.status, NEW.status
       USING ERRCODE = 'insufficient_privilege';
   END IF;
@@ -2266,6 +2267,12 @@ CREATE TABLE bim.source_project (
   first_seen_at       timestamptz NOT NULL DEFAULT now(),
   retired_at          timestamptz,
   updated_at          timestamptz NOT NULL DEFAULT now(),
+  -- Migration 0035 (P2-50): the project's own code as the source reports it (Q490). The worker links a source project
+  -- to the Nexus project whose core.project.code is exactly equal. NULL = the source reports none: not linked.
+  job_number          text CONSTRAINT source_project_job_number_len_chk CHECK (char_length(job_number) BETWEEN 1 AND 100),
+  -- Migration 0035 (review M2): complete project lists in a row that reported another valid code, or none. The stored
+  -- code (and the link) is kept until catalogue.retire_after_misses of them; a read with the stored code resets it.
+  job_number_misses   int NOT NULL DEFAULT 0 CONSTRAINT source_project_job_number_misses_chk CHECK (job_number_misses >= 0),
   CONSTRAINT source_project_source_key UNIQUE (source_system, external_id),
   CONSTRAINT source_project_walk_pair_chk CHECK ((last_walk_at IS NULL) = (last_walk_complete IS NULL))
 );
@@ -2296,6 +2303,8 @@ CREATE TABLE bim.source_item (
   first_seen_at      timestamptz NOT NULL DEFAULT now(),
   retired_at         timestamptz,
   updated_at         timestamptz NOT NULL DEFAULT now(),
+  -- Migration 0035 (P2-50, review L4): when the model sync last failed on this file. Tried again 24 hours later.
+  model_sync_failed_at timestamptz,
   CONSTRAINT source_item_project_external_key UNIQUE (source_project_id, external_id),
   CONSTRAINT source_item_id_project_key UNIQUE (id, source_project_id),   -- target of the parent foreign key
   CONSTRAINT source_item_parent_fk FOREIGN KEY (parent_id, source_project_id)
@@ -2650,7 +2659,7 @@ INSERT INTO core.feature_flag (key, enabled, description) VALUES
   ('project.manpower',    false, 'Info box 1 manpower / HSE (phase 2)'),
   ('project.materials',   false, 'Info box 4 tracked materials (phase 2)'),
   ('project.gallery',     false, 'Gallery, drone library (phase 2)'),
-  ('project.bim',         false, 'Site layout: model, floor plans, zones (phase 2)'),
+  ('project.bim',         true,  'Site layout: model, floor plans, zones (phase 2)'),
   ('explorer.csv_export', true,  'CSV export in data explorer'),
   ('project.trips',       false, 'Trips: vehicle movement (phase 2)'),
   ('project.cctv',        false, 'CCTV: camera list and live view (phase 2)');

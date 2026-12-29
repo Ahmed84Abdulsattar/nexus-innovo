@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SYNC_NOT_SHOWN_MAX, syncNotShownItemSchema } from './schemas/modules.js';
 
 /**
  * `integration.sync_run.details` (the catalogue_sync_details migration): the typed summary of one job run, one shape per
@@ -619,6 +620,25 @@ export const bimSourceSyncWarningSchema = z.discriminatedUnion('code', [
   z.object({ code: z.literal('versions_failed'), count: z.number().int().min(1) }),
   /** A step of another task (mark tracked, levels and views) threw. Its name is a fixed code of the worker. */
   z.object({ code: z.literal('step_failed'), step: z.string().regex(/^[a-z0-9_-]{1,64}$/) }),
+  /**
+   * P2-50 (review M3): model files whose rows the database refused, in this run or in an earlier one whose 24 hour
+   * back-off has not ended yet. What they showed before stays. Count only.
+   */
+  z.object({ code: z.literal('model_files_failed'), count: z.number().int().min(1) }),
+  /**
+   * P2-50 (review M2): source projects that report the code of a Nexus project that another source project already
+   * feeds. The link stays where it was (`kept`), the others are not linked. The source's own project ids.
+   */
+  z.object({
+    code: z.literal('source_project_ambiguous'),
+    kept: z.string().min(1).max(500),
+    others: z.array(z.string().min(1).max(500)).min(1).max(10),
+  }),
+  /**
+   * P2-50 (re-check L5): the Nexus projects with such a newcomer beyond the first 10 `source_project_ambiguous`
+   * warnings of a run. Count only, so the other warnings of the run are never pushed out of the list.
+   */
+  z.object({ code: z.literal('source_project_ambiguous_more'), count: z.number().int().min(1) }),
 ]);
 export type BimSourceSyncWarning = z.infer<typeof bimSourceSyncWarningSchema>;
 
@@ -654,6 +674,15 @@ export const bimSourceSyncDetailsSchema = z.object({
   /** Requests the connector reported for this run (retries included where the connector counts them). */
   calls: count,
   warnings: z.array(bimSourceSyncWarningSchema).max(30),
+  /**
+   * What the model sync could not show, and why (ADR 0026, P2-50; `SyncNotShownItem`): the job's FULL current
+   * list, in a fixed order, at most `SYNC_NOT_SHOWN_MAX` lines. `notShownCount` is the real number and
+   * `notShownTruncated` is true exactly when it is over the limit. Absent when no step of the run made the list
+   * (the model sync is not part of the run, or it did not finish): then the newest run that has it still holds.
+   */
+  notShown: z.array(syncNotShownItemSchema).max(SYNC_NOT_SHOWN_MAX).optional(),
+  notShownCount: count.optional(),
+  notShownTruncated: z.boolean().optional(),
 });
 export type BimSourceSyncDetails = z.infer<typeof bimSourceSyncDetailsSchema>;
 

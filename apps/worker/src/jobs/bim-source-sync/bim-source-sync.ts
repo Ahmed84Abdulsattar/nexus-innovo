@@ -20,8 +20,13 @@ import type {
 } from '@nexus/db';
 import {
   BIM_SOURCE_SYNC_JOB,
+  SYNC_NOT_SHOWN_KINDS,
+  SYNC_NOT_SHOWN_MAX,
+  SYNC_NOT_SHOWN_NAME_MAX,
+  SYNC_NOT_SHOWN_REASONS,
   type BimSourceSyncDetails,
   type BimSourceSyncWarning,
+  type SyncNotShownItem,
 } from '@nexus/shared';
 import type { JobRunContext } from '../../common/job-runner.js';
 import { latestWalkSlot, loadBimSourceSettings } from './bim-source-settings.js';
@@ -123,6 +128,7 @@ const MAX_NAME = 500;
 const MAX_PATH = 4000;
 const MAX_FILE_TYPE = 32;
 const MAX_REGION = 100;
+const MAX_JOB_NUMBER = 100;
 const MAX_AUTHORING = 100;
 const MAX_INT4 = 2_147_483_647;
 
@@ -153,6 +159,26 @@ export function isTransientSourceError(error: unknown): boolean {
     ['timeout', 'unreachable', 'server', 'rate_limited'].includes(code) ||
     /^(ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|EHOSTUNREACH|ENETUNREACH|UND_ERR_)/.test(code)
   );
+}
+
+/**
+ * The fixed order of `notShown[]`: by kind and reason (the order of the shared lists), then project, then name. The
+ * same state gives the same list at every run, and a name longer than the contract allows is cut to it.
+ */
+export function sortNotShown(items: readonly SyncNotShownItem[]): SyncNotShownItem[] {
+  const kind = (i: SyncNotShownItem): number => SYNC_NOT_SHOWN_KINDS.indexOf(i.kind);
+  const reason = (i: SyncNotShownItem): number => SYNC_NOT_SHOWN_REASONS.indexOf(i.reason);
+  const text = (a: string | null, b: string | null): number =>
+    (a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0;
+  return items
+    .map((i) => ({ ...i, name: i.name === null ? null : i.name.slice(0, SYNC_NOT_SHOWN_NAME_MAX) }))
+    .sort(
+      (a, b) =>
+        kind(a) - kind(b) ||
+        reason(a) - reason(b) ||
+        text(a.projectId, b.projectId) ||
+        text(a.name, b.name),
+    );
 }
 
 function stopOf(error: unknown, ctx: JobRunContext): Stop | undefined {
@@ -285,6 +311,11 @@ export async function runBimSourceSync(
     );
     const liveBefore = [...stored.values()].filter((p) => p.retired_at === null).length;
     const seen = new Set<string>();
+    /**
+     * Projects whose code this list reports differently from the stored one (another valid code, or none): the
+     * value it reported. Counted as a miss only when the whole list was complete (review M2).
+     */
+    const jobNumberMisses = new Map<string, string | null>();
     let reachedLast = false;
     let complete = false;
     let invalid = 0;
@@ -304,6 +335,8 @@ export async function runBimSourceSync(
           name: project.name,
           region: optionalText(project.region, MAX_REGION),
         };
+        // The key a project is linked by (P2-50, Q490). Missing, too long or not plain text: UNKNOWN, not "none".
+        const jobNumber = validJobNumber(project.jobNumber);
         const known = stored.get(project.externalId);
         if (!known) {
           const id = randomUUID();
@@ -312,11 +345,14 @@ export async function runBimSourceSync(
             source_system: connector.sourceSystem,
             external_id: project.externalId,
             ...want,
+            job_number: jobNumber ?? null,
           });
           stored.set(project.externalId, {
             id,
             external_id: project.externalId,
             ...want,
+            job_number: jobNumber ?? null,
+            job_number_misses: 0,
             missed_reads: 0,
             retired_at: null,
           });
@@ -333,6 +369,20 @@ export async function runBimSourceSync(
         if (known.hub_name !== want.hub_name) set.hub_name = want.hub_name;
         if (known.name !== want.name) set.name = want.name;
         if (known.region !== want.region) set.region = want.region;
+        // A link is never lost on one read (review M2). A code where none was stored is taken at once; the stored
+        // code read again resets the miss count; another code, or none, is a miss, counted after the list (below).
+        if (jobNumber !== undefined && known.job_number === null) {
+          set.job_number = jobNumber;
+          known.job_number = jobNumber;
+        } else if (jobNumber === known.job_number) {
+          if (known.job_number_misses !== 0) {
+            set.job_number_misses = 0;
+            known.job_number_misses = 0;
+          }
+          jobNumberMisses.delete(known.id);
+        } else if (known.job_number !== null) {
+          jobNumberMisses.set(known.id, jobNumber ?? null);
+        }
         const revived = known.retired_at !== null;
         if (revived) {
           // Listed again: live again, and its tree (retired with it) is read at once, which revives what is there.
@@ -372,6 +422,8 @@ export async function runBimSourceSync(
       if (liveBefore > 0) emptyReads.projects += 1;
     } else if (retireAfter !== null) {
       details.projects.retired = await store.missProjects([...seen], retireAfter, startedAt);
+      // The same rule as for a project that is gone: N complete lists in a row before a code changes.
+      details.projects.updated += await store.missJobNumbers(jobNumberMisses, retireAfter);
     }
   };
 
@@ -671,6 +723,8 @@ export async function runBimSourceSync(
     startedAt,
     callOptions,
   };
+  /** What the steps could not show (ADR 0026). Undefined: no step of this run made such a list. */
+  let notShown: SyncNotShownItem[] | undefined;
   const runStep = async (step: BimSourceSyncStep): Promise<void> => {
     if (mustStop('steps')) {
       details.steps.push({ name: step.name, status: 'skipped', read: 0, written: 0 });
@@ -679,6 +733,8 @@ export async function runBimSourceSync(
     try {
       const result = await step.run(stepContext);
       details.calls += result.calls ?? 0;
+      if (result.notShown) notShown = [...(notShown ?? []), ...result.notShown];
+      if (result.warnings) warnings.push(...result.warnings);
       details.steps.push({
         name: step.name,
         status: result.cut ? 'cut' : 'ok',
@@ -870,7 +926,20 @@ export async function runBimSourceSync(
   if (counts.invalidRows > 0) warnings.push({ code: 'invalid_rows', count: counts.invalidRows });
   if (counts.versionsFailed > 0)
     warnings.push({ code: 'versions_failed', count: counts.versionsFailed });
-  details.warnings = dedupe(warnings).slice(0, 30);
+  // The list is cut at 30. The warnings of one source project each go last, so the count and summary warnings
+  // (`versions_failed`, `step_failed`, `model_files_failed`, `source_project_ambiguous_more`, ...) always fit
+  // (P2-50 re-check L5).
+  const unique = dedupe(warnings);
+  details.warnings = [
+    ...unique.filter((w) => w.code !== 'source_project_ambiguous'),
+    ...unique.filter((w) => w.code === 'source_project_ambiguous'),
+  ].slice(0, 30);
+  if (notShown) {
+    const sorted = sortNotShown(notShown);
+    details.notShown = sorted.slice(0, SYNC_NOT_SHOWN_MAX);
+    details.notShownCount = sorted.length;
+    details.notShownTruncated = sorted.length > SYNC_NOT_SHOWN_MAX;
+  }
   const status = details.warnings.length > 0 ? 'partial' : 'ok';
 
   const finishedAt = now();
@@ -913,6 +982,18 @@ function dedupe(warnings: readonly BimSourceSyncWarning[]): BimSourceSyncWarning
     seen.add(key);
     return true;
   });
+}
+
+/**
+ * A project code as the link of Q490 takes it: the reported text without the spaces around it, 1 to 100 characters
+ * and no control character. Anything else (missing, empty, too long) is UNKNOWN (`undefined`): it is never stored
+ * as "no code", so one bad read does not take a link away (review M2).
+ */
+export function validJobNumber(value: string | undefined): string | undefined {
+  const text = value?.trim();
+  if (text === undefined || text.length < 1 || text.length > MAX_JOB_NUMBER) return undefined;
+  // eslint-disable-next-line no-control-regex
+  return /[\u0000-\u001f\u007f]/.test(text) ? undefined : text;
 }
 
 function validProject(project: SourceModelProject): boolean {
