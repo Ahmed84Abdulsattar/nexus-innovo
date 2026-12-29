@@ -41,10 +41,10 @@ export interface AutodeskLink {
  * A public file of Autodesk's that needs no token: the viewer's own script, which route A downloads on every
  * cold run. Its size changes with the viewer's version; the result keeps the bytes.
  */
-export const AUTODESK_THROUGHPUT_URL =
+export const VIEWER_SCRIPT_URL =
   'https://developer.api.autodesk.com/modelderivative/v2/viewers/7.*/viewer3D.min.js';
 /** Used when no route A run counted a host (every run failed early). */
-export const AUTODESK_DEFAULT_HOST = 'developer.api.autodesk.com:443';
+export const DEFAULT_REMOTE_HOST = 'developer.api.autodesk.com:443';
 
 function splitHost(hostKey: string): { name: string; port: number } {
   const cut = hostKey.lastIndexOf(':');
@@ -141,11 +141,11 @@ export function remoteHosts(hostKeys: Iterable<string>): string[] {
 
 export async function measureAutodeskLink(
   hostKeys: Iterable<string>,
-  throughputUrl = AUTODESK_THROUGHPUT_URL,
+  throughputUrl = VIEWER_SCRIPT_URL,
 ): Promise<AutodeskLink> {
   const hosts = remoteHosts(hostKeys);
   const measured: HostRoundTrip[] = [];
-  for (const host of hosts.length > 0 ? hosts : [AUTODESK_DEFAULT_HOST])
+  for (const host of hosts.length > 0 ? hosts : [DEFAULT_REMOTE_HOST])
     measured.push(await tcpRoundTrip(host));
   return {
     measuredAt: new Date().toISOString(),

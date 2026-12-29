@@ -64,6 +64,19 @@ The review of PR #25 found the first version fair enough to integrate and not fa
 
 **So the bench cannot leak or spread:** the APS credentials are read once and removed from the process's environment, and the browser is started without them; `tools` is in `.dockerignore`; **the bench is outside the pnpm workspace, with its own lockfile**, so no install of the product resolves it; a test fails if anything in `apps/` or `packages/` imports the bench or if its name appears anywhere in `apps/`, `packages/`, `db/`, `infra/`, a Dockerfile or another workflow; the measurement job in CI runs only for pull requests of this repository.
 
+### 2.2 What the independent re-check changed (2026-12-29)
+
+The re-check of PR #25 found one measurement artefact and three unfairnesses, all fixed before any number of section 6 was taken again:
+
+| Finding | Before | Now |
+|---|---|---|
+| **H1, the phone layout moved the viewer** | At 412 px the floor list sits above the viewer. When it was filled in after the load, it grew, the viewer area shrank and moved, the canvas was drawn again, and the runner still read the old place: the mid phone's "drawn" landed 64 to 486 ms after "floors-ready" for that reason alone. | A measured run fixes the rows of the floor list and the properties, so the viewer area never moves. The page logs every size of the viewer area; **a run in which it changed after the runner read it is left out of the medians and counted in the report.** The CI smoke check has a mid-phone cold run for this. |
+| **H2, route A framed late** | Route A set its camera after `GEOMETRY_LOADED`, route B before its first tile. | Route A frames from the model's box when `loadDocumentNode` resolves, before the geometry streams. If it must frame again later, the result says why (Q559 item 14). |
+| **M1, the origin's distance** | Route B's files came from the laptop with only the profile's delay; route A's crossed the real internet to Autodesk on top of it. | Route B's origin gets **20 ms more round trip** at the proxy (`--origin-rtt`, an estimate of Azure UAE North, Q550), and a session that runs route A records the real round trip and download rate to Autodesk. Section 4, note 11. |
+| **L4, the recording's cost** | The report said it cost both routes the same. | It does not: the report now gives the frames recorded per second of every run (section 4, note 12). |
+
+Also: the bench's workflow keeps no token after checkout, audits the bench's lockfile (high and critical advisories fail) and runs the bench's own lint; the proxy stops a closed connection from taking from the shared budget and empties its rate limits between runs.
+
 ## 3. The method
 
 For each model × route × profile, `bench` does **10 cold runs and 10 warm runs** and reports the **median and the 95th percentile** (with ten runs, the 95th percentile is the slowest run).
@@ -74,7 +87,8 @@ For each model × route × profile, `bench` does **10 cold runs and 10 warm runs
 - **Before the first run:** the server compresses its text files, and the viewer token is asked for. No measured run pays for either.
 - **Profiles:**
   - **laptop:** the CPU as it is; the network at **50 Mbit/s down, 20 up, 25 ms round trip**; 1366 × 768;
-  - **mid phone:** the page's main thread 4× slower (DevTools CPU throttling); the network at 9 Mbit/s down, 3 up, 150 ms round trip; 412 × 915.
+  - **mid phone:** the page's main thread 4× slower (DevTools CPU throttling); the network at 9 Mbit/s down, 3 up, 150 ms round trip; 412 × 915, with the page's layout fixed so the viewer area never moves (2.2, H1).
+- **The origin is not this machine in the product.** Route B's files come from the bench's server on the laptop; the proxy adds **20 ms of round trip** to every connection to it, on top of the profile (`--origin-rtt`). Section 4, note 11.
 - **The network is a local proxy, for every profile.** DevTools throttling does not cover a page's workers, and the Autodesk viewer downloads in workers and over a WebSocket. Through the proxy, every byte of both routes passes one shared rate limit and the same delay, **and is counted there, per host**.
 - **The bench's server speaks HTTPS and HTTP/2**, with a certificate it makes in memory when it starts. The browser of a run is told to trust that one key. Route B pays for TLS and gets one multiplexed connection, as route A does.
 
@@ -119,8 +133,8 @@ A frame of a page that has not painted yet (white) is not counted, and the frame
 8. **FPS in a headless browser or in CI is drawn in software.** It compares only within one machine and one run. On the laptop, use `--headed` so the real GPU draws; the result file records the WebGL renderer, so a software run cannot be mistaken for a GPU run.
 9. **The quality settings are set alike where the viewers allow it, and written into every result:** the same background, antialiasing on, device pixel ratio 1, no shadows (route A: no ambient shadows, no ground shadow or reflection), no edge lines, no ghosting, and no "optimize navigation" in route A (it would drop quality while the camera moves). **What is left:** the antialiasing is not the same technique (route B: the GPU's multisampling; route A: the viewer's own pass after the frame), and route A draws progressively during the load, as a person would have it. For the orbit, progressive drawing is off.
 10. **Route B's viewer code is counted as it is today:** all of `@thatopen/components`, of which the page uses a small part. A product viewer built on `@thatopen/fragments` and three.js alone would send less code. Route A's viewer code is whatever Autodesk sends.
-11. **Both routes cross the same link and are counted at the same place**, on the laptop too. Before the review, route B's files came from the same machine with no link at all.
-12. **Recording the frames costs the browser a little**, the same for both routes, and it is off while the orbit's frames are counted.
+11. **Both routes cross the same shaped link and are counted at the same place**, on the laptop too (before the review, route B's files came from the same machine with no link at all). **But they do not start from the same distance, and the bench can only narrow that, not remove it.** Route A's bytes come from Autodesk over the real internet and then cross the profile's link: they pay the real distance to Autodesk's region (Q550) on top of the profile. Route B's bytes come from the laptop: they pay the profile plus **20 ms of round trip that the proxy adds to the local origin** (`--origin-rtt`), standing in for Nexus served from Azure UAE North. **20 ms is an estimate** until a round trip from a site to UAE North is measured (Q550); a different number is one flag. So that the reader can see the difference on the day, every session that runs route A also measures, straight from the laptop and unshaped, the TCP round trip to each Autodesk host the runs used and the download rate of the viewer script, and writes both into the result ("the real link to Autodesk"). A route A that is slow because Autodesk's region is far is slow for Innovo's users too, so this is not corrected for, only stated.
+12. **Recording the frames does not cost both routes the same.** The browser makes a frame only when the page changed, and the recorder encodes every frame it makes: a viewer that draws more frames (route A's progressive drawing, or a viewer that redraws on every tile) gives the recorder more work while it loads, on the same CPU the viewer uses. So every run reports **the frames recorded per second**, and the two routes' numbers say how unequal the cost was. The recording is off while the orbit's frames are counted.
 13. **What the numbers do not show** is section 7: what route B needs beside speed.
 
 ## 5. The sample models and their licences

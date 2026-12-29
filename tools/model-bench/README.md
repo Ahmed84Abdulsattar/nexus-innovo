@@ -10,26 +10,26 @@ The method, the fairness notes and the numbers: `docs/proposals/phase2/model-rou
 
 ## Commands
 
-**The bench is a project of its own, outside the Nexus pnpm workspace**, with its own `pnpm-lock.yaml` and `pnpm-workspace.yaml` (the same 7-day release-age rule). Install it once with `pnpm --dir tools/model-bench install`; the product's `pnpm install` does not touch it, and the product's `pnpm typecheck` and `pnpm test` do not run it (its own workflow does). `pnpm lint` and `pnpm format:check` at the root do cover its files.
+**The bench is a project of its own, outside the Nexus pnpm workspace**, with its own `pnpm-lock.yaml` and `pnpm-workspace.yaml` (the same 7-day release-age rule). Install it once with `pnpm --dir tools/model-bench install`; the product's `pnpm install` does not touch it, and the product's `pnpm typecheck` and `pnpm test` do not run it (its own workflow does). `pnpm lint` and `pnpm format:check` at the root do cover its files. The bench also has its own lint, `pnpm --dir tools/model-bench lint` (`eslint.bench.config.js`, passed with `-c`: it is not named `eslint.config.js`, so the root's lint never picks it up), and its workflow runs that lint and `pnpm --dir tools/model-bench audit --audit-level=high`.
 
 All from the repository root. `<model>` is a sample id (`duplex-a`, `clinic-architectural`, `clinic-plumbing`)
 or a path to any `.ifc` file.
 
-| Command                                                                       | What it does                                                                                                                                                                                                     |
-| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm --dir tools/model-bench models:fetch [id …]`                            | Downloads the public samples into `models/` (git-ignored). Size and SHA-256 are checked.                                                                                                                         |
-| `pnpm --dir tools/model-bench convert <model>`                                | Route B, once: IFC to `out/models/<id>/model.frag` and `storeys.json`. Prints time, memory, sizes and the version (the SHA-256 of the result). The same file always gives the same bytes.                        |
-| `pnpm --dir tools/model-bench aps:prepare <model>`                            | Route A, once: uploads the IFC to Autodesk and starts one SVF2 conversion. Prints the URN. `--conversion-method legacy\|modern\|v3\|v4` names the IFC loader (default `v4`); it is written into the results.     |
-| `pnpm --dir tools/model-bench aps:prepare --urn <urn> --id <id>`              | Route A on a model that exists already (a Forma file version). Nothing is uploaded.                                                                                                                              |
-| `pnpm --dir tools/model-bench aps:ifc-export --urn <urn> --id <id> --confirm` | **The RVT to IFC spike (Q558). Do not run it before there are keys and a real building.** Asks Autodesk for one IFC export of a Revit file version, downloads it, and prints the time, the size and the storeys. |
-| `pnpm --dir tools/model-bench serve`                                          | The bench page on https://localhost:8790, to look at both routes. Stop it (Ctrl+C) when you are not using it.                                                                                                    |
-| `pnpm --dir tools/model-bench bench [options]`                                | The measurement. Writes `out/results/<label>.json` and `.md`.                                                                                                                                                    |
-| `pnpm --dir tools/model-bench smoke <model>`                                  | The CI check of route B: convert, open through the proxy and over HTTPS, check the marks, the pixel check, the byte count and the CPU slowdown.                                                                  |
+| Command                                                                       | What it does                                                                                                                                                                                                                     |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm --dir tools/model-bench models:fetch [id …]`                            | Downloads the public samples into `models/` (git-ignored). Size and SHA-256 are checked.                                                                                                                                         |
+| `pnpm --dir tools/model-bench convert <model>`                                | Route B, once: IFC to `out/models/<id>/model.frag` and `storeys.json`. Prints time, memory, sizes and the version (the SHA-256 of the result). The same file always gives the same bytes.                                        |
+| `pnpm --dir tools/model-bench aps:prepare <model>`                            | Route A, once: uploads the IFC to Autodesk and starts one SVF2 conversion. Prints the URN. `--conversion-method legacy\|modern\|v3\|v4` names the IFC loader (default `v4`); it is written into the results.                     |
+| `pnpm --dir tools/model-bench aps:prepare --urn <urn> --id <id>`              | Route A on a model that exists already (a Forma file version). Nothing is uploaded.                                                                                                                                              |
+| `pnpm --dir tools/model-bench aps:ifc-export --urn <urn> --id <id> --confirm` | **The RVT to IFC spike (Q558). Do not run it before there are keys and a real building.** Asks Autodesk for one IFC export of a Revit file version, downloads it, and prints the time, the size and the storeys.                 |
+| `pnpm --dir tools/model-bench serve`                                          | The bench page on https://localhost:8790, to look at both routes. Stop it (Ctrl+C) when you are not using it.                                                                                                                    |
+| `pnpm --dir tools/model-bench bench [options]`                                | The measurement. Writes `out/results/<label>.json` and `.md`.                                                                                                                                                                    |
+| `pnpm --dir tools/model-bench smoke <model>`                                  | The CI check of route B: convert, open through the proxy and over HTTPS (laptop cold and warm, one mid-phone cold run), check the marks, the pixel check, that the viewer area never moved, the byte count and the CPU slowdown. |
 
 `bench` options: `--models a,b` · `--routes a,b` · `--profiles laptop,mid-phone` · `--runs 10` · `--floor <name or number>`
 (the storey to cut, the same on both routes: give it whenever both routes are measured) · `--anim 600` (the lift of
 the second, secondary cut; `0` leaves it out) · `--headed` (a visible window: the real GPU) · `--software` (CI) ·
-`--label name` · `--urn <urn>`.
+`--label name` · `--urn <urn>` · `--origin-rtt <ms>` (the extra round trip of route B's origin, default 20: see below).
 
 ## How a run is measured
 
@@ -41,6 +41,14 @@ The same code measures both routes (`src/lib/runner.ts`):
   these, as a second opinion.
 - **At the proxy** (`proxy.ts`): every profile goes through a local proxy that shapes the link and counts the bytes
   per host, for both routes alike. Laptop: 50 / 20 Mbit/s, 25 ms. Mid phone: 9 / 3 Mbit/s, 150 ms.
+- **The distance to the origin** (`proxy.ts`, `link.ts`): route B's files come from this machine, so the proxy
+  gives them `--origin-rtt` more round trip (default 20 ms, an estimate of Nexus in Azure UAE North until a
+  round trip from a site is measured, Q550). Route A comes from Autodesk over the real internet and pays that
+  distance on top of the profile; a session that runs route A measures it (the TCP round trip to each Autodesk
+  host it used and one download of the viewer script, unshaped) and writes it into the result.
+- **The viewer area never moves** (`main.ts`, `style.css`): a measured run fixes the page's layout, and the page
+  logs every size of the viewer area. A run in which it changed size or place after the runner read it is left
+  out of the medians and counted in the report.
 - **Over HTTPS** (`cert.ts`, `server.ts`): the bench server speaks HTTPS and HTTP/2 like Autodesk's hosts, with a
   certificate made in memory at start. It is never written to a file.
 - **The routes take turns**, each cold run is a new browser, the text files are compressed and the token is asked
@@ -92,7 +100,8 @@ conversion (ADR 0025 decision 2, P2-41a). A conversion costs Autodesk tokens onc
 ```
 src/lib/      samples (with licences), ifc-index (the floor list and the storey height check), convert,
               aps (route A's one-time step and the IFC export), cert (the server's certificate), server,
-              proxy (the link of a run, and its byte count), pixels (what is on the screen), runner, stats, report
+              proxy (the link of a run, and its byte count), link (the real link to Autodesk), pixels (what is
+              on the screen), runner, stats, report
 src/cli/      one file per command
 web/          the bench page: main.ts (the shared controls), cut.ts (the floor cut rules of both routes),
               route-a.ts (Autodesk viewer), route-b.ts (That Open Components and Fragments)
