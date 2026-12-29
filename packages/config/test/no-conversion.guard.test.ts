@@ -23,9 +23,10 @@ import { describe, expect, it } from 'vitest';
  * WHEN THE WEB GETS THE AUTODESK VIEWER (the frontend team, from the guide in docs/11): the viewer's script and style addresses are Autodesk hosts. Add
  * the ONE file that holds them to `HOST_ALLOWED` below, in the same change, and nothing else.
  *
- * THE SPIKE OF P2-41a (Q621): its dev-only script converts one sample file that is not Innovo's, with the spike's own
- * application. That script orders a conversion on purpose. It must not be part of what runs or ships: keep it out
- * of the apps and packages, and decide in that task how this guard names the one exception.
+ * THE ONE EXCEPTION (Q621, Q558): `tools/model-bench/`. It is tooling for the speed test of the two ways to show a
+ * model and for the spike of P2-41a: run by hand, with its own credentials, on sample files that are not Innovo's.
+ * It orders a conversion on purpose. It is never deployed, and the last group of tests below keeps it that way: no
+ * app or package imports it or depends on it, and no image or deploy workflow takes it in.
  */
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -56,6 +57,17 @@ const GENERATED = new Set(['pnpm-lock.yaml']);
 /** The one place that may name an Autodesk host: the connector's source. */
 const HOST_ALLOWED = (name: string): boolean =>
   name.startsWith('packages/connectors/autodesk-forma/src/');
+
+/**
+ * The one named exception (Q621, Q558): hand-run tooling that is never deployed. An exact path prefix, not a
+ * pattern: `tools/` as a whole is NOT excepted, and neither is a folder of this name anywhere else.
+ */
+const TOOLING_EXCEPTION = 'tools/model-bench/';
+const isExcepted = (name: string): boolean => name.startsWith(TOOLING_EXCEPTION);
+/** Where what runs and ships lives (the workspace of pnpm-workspace.yaml). */
+const SHIPS = /^(apps|packages|db)\//;
+/** A quoted text that reaches into the tools folder: `../../tools/x`, `tools/model-bench`, `/repo/tools/…`. */
+const INTO_TOOLS = /['"`]([^'"`\n]*\/)?tools\/[^'"`\n]*['"`]|model-bench/;
 
 const AUTODESK_HOST = /autodesk\.(com|io|net)|autodesk-forge|\bforge\.autodesk\b/i;
 
@@ -90,7 +102,7 @@ const rel = (path: string): string => relative(root, path).split(sep).join('/');
 describe('no code path can start a conversion at Autodesk', { timeout: 60_000 }, () => {
   const all = files(root).map(rel);
   const scanned = all
-    .filter((name) => CODE.test(name) && !isTest(name) && !GENERATED.has(name))
+    .filter((name) => CODE.test(name) && !isTest(name) && !GENERATED.has(name) && !isExcepted(name))
     .map((name) => ({ name, text: readFileSync(join(root, name), 'utf8') }));
 
   it('scans the whole repository, not a list of folders', () => {
@@ -170,5 +182,97 @@ describe('no code path can start a conversion at Autodesk', { timeout: 60_000 },
       }
     }
     expect(found).toEqual([]);
+  });
+});
+
+/**
+ * Q621: the excepted tooling can never become part of what runs. These tests read the tests too (a test that
+ * imported the tooling would run its code in CI), so they use every file of the workspace, not `scanned`.
+ */
+describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_000 }, () => {
+  const all = files(root).map(rel);
+  const read = (name: string): string => readFileSync(join(root, name), 'utf8');
+
+  it('the exception is one exact folder', () => {
+    expect(isExcepted('tools/model-bench/src/aps.ts')).toBe(true);
+    expect(isExcepted('tools/other/aps.ts')).toBe(false);
+    expect(isExcepted('tools/model-bench-2/aps.ts')).toBe(false);
+    expect(isExcepted('apps/api/src/tools/model-bench/aps.ts')).toBe(false);
+    expect(isExcepted('packages/tools/model-bench/aps.ts')).toBe(false);
+  });
+
+  it('the pattern sees every way of reaching into the tools folder', () => {
+    for (const text of [
+      "import { x } from '../../tools/model-bench/src/aps.js';",
+      "import { x } from '../../../tools/other/x.js';",
+      'const p = await import(`${root}/tools/model-bench/index.js`);',
+      '"model-bench": "workspace:*"',
+      '"@nexus/model-bench": "link:../../tools/model-bench"',
+      "require('tools/x')",
+    ]) {
+      expect(INTO_TOOLS.test(text), text).toBe(true);
+    }
+    for (const text of [
+      "import { devtools } from 'zustand/middleware';",
+      "import { x } from './tooling.js';",
+      "const a = 'react-devtools/standalone';",
+    ]) {
+      expect(INTO_TOOLS.test(text), text).toBe(false);
+    }
+  });
+
+  it('no file of an app or a package imports from tools, and none depends on model-bench', () => {
+    const shipped = all.filter((name) => SHIPS.test(name) && CODE.test(name));
+    expect(shipped.length).toBeGreaterThan(500);
+    // This file and the lint boundary test name the folder to keep it out.
+    const keepers = new Set([
+      'packages/config/test/no-conversion.guard.test.ts',
+      'packages/config/test/boundaries.test.ts',
+    ]);
+    const found = shipped.filter((name) => !keepers.has(name) && INTO_TOOLS.test(read(name)));
+    expect(found).toEqual([]);
+
+    const manifests = shipped.filter((name) => /(^|\/)package\.json$/.test(name));
+    expect(manifests.length).toBeGreaterThan(8);
+    const depends: string[] = [];
+    for (const name of manifests) {
+      const pkg = JSON.parse(read(name)) as Record<string, Record<string, string> | undefined>;
+      for (const group of [
+        'dependencies',
+        'devDependencies',
+        'optionalDependencies',
+        'peerDependencies',
+      ]) {
+        for (const [dep, version] of Object.entries(pkg[group] ?? {})) {
+          if (/model-bench/.test(dep) || /(^|[:/])tools\//.test(version)) {
+            depends.push(`${name}: ${dep}`);
+          }
+        }
+      }
+    }
+    expect(depends).toEqual([]);
+  });
+
+  it('no image takes the tools folder in: it is in .dockerignore, and no Dockerfile names it', () => {
+    // Every Dockerfile copies the repository (`COPY . .`), so the ignore list is what keeps a folder out.
+    const ignored = read('.dockerignore').split(/\r?\n/);
+    expect(ignored).toContain('tools');
+    // And nothing later in the list brings it back.
+    expect(ignored.filter((line) => /^!.*tools/.test(line))).toEqual([]);
+    const dockerfiles = all.filter((name) => /(^|\/)Dockerfile[^/]*$/.test(name));
+    expect(dockerfiles.length).toBeGreaterThanOrEqual(3);
+    expect(dockerfiles.filter((name) => /\btools\b/.test(read(name)))).toEqual([]);
+  });
+
+  it('no workflow that builds or deploys names the tools folder', () => {
+    // All of them: CI, the web build, the release and the two deploys.
+    const workflows = readdirSync(join(root, '.github/workflows')).filter((name) =>
+      /\.ya?ml$/.test(name),
+    );
+    expect(workflows).toEqual(expect.arrayContaining(['deploy-dev.yml', 'deploy-prod.yml']));
+    const naming = workflows.filter((name) =>
+      /tools\/|model-bench/.test(read(`.github/workflows/${name}`)),
+    );
+    expect(naming).toEqual([]);
   });
 });
