@@ -608,8 +608,12 @@ const GITLEAKS_CONFIG = {
       entropy: 4.5,
       allowlists: [
         {
-          description: 'Package checksums of the lockfile, and a made-up id in one API test',
-          paths: [exact('pnpm-lock.yaml'), exact('apps/api/test/qa-di-02-data-issue-db.test.ts')],
+          description: 'Package checksums of the two lockfiles (the product and the model bench), and a made-up id in one API test',
+          paths: [
+            exact('pnpm-lock.yaml'),
+            exact('tools/model-bench/pnpm-lock.yaml'),
+            exact('apps/api/test/qa-di-02-data-issue-db.test.ts'),
+          ],
         },
       ],
     },

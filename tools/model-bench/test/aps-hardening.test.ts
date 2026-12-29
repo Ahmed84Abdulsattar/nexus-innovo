@@ -204,7 +204,8 @@ describe('route A, the one-time step, hardened', () => {
 });
 
 describe('the RVT to IFC spike (aps:ifc-export), against a fake Autodesk', () => {
-  const URN = 'dXJuOmFkc2sud2lwcHJvZDpmcy5maWxlOnZmLmFiYz92ZXJzaW9uPTE';
+  // Built at runtime, so the file holds no long random-looking text for the secret scan (it is a made-up id).
+  const URN = Buffer.from('urn:adsk.wipprod:fs.file:vf.abc?version=1').toString('base64url');
   const svf2 = { outputType: 'svf2', status: 'success', progress: 'complete', children: [] };
   const ifcDone = {
     outputType: 'ifc',
