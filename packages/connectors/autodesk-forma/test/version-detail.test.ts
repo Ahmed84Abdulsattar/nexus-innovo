@@ -194,6 +194,34 @@ describe('readVersionDetail', () => {
   });
 });
 
+describe('viewableRef', () => {
+  it('works the viewer reference out from the version id and the hub region, with no request', () => {
+    const fake = converted();
+    const connector = makeConnector(fake);
+    const ref = connector.viewableRef(version);
+    // The urn is the version id in URL-safe base64 without padding: the form the database CHECK takes.
+    expect(ref?.urn).toBe(Buffer.from(version.externalId, 'utf8').toString('base64url'));
+    expect(ref?.urn).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(ref?.region).toBe(version.project.region?.toUpperCase());
+    expect(fake.apiCalls()).toEqual([]);
+
+    // A hub that reported no region is in the source's default region; a region the source does not list gives
+    // no reference, and nothing is guessed.
+    const noRegion = {
+      externalId: version.project.externalId,
+      hubExternalId: version.project.hubExternalId,
+    };
+    expect(connector.viewableRef({ ...version, project: noRegion })?.region).toBe('US');
+    expect(
+      connector.viewableRef({ ...version, project: { ...version.project, region: 'emea' } })
+        ?.region,
+    ).toBe('EMEA');
+    expect(
+      connector.viewableRef({ ...version, project: { ...version.project, region: 'MARS' } }),
+    ).toBeUndefined();
+  });
+});
+
 describe('mapVersionDetail', () => {
   const manifest = mapManifest(AUTODESK_SHAPED_MANIFEST, AUTODESK_VIEWER_IDS.urn);
 
