@@ -91,7 +91,8 @@ const EXPECTED_GRANTS = [
   {
     who: 'nexus_worker bim.source_version', sel: true, whole_table: false, del: false,
     insert_cols: 'id source_item_id external_id version_no source_created_at size_bytes authoring_version has_derivative derivative_state',
-    update_cols: 'version_no source_created_at size_bytes authoring_version has_derivative derivative_state missed_reads retired_at',
+    // detail_read_at and plan_view_id (below): migration 0033_bim_source_detail (P2-39), tested below.
+    update_cols: 'version_no source_created_at size_bytes authoring_version has_derivative derivative_state missed_reads retired_at detail_read_at detail_tried_at',
   },
   {
     who: 'nexus_worker bim.source_view', sel: true, whole_table: false, del: false,
@@ -100,8 +101,8 @@ const EXPECTED_GRANTS = [
   },
   {
     who: 'nexus_worker bim.source_level', sel: true, whole_table: false, del: false,
-    insert_cols: 'id source_item_id level_guid name elevation elevation_unit height building_story first_seen_version_id last_seen_version_id',
-    update_cols: 'level_guid name elevation elevation_unit height building_story last_seen_version_id retired_at',
+    insert_cols: 'id source_item_id level_guid name elevation elevation_unit height building_story first_seen_version_id last_seen_version_id plan_view_id',
+    update_cols: 'level_guid name elevation elevation_unit height building_story last_seen_version_id retired_at plan_view_id',
   },
   {
     who: 'nexus_worker bim.floor_plan', sel: true, whole_table: false, del: false,
@@ -551,6 +552,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
       { i: 'source_level_live_guid_uq', uq: true },
       { i: 'source_level_live_item_idx', uq: false },
       { i: 'source_level_pkey', uq: true },
+      { i: 'source_level_plan_view_idx', uq: false },
     ]);
     expect(first).toBeTruthy();
   });
@@ -668,6 +670,46 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
       await admin.query<{ c: string }>(`SELECT attname::text AS c FROM pg_attribute WHERE attrelid = 'bim.floor_plan'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum`)
     ).rows.map((r) => r.c);
     expect(columns).toEqual(['id', 'project_id', 'level_id', 'kind', 'source_view_id', 'source_item_id', 'retired_at', 'created_at', 'updated_at']);
+  });
+
+  it('0033: the worker marks a version as read and ties a level to a view of the SAME file; the API sets neither', async () => {
+    const a = await fileWithView();
+    const b = await fileWithView();
+    // Nothing is read yet, and a level starts with no plan.
+    expect((await admin.query(`SELECT detail_read_at FROM bim.source_version WHERE id = $1`, [a.v])).rows).toEqual([{ detail_read_at: null }]);
+    const lvl = await insert(worker, 'bim.source_level', {
+      source_item_id: a.file, level_guid: 'g-1', name: 'Level 01', first_seen_version_id: a.v, last_seen_version_id: a.v,
+    });
+    expect((await admin.query(`SELECT plan_view_id FROM bim.source_level WHERE id = $1`, [lvl])).rows).toEqual([{ plan_view_id: null }]);
+
+    for (const c of [worker, entraWorker]) {
+      await c.query(`UPDATE bim.source_version SET detail_read_at = now() WHERE id = $1`, [a.v]);
+      await c.query(`UPDATE bim.source_level SET plan_view_id = $2 WHERE id = $1`, [lvl, a.view]);
+      await c.query(`UPDATE bim.source_version SET detail_read_at = NULL, detail_tried_at = now() WHERE id = $1`, [a.v]);
+    }
+    // A view of ANOTHER file is never a level's plan (the key carries the file).
+    await expect(worker.query(`UPDATE bim.source_level SET plan_view_id = $2 WHERE id = $1`, [lvl, b.view])).rejects.toMatchObject({
+      code: '23503',
+      constraint: 'source_level_plan_view_fk',
+    });
+    await expect(
+      insert(worker, 'bim.source_level', {
+        source_item_id: a.file, level_guid: 'g-2', name: 'Level 02', first_seen_version_id: a.v, last_seen_version_id: a.v, plan_view_id: b.view,
+      }),
+    ).rejects.toMatchObject({ code: '23503' });
+    // With the tie at insert, for the same file.
+    await insert(worker, 'bim.source_level', {
+      source_item_id: a.file, level_guid: 'g-3', name: 'Level 03', first_seen_version_id: a.v, last_seen_version_id: a.v, plan_view_id: a.view,
+    });
+    // The API writes neither column, and does not read bim.source_level at all.
+    for (const c of [api, entraApi]) {
+      await expect(c.query(`UPDATE bim.source_version SET detail_read_at = now() WHERE id = $1`, [a.v])).rejects.toMatchObject({ code: '42501' });
+      await expect(c.query(`UPDATE bim.source_version SET detail_tried_at = now() WHERE id = $1`, [a.v])).rejects.toMatchObject({ code: '42501' });
+      await expect(c.query(`UPDATE bim.source_level SET plan_view_id = NULL WHERE id = $1`, [lvl])).rejects.toMatchObject({ code: '42501' });
+      await expect(c.query(`SELECT plan_view_id FROM bim.source_level`)).rejects.toMatchObject({ code: '42501' });
+    }
+    // The view cannot be deleted from under the tie, by anybody: rows are retired, never deleted.
+    await expect(admin.query(`DELETE FROM bim.source_view WHERE id = $1`, [a.view])).rejects.toMatchObject({ code: '23503' });
   });
 
   it('down refuses while the catalogue holds a project, or a level holds a guid, unless nexus.allow_lossy_down = 0032; up brings it back', async () => {

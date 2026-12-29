@@ -21,6 +21,7 @@ import {
   type ListModelProjectsOptions,
   type ListVersionsOptions,
   type ModelSourceConnector,
+  type ModelVersionDetailReader,
   type SourceModelFolderRef,
   type SourceModelItem,
   type SourceModelItemPage,
@@ -28,6 +29,7 @@ import {
   type SourceModelProjectPage,
   type SourceModelProjectRef,
   type SourceModelVersion,
+  type SourceModelVersionDetail,
   type SourceModelVersionList,
   type WalkFoldersOptions,
 } from '@nexus/connectors-core';
@@ -53,6 +55,7 @@ import {
   mapProject,
   mapSvfMetadata,
   mapVersion,
+  mapVersionDetail,
   resourceOf,
   rowsOf,
   storageOf,
@@ -182,7 +185,7 @@ function assertMaxDepth(maxDepth: number | undefined): void {
   }
 }
 
-export class AutodeskFormaConnector implements ModelSourceConnector {
+export class AutodeskFormaConnector implements ModelSourceConnector, ModelVersionDetailReader {
   readonly sourceSystem = AUTODESK_FORMA_SOURCE_SYSTEM;
   /**
    * The request budget, one set of limits per endpoint class. The job stores `budget.snapshot()` in
@@ -653,6 +656,26 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
       throw new AutodeskRequestError('derivative', 'invalid_answer');
     }
     return { found: true, ...mapLevelData(body), attempts };
+  }
+
+  /**
+   * What is inside a file version, for the catalogue (P2-39): the state of Forma's own conversion, the sheets and
+   * views, the levels, and which 2D view shows which level (`mapVersionDetail`). One manifest read; for a converted
+   * model with level data, the two reads of that file. A version that is not converted lists nothing and waits:
+   * nothing is started.
+   */
+  async readVersionDetail(
+    version: AutodeskVersionRef,
+    options: ConnectorCallOptions = {},
+  ): Promise<SourceModelVersionDetail> {
+    const manifest = await this.readManifest(version, options);
+    if (this.nothingOf(manifest)) return mapVersionDetail(manifest, undefined, manifest.attempts);
+    const levelData = await this.readLevelData(version, { ...options, manifest });
+    return mapVersionDetail(
+      manifest,
+      levelData.found ? levelData : undefined,
+      manifest.attempts + levelData.attempts,
+    );
   }
 
   /**
