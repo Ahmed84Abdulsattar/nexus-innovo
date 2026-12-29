@@ -334,9 +334,10 @@ async function syncFile(
   const sourceLevels = (
     await sql<SourceLevelRow>`
       SELECT level_guid, name, elevation::text AS elevation, height::text AS height, elevation_unit
-        FROM bim.source_level
+        FROM bim.source_level sl
        WHERE source_item_id = ${file.item_id} AND retired_at IS NULL AND level_guid IS NOT NULL
-       ORDER BY elevation NULLS LAST, name COLLATE "C", level_guid COLLATE "C"`.execute(trx)
+       -- By the NUMBER: the bare name would be the text alias of the select list, sorted by the locale.
+       ORDER BY sl.elevation NULLS LAST, name COLLATE "C", level_guid COLLATE "C"`.execute(trx)
   ).rows;
   const levels = (
     await sql<LevelRow>`
