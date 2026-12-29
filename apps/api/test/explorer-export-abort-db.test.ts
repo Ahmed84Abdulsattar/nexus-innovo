@@ -66,7 +66,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('CSV export: client abort (S
   };
 
   // Without compression and with each encoding (P2-COMPRESS): the compressor is in the pipeline between the rows
-  // and the socket, and a client that leaves must still close the source.
+  // and the socket. The slot follows the response, not the rows: Brotli reads the whole file before it sends
+  // much, so a slot freed when the rows were read would be free while the export was still being sent.
   const ACCEPTS = [undefined, 'br', 'gzip'] as const;
   const accepting = (accept: string | undefined): Record<string, string> =>
     accept === undefined ? {} : { 'accept-encoding': accept };
