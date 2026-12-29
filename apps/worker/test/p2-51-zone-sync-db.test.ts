@@ -452,8 +452,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
     ]);
     await run();
     expect((await zones()).map((z) => [z.name, z.boundary === null]).sort()).toEqual([
-      ['Far', true],
       ['Far too', true],
+      ['Far', true],
       ['Near', false],
     ]);
     expect(lines).toEqual([
@@ -525,7 +525,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
     expect(await zones()).toHaveLength(1);
 
     // The budget refuses: the step is cut, and the model is read at a later run.
-    reader.fail(first, new RequestBudgetExceededError('derivative', 'minute', clock + 60_000));
+    reader.fail(first, new RequestBudgetExceededError('derivative', 'per_minute', clock + 60_000));
     const waits: number[] = [];
     const cut = await run({ setBudgetWait: (ms) => waits.push(ms) });
     expect(cut.cut).toBe(true);
