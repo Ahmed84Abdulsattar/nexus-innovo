@@ -248,6 +248,44 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(res.body.split(SYNTHETIC_TOKEN)).toHaveLength(2);
       });
 
+      // P2-COMPRESS: the route is marked @NoCompression beside @EmptyBodyAccepted and @PerUserLimit. One request that
+      // needs all of them at once: none of the markers drops another (route-marker.ts).
+      it('is never compressed, on the 200 and on an error, with its other markers still at work', async () => {
+        const headers = {
+          authorization: `Bearer ${t.tokens['leadership']}`,
+          'accept-encoding': 'br, gzip',
+          // @EmptyBodyAccepted: a JSON content type with no body would be a 400 without it.
+          'content-type': 'application/json',
+        };
+        const uncompressed = (res: Res, status: number): void => {
+          expect(res.statusCode, res.body).toBe(status);
+          expect(res.headers['content-encoding']).toBeUndefined();
+          expect(res.headers['cache-control']).toBe('no-store');
+          // Vary: Accept-Encoding is on every route that may be compressed, and so not on this one.
+          expect(String(res.headers['vary'] ?? '').toLowerCase()).not.toContain('accept-encoding');
+        };
+        const ok = await t.app.inject({ method: 'POST', url: url(A, alphaModel), headers });
+        uncompressed(ok, 200);
+        expect(modelAccessApsSchema.parse(ok.json()).token).toBe(SYNTHETIC_TOKEN);
+
+        const missing = await t.app.inject({ method: 'POST', url: url(A, NO_SUCH), headers });
+        uncompressed(missing, 404);
+
+        const before = current;
+        current = new UnconfiguredModelHost();
+        try {
+          const unavailable = await t.app.inject({
+            method: 'POST',
+            url: url(A, alphaModel),
+            headers,
+          });
+          uncompressed(unavailable, 503);
+          expect(problem(unavailable)['code']).toBe('model_host_unavailable');
+        } finally {
+          current = before;
+        }
+      });
+
       it('is a POST only: a GET or a HEAD of the address is not a route', async () => {
         expect((await t.get(url(A, alphaModel))).statusCode).toBe(404);
         const head = await t.app.inject({
