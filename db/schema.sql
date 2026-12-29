@@ -534,7 +534,19 @@ CREATE TABLE core.zone (
   level_id      uuid REFERENCES core.level(id),
   name          text NOT NULL,
   kind          text,           -- as reported, e.g. 'laydown', 'gate', 'room'
-  boundary      jsonb,          -- GeoJSON polygon
+  -- The outline: NULL, or a GeoJSON Polygon or MultiPolygon in WGS 84 with exactly "type" and "coordinates", at most
+  -- 64 KB as text (migration 0034). The worker checks the geometry (closed rings, ring direction) before it stores one.
+  boundary      jsonb
+                CONSTRAINT zone_boundary_chk CHECK (
+                  boundary IS NULL
+                  OR CASE
+                       WHEN jsonb_typeof(boundary) <> 'object' THEN false
+                       WHEN boundary - ARRAY['type', 'coordinates'] <> '{}'::jsonb THEN false
+                       WHEN jsonb_typeof(boundary -> 'type') IS DISTINCT FROM 'string' THEN false
+                       WHEN jsonb_typeof(boundary -> 'coordinates') IS DISTINCT FROM 'array' THEN false
+                       ELSE (boundary ->> 'type') IN ('Polygon', 'MultiPolygon') AND octet_length(boundary::text) <= 65536
+                     END
+                ),
   bim_ref       jsonb,
   source_system text REFERENCES core.source_system(code),
   external_id   text,

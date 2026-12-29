@@ -1,0 +1,67 @@
+-- zone_boundary (P2-51; ADR 0026; docs/06 section 3; P2-31 review N4, Q539).
+--
+-- Number 0034: P2-39 holds 0033 and P2-50 takes one too; the numbers are settled at merge (db:migrate runs with
+-- checkOrder). It depends on 0028_spatial_phase2 only.
+--
+-- A zone's boundary is a clean GeoJSON geometry or nothing:
+--
+--   * core.zone.boundary: zone_boundary_chk. NULL (no outline), or a JSON object with exactly the two members "type"
+--     and "coordinates", where type is 'Polygon' or 'MultiPolygon' and coordinates is an array, at most 64 KB as
+--     text. So no "crs", no "bbox", no Feature and no other geometry can be stored, and a value can never carry
+--     anything but an outline. Like building_footprint_chk, with the two members named.
+--     The worker checks the geometry itself before it stores one (closed rings, the ring direction of RFC 7946,
+--     the ranges of longitude and latitude: cleanZoneBoundary of @nexus/shared); the database checks the shape and
+--     the size.
+--     Up REFUSES (SQLSTATE 55000) while a zone has a boundary that is not of this shape. No such row should exist:
+--     nothing wrote a boundary before P2-51 (the API has no grant, and the zone sync is this task). A row is never
+--     deleted or rewritten by a migration (CLAUDE.md rule 8).
+--
+-- No grant changes: the worker already has INSERT and UPDATE on boundary (0028), and the API reads.
+-- Locks: one ALTER TABLE on core.zone (ACCESS EXCLUSIVE, short: the check is validated against its rows, and the
+-- table is empty or small before the first zone sync). lock_timeout bounds the wait.
+--
+-- Down: drops the check. No row changes.
+
+-- Up Migration
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '60s';
+
+DO $$
+DECLARE
+  n bigint;
+BEGIN
+  SELECT count(*) INTO n
+    FROM core.zone
+   WHERE boundary IS NOT NULL
+     AND NOT (
+       CASE
+         WHEN jsonb_typeof(boundary) <> 'object' THEN false
+         WHEN boundary - ARRAY['type', 'coordinates'] <> '{}'::jsonb THEN false
+         WHEN jsonb_typeof(boundary -> 'type') IS DISTINCT FROM 'string' THEN false
+         WHEN jsonb_typeof(boundary -> 'coordinates') IS DISTINCT FROM 'array' THEN false
+         ELSE (boundary ->> 'type') IN ('Polygon', 'MultiPolygon') AND octet_length(boundary::text) <= 65536
+       END);
+  IF n > 0 THEN
+    RAISE EXCEPTION 'zone_boundary up: % zone(s) have a boundary that is not a GeoJSON Polygon or MultiPolygon with only "type" and "coordinates"; the migration changes no row. Set those boundaries to NULL first.', n
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+END $$;
+
+ALTER TABLE core.zone
+  -- CASE: each step is reached only when the ones before it hold, so no step sees a NULL or a value of the wrong
+  -- type, and the ELSE is never NULL (a CHECK lets NULL through).
+  ADD CONSTRAINT zone_boundary_chk CHECK (
+    boundary IS NULL
+    OR CASE
+         WHEN jsonb_typeof(boundary) <> 'object' THEN false
+         WHEN boundary - ARRAY['type', 'coordinates'] <> '{}'::jsonb THEN false
+         WHEN jsonb_typeof(boundary -> 'type') IS DISTINCT FROM 'string' THEN false
+         WHEN jsonb_typeof(boundary -> 'coordinates') IS DISTINCT FROM 'array' THEN false
+         ELSE (boundary ->> 'type') IN ('Polygon', 'MultiPolygon') AND octet_length(boundary::text) <= 65536
+       END
+  );
+
+-- Down Migration
+SET LOCAL lock_timeout = '5s';
+
+ALTER TABLE core.zone DROP CONSTRAINT zone_boundary_chk;
