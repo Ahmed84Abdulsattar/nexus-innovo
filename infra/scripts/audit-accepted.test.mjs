@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { parse as parseYaml } from 'yaml';
 import { ACCEPTED, checkAccepted, checkLockfile, ignoredAdvisories, readLockfile } from './audit-accepted.mjs';
 
 const read = (path) =>
@@ -125,6 +126,46 @@ test('P2-SYNC-MAIN: every ignored advisory has its accepted path, and the other 
     assert.match(rule.recheck, /^\d{4}-\d{2}-\d{2}$/);
     assert.ok(reason.includes(`Look again by ${rule.recheck}`), `${id}: the date in pnpm-workspace.yaml`);
     assert.ok(reason.includes('guarded by infra/scripts/audit-accepted.test.mjs'), `${id}: the guard is named`);
+  }
+});
+
+/**
+ * Review L2 of #33: pnpm takes audit settings from `auditConfig` of pnpm-workspace.yaml and from `pnpm.auditConfig`
+ * of the root package.json. Only `ignoreGhsas` is guarded (audit-accepted.mjs), so any other setting, or a second
+ * place, could hide an advisory unseen. Read with a YAML reader, so a flow list or a quoted key counts too.
+ */
+function auditConfigProblems(workspaceText, manifestText) {
+  const problems = [];
+  const workspace = parseYaml(workspaceText) ?? {};
+  const keys = Object.keys(workspace.auditConfig ?? {});
+  if (keys.some((key) => key !== 'ignoreGhsas')) {
+    problems.push(`pnpm-workspace.yaml: auditConfig has ${keys.filter((key) => key !== 'ignoreGhsas').join(', ')}`);
+  }
+  const listed = workspace.auditConfig?.ignoreGhsas ?? [];
+  if (JSON.stringify(listed) !== JSON.stringify(ignoredAdvisories(workspaceText))) {
+    problems.push('pnpm-workspace.yaml: ignoreGhsas does not read the same as a plain list');
+  }
+  const manifest = JSON.parse(manifestText);
+  if (manifest.pnpm?.auditConfig !== undefined) problems.push('package.json: pnpm.auditConfig');
+  return problems;
+}
+
+test('P2-SYNC-MAIN review L2: the audit is set in one place, with the ignore list and nothing else', () => {
+  assert.deepEqual(auditConfigProblems(read('pnpm-workspace.yaml'), read('package.json')), []);
+
+  const list = 'auditConfig:\n  ignoreGhsas:\n    - GHSA-1\n';
+  const manifest = '{"name": "x"}';
+  assert.deepEqual(auditConfigProblems(list, manifest), []);
+  assert.deepEqual(auditConfigProblems('packages:\n  - apps/*\n', manifest), []);
+  const refused = {
+    'another setting': [`${list}  ignoreCves:\n    - CVE-1\n`, manifest],
+    'a quoted key': [`${list}  "ignoreGhsaS": []\n`, manifest],
+    'a flow list': ['auditConfig:\n  ignoreGhsas: [GHSA-1]\n', manifest],
+    'the settings in package.json': [list, '{"pnpm": {"auditConfig": {"ignoreGhsas": ["GHSA-2"]}}}'],
+    'an empty block in package.json': [list, '{"pnpm": {"auditConfig": {}}}'],
+  };
+  for (const [name, [workspace, root]] of Object.entries(refused)) {
+    assert.notDeepEqual(auditConfigProblems(workspace, root), [], name);
   }
 });
 
