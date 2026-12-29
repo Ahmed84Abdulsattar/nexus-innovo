@@ -467,7 +467,7 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
     return {
-      items: page.map(toRun),
+      items: page.map((row) => toRun(row)),
       next: rows.length > limit && last?.started_key ? { at: last.started_key, id: last.id } : null,
     };
   }
