@@ -194,3 +194,76 @@ export interface ModelSourceConnector {
 
   health(options?: ConnectorCallOptions): Promise<ConnectorHealth>;
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// What is INSIDE one file version: its sheets and views, its levels, and which 2D view shows which level (P2-39).
+// Read from what the source has already made of the file. Nothing is converted, ordered or downloaded for it.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** One sheet or view of a file version: something a viewer can open. */
+export interface SourceModelView {
+  /** The id the source's viewer opens it by. Unique inside one file version. */
+  externalId: string;
+  /** As the model names it. NEVER used to tie a view to a level. */
+  name: string;
+  dimension: '2d' | '3d';
+  /** Only when the model's own data says which it is. Absent: the source does not say; it is not guessed. */
+  kind?: 'sheet' | 'view';
+}
+
+/** One level of a model file, as the source reports it. */
+export interface SourceModelLevel {
+  /** The level's own id inside the model. Absent when the source gives none. */
+  guid?: string;
+  name: string;
+  /** As reported: no scale, no rounding. The unit is `SourceModelVersionDetail.elevationUnit`, when stated. */
+  elevation?: number;
+  height?: number;
+  buildingStory?: boolean;
+}
+
+/**
+ * "This 2D view shows this level", as THE MODEL'S DATA says it (a level id on the view, never a name).
+ * `via`: `view` when the view itself is the plan of the level, `sheet` when it is a sheet that holds that plan.
+ */
+export interface SourceModelPlanTie {
+  levelGuid: string;
+  viewExternalId: string;
+  via: 'view' | 'sheet';
+}
+
+export interface SourceModelVersionDetail {
+  /** The state of the source's own conversion of this version, as reported. Absent: the source holds none. */
+  derivativeState?: string;
+  /** True when the conversion is finished, so the views and levels below are the version's own. */
+  converted: boolean;
+  /** Empty when not converted. */
+  views: SourceModelView[];
+  /** True when the version carries level data at all (a model file). False: `levels` is empty and says nothing. */
+  hasLevelData: boolean;
+  levels: SourceModelLevel[];
+  /** The unit of the elevations, only when the source states it. Never guessed. */
+  elevationUnit?: string;
+  /** At most one entry per (level, view). A level with no entry has no plan. */
+  planTies: SourceModelPlanTie[];
+  /** Rows of the source's answers that were dropped as unusable (count only). */
+  invalidRows: number;
+  /**
+   * True when the version is converted and nothing was dropped: only then may the caller retire a view or a level
+   * that is not listed here.
+   */
+  complete: boolean;
+  /** HTTP requests the read took. */
+  attempts: number;
+}
+
+/**
+ * A source that can say what is inside a file version. A separate interface: a `ModelSourceConnector` of a source
+ * with no viewer does not have it.
+ */
+export interface ModelVersionDetailReader {
+  readVersionDetail(
+    version: { externalId: string; project: SourceModelProjectRef },
+    options?: ConnectorCallOptions,
+  ): Promise<SourceModelVersionDetail>;
+}

@@ -7,6 +7,7 @@ import type {
   SourceModelProjectPage,
   SourceModelProjectRef,
   SourceModelVersion,
+  SourceModelVersionDetail,
   SourceModelVersionList,
 } from '../../src/model-source-connector.js';
 import {
@@ -466,4 +467,96 @@ export function describeModelSourceConnectorContract(
       expect(healthViolations(await connector.health())).toEqual([]);
     });
   });
+}
+
+export const MODEL_VERSION_DETAIL_KEYS = [
+  'derivativeState',
+  'converted',
+  'views',
+  'hasLevelData',
+  'levels',
+  'elevationUnit',
+  'planTies',
+  'invalidRows',
+  'complete',
+  'attempts',
+] as const;
+export const MODEL_VIEW_KEYS = ['externalId', 'name', 'dimension', 'kind'] as const;
+export const MODEL_LEVEL_KEYS = ['guid', 'name', 'elevation', 'height', 'buildingStory'] as const;
+export const MODEL_PLAN_TIE_KEYS = ['levelGuid', 'viewExternalId', 'via'] as const;
+
+/**
+ * The rules a `readVersionDetail` answer breaks (P2-39): closed key lists (so nobody who saved a file can ride
+ * along), one row per view id and per level guid, and every plan tie names a 2D view and a level of the same answer.
+ */
+export function modelVersionDetailViolations(detail: SourceModelVersionDetail): string[] {
+  const out: string[] = [];
+  const extra = extraKeys(detail, MODEL_VERSION_DETAIL_KEYS);
+  if (extra.length > 0) out.push(`detail: unknown keys ${extra.join(', ')}`);
+  if (typeof detail.converted !== 'boolean') out.push('detail: converted is not a boolean');
+  if (typeof detail.complete !== 'boolean') out.push('detail: complete is not a boolean');
+  if (typeof detail.hasLevelData !== 'boolean') out.push('detail: hasLevelData is not a boolean');
+  if (!isCount(detail.invalidRows)) out.push('detail: invalidRows is not a count');
+  if (!isCount(detail.attempts)) out.push('detail: attempts is not a count');
+  if (detail.derivativeState !== undefined && !isText(detail.derivativeState))
+    out.push('detail: derivativeState is not text');
+  if (detail.elevationUnit !== undefined && !isText(detail.elevationUnit))
+    out.push('detail: elevationUnit is not text');
+  if (
+    !Array.isArray(detail.views) ||
+    !Array.isArray(detail.levels) ||
+    !Array.isArray(detail.planTies)
+  )
+    return [...out, 'detail: views, levels and planTies are arrays'];
+  if (detail.complete && (!detail.converted || detail.invalidRows > 0))
+    out.push('detail: complete although not converted, or rows were dropped');
+  if (
+    !detail.converted &&
+    (detail.views.length > 0 || detail.levels.length > 0 || detail.planTies.length > 0)
+  )
+    out.push('detail: not converted, and still lists views, levels or ties');
+  if (!detail.hasLevelData && detail.levels.length > 0)
+    out.push('detail: levels without level data');
+
+  const views = new Map<string, string>();
+  for (const view of detail.views) {
+    const extraView = extraKeys(view, MODEL_VIEW_KEYS);
+    if (extraView.length > 0) out.push(`view: unknown keys ${extraView.join(', ')}`);
+    if (!isText(view.externalId) || !isText(view.name))
+      out.push('view: externalId and name are text');
+    if (view.dimension !== '2d' && view.dimension !== '3d') out.push('view: dimension is 2d or 3d');
+    if (view.kind !== undefined && view.kind !== 'sheet' && view.kind !== 'view')
+      out.push('view: kind is sheet, view or absent');
+    if (views.has(view.externalId)) out.push(`view: ${view.externalId} is listed twice`);
+    views.set(view.externalId, view.dimension);
+  }
+  const guids = new Set<string>();
+  for (const level of detail.levels) {
+    const extraLevel = extraKeys(level, MODEL_LEVEL_KEYS);
+    if (extraLevel.length > 0) out.push(`level: unknown keys ${extraLevel.join(', ')}`);
+    if (!isText(level.name)) out.push('level: name is text');
+    if (level.guid !== undefined) {
+      if (!isText(level.guid)) out.push('level: guid is text');
+      if (guids.has(level.guid)) out.push(`level: guid ${level.guid} is listed twice`);
+      guids.add(level.guid);
+    }
+    for (const key of ['elevation', 'height'] as const) {
+      const value = level[key];
+      if (value !== undefined && !(typeof value === 'number' && Number.isFinite(value)))
+        out.push(`level: ${key} is a finite number or absent`);
+    }
+  }
+  const ties = new Set<string>();
+  for (const tie of detail.planTies) {
+    const extraTie = extraKeys(tie, MODEL_PLAN_TIE_KEYS);
+    if (extraTie.length > 0) out.push(`tie: unknown keys ${extraTie.join(', ')}`);
+    if (tie.via !== 'view' && tie.via !== 'sheet') out.push('tie: via is view or sheet');
+    if (!guids.has(tie.levelGuid)) out.push('tie: names a level that is not in the answer');
+    if (views.get(tie.viewExternalId) !== '2d')
+      out.push('tie: names a view that is not a 2D view of the answer');
+    const key = `${tie.levelGuid}\n${tie.viewExternalId}`;
+    if (ties.has(key)) out.push('tie: the same level and view twice');
+    ties.add(key);
+  }
+  return out;
 }

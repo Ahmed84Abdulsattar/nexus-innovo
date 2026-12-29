@@ -1,4 +1,9 @@
-import type { AutodeskDocument, AutodeskResource, AutodeskShapedFixture } from './autodesk.js';
+import type {
+  AutodeskDocument,
+  AutodeskResource,
+  AutodeskShapedFixture,
+  SyntheticVersionDetail,
+} from './autodesk.js';
 
 /**
  * A SYNTHETIC tree shaped like the Autodesk Data Management answers (hubs, projects, top folders, folder contents,
@@ -187,6 +192,23 @@ export class AutodeskShapedTree {
     row.relationships = { tip: { data: { type: 'versions', id } } };
     this.publish(folderId);
     return id;
+  }
+
+  /** The id of the newest version of a file. */
+  newestVersionId(itemId: string): string {
+    const id = this.fixture.versionsByItem[itemId]?.data[0]?.id;
+    if (id === undefined) throw new Error('synthetic tree: unknown item');
+    return id;
+  }
+
+  /**
+   * What is inside a version (its views, levels and plan ties), as the source would report it once it has converted
+   * the version. `undefined` takes it away again: the version is then not converted.
+   */
+  setDetail(versionId: string, detail: SyntheticVersionDetail | undefined): void {
+    const all = (this.fixture.detailByVersion ??= {});
+    if (detail) all[versionId] = detail;
+    else delete all[versionId];
   }
 
   /** The newest version of a file is gone from its version list (and the tip moves back). */
