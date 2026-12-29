@@ -14,7 +14,7 @@ import { resolveIfcArgument } from '../lib/samples-on-disk.js';
 import { startBenchServer } from '../lib/server.js';
 
 /**
- * `pnpm --filter @nexus/model-bench smoke <sample id | path to an .ifc file>`
+ * `pnpm --dir tools/model-bench smoke <sample id | path to an .ifc file>`
  *
  * The CI check of route B, with no secret and no Autodesk: convert the file, open it in headless Chromium with
  * software WebGL, through the proxy and over HTTPS as a measurement run does, and check that

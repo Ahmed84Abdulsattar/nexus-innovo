@@ -1,4 +1,10 @@
-import { defineConfig, mergeConfig } from 'vitest/config';
-import { base } from '@nexus/config/vitest';
+import { defineConfig } from 'vitest/config';
 
-export default mergeConfig(base, defineConfig({}));
+// The bench is outside the Nexus workspace, so it does not import the shared preset; the values are the same.
+export default defineConfig({
+  test: {
+    include: ['test/**/*.test.ts'],
+    passWithNoTests: false,
+    hookTimeout: 120_000,
+  },
+});

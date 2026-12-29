@@ -5,7 +5,7 @@ import { readModelIndex, storeyHeightMismatches } from '../lib/ifc-index.js';
 import { DOWNLOADS_DIR, isModelId, RESULTS_DIR } from '../lib/paths.js';
 
 /**
- * `pnpm --filter @nexus/model-bench aps:ifc-export --urn <rvt version urn> --id <model id> --confirm [--region US|EMEA] [--export-setting <name>]`
+ * `pnpm --dir tools/model-bench aps:ifc-export --urn <rvt version urn> --id <model id> --confirm [--region US|EMEA] [--export-setting <name>]`
  *
  * THE RVT TO IFC SPIKE (Q558, option b). Route B needs an IFC file, and Innovo's models live in Forma as Revit
  * files. This asks Autodesk's Model Derivative service for ONE IFC derivative of a Revit file version it already
@@ -114,7 +114,7 @@ async function main(): Promise<void> {
       ),
       `  elements outside storeys: ${index.elementsOutsideStoreys}`,
       `  storeys whose elevation and placement disagree: ${summary.storeyHeightMismatches.length}`,
-      `Next: pnpm --filter @nexus/model-bench convert ${destination} --id ${modelId}`,
+      `Next: pnpm --dir tools/model-bench convert ${destination} --id ${modelId}`,
     ].join('\n'),
   );
 }

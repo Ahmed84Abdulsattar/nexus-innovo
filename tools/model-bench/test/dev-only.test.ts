@@ -40,6 +40,50 @@ describe('the model bench is never part of the product', () => {
     }
   });
 
+  it('is outside the pnpm workspace, with a lockfile of its own', () => {
+    // The terms of the repository's no-conversion guard (P2-40b) for its one named exception.
+    const workspace = readFileSync(path.join(repo, 'pnpm-workspace.yaml'), 'utf8')
+      .split(/\r?\n/)
+      .filter((line) => !line.trim().startsWith('#'));
+    expect(workspace.filter((line) => /tools/.test(line))).toEqual([]);
+    // No importer of the product's lockfile is under tools/.
+    expect(readFileSync(path.join(repo, 'pnpm-lock.yaml'), 'utf8')).not.toMatch(/^ {2}tools\//m);
+    expect(readFileSync(path.join(repo, 'tools/model-bench/pnpm-lock.yaml'), 'utf8')).toContain(
+      'web-ifc',
+    );
+  });
+
+  it('is named nowhere in the product, its database, its infrastructure or its other workflows', () => {
+    const named = ['apps', 'packages', 'db', 'infra', '.github']
+      .flatMap((dir) => files(path.join(repo, dir), () => true))
+      .concat(files(repo, (name) => /^Dockerfile/.test(name)))
+      .filter((file) => !/\.(png|jpg|jpeg|gif|ico|woff2?|ttf|pdf|xlsx|docx|zip|gz)$/i.test(file))
+      .filter((file) => readFileSync(file, 'utf8').includes('model-bench'))
+      .map((file) => path.relative(repo, file).replace(/\\/g, '/'));
+    // Its own workflow is the one place.
+    expect(named).toEqual(['.github/workflows/model-bench.yml']);
+  });
+
+  it("never names the product's Autodesk variables and has no Autodesk SDK", () => {
+    const own = [
+      ...files(path.join(repo, 'tools/model-bench/src'), (name) => name.endsWith('.ts')),
+      ...files(path.join(repo, 'tools/model-bench/web'), (name) => /\.(ts|html|css)$/.test(name)),
+      path.join(repo, 'tools/model-bench/README.md'),
+      path.join(repo, 'tools/model-bench/package.json'),
+    ];
+    for (const file of own) {
+      // Only its own `APS_*` variables. (This test file is not in the list: it has to name the pattern.)
+      expect(readFileSync(file, 'utf8'), file).not.toMatch(/AUTODESK_/);
+    }
+    const manifest = JSON.parse(
+      readFileSync(path.join(repo, 'tools/model-bench/package.json'), 'utf8'),
+    ) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+    const names = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies });
+    // The Autodesk viewer is a script of Autodesk's own site, loaded by the page at run time; nothing is installed.
+    expect(names.filter((name) => /autodesk|forge|aps-sdk|@aps_sdk/i.test(name))).toEqual([]);
+    expect(names).not.toContain('@nexus/config');
+  });
+
   it('is in no image and no deployment', () => {
     const builds = [
       ...files(repo, (name) => /^Dockerfile/.test(name) || name === 'docker-compose.yml'),

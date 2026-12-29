@@ -9,7 +9,7 @@ import { samplePath } from '../lib/samples-on-disk.js';
 import { SAMPLE_HOSTS, SAMPLE_MODELS, type SampleModel } from '../lib/samples.js';
 
 /**
- * `pnpm --filter @nexus/model-bench models:fetch [sample id …]`
+ * `pnpm --dir tools/model-bench models:fetch [sample id …]`
  *
  * Downloads the public sample buildings (all of them, or the ones named) into `models/downloads/<id>/`, which git
  * ignores. A download is untrusted data: it is only written to its own folder, its size and SHA-256 must be the

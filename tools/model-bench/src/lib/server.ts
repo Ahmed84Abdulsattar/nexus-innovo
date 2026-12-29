@@ -232,9 +232,7 @@ export async function startBenchServer(options: BenchServerOptions): Promise<Ben
   }
 
   if (!existsSync(path.join(webDir, 'index.html'))) {
-    throw new Error(
-      'The bench page is not built. Run "pnpm --filter @nexus/model-bench build" first.',
-    );
+    throw new Error('The bench page is not built. Run "pnpm --dir tools/model-bench build" first.');
   }
   const certificate = createLocalCertificate();
   const server = createSecureServer(

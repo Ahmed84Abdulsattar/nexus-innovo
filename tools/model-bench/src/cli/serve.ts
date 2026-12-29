@@ -3,7 +3,7 @@ import { DEFAULT_PORT } from '../lib/paths.js';
 import { startBenchServer } from '../lib/server.js';
 
 /**
- * `pnpm --filter @nexus/model-bench serve`: the bench page on https://localhost:8790, to look at both routes.
+ * `pnpm --dir tools/model-bench serve`: the bench page on https://localhost:8790, to look at both routes.
  *
  * The certificate is made at start and is not known to your browser: it will warn once, and you accept it for
  * localhost. While this runs with the APS credentials set, anything on this machine that can reach localhost can

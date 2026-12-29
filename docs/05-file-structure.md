@@ -7,7 +7,7 @@ nexus/
 ├── CLAUDE.md                         # rules for every agent (short); points to docs/
 ├── README.md                         # how to run locally
 ├── package.json                      # root scripts: dev, build, lint, test, typecheck, db:*
-├── pnpm-workspace.yaml               # apps/*, packages/*, packages/connectors/*, db, tools/*
+├── pnpm-workspace.yaml               # apps/*, packages/*, packages/connectors/*, db (never tools/)
 ├── turbo.json
 ├── tsconfig.base.json                # strict TS settings shared by all packages
 ├── eslint.config.js
@@ -345,7 +345,7 @@ nexus/
 │   ├── load/                         # k6 scripts: api-1000-users.js, worker-5000-assets
 │   └── contract/                     # DATOMS contract checks (run against live API in CI on schedule)
 │
-└── tools/                            # developer tools that are workspace packages of their own (pnpm-workspace: tools/*).
+└── tools/                            # developer tools. Each is a project of its own, OUTSIDE the pnpm workspace, with its own lockfile.
     │                                 # NEVER deployed, in no image, and nothing in apps/, packages/ or db/ may depend on one
     └── model-bench/                  # P2-60, @nexus/model-bench: the model route bake-off (docs/proposals/phase2/model-route-bakeoff.md).
         │                             # Shows one building through the Autodesk viewer (route A) and through That Open Fragments

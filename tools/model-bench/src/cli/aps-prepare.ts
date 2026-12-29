@@ -16,8 +16,8 @@ import { isModelId, modelIdFromFile } from '../lib/paths.js';
 import { resolveIfcArgument } from '../lib/samples-on-disk.js';
 
 /**
- * `pnpm --filter @nexus/model-bench aps:prepare <sample id | path to an .ifc file> [--region US|EMEA] [--id <model id>] [--conversion-method legacy|modern|v3|v4]`
- * `pnpm --filter @nexus/model-bench aps:prepare --urn <urn> --id <model id> [--region US|EMEA] [--format svf2|svf]`
+ * `pnpm --dir tools/model-bench aps:prepare <sample id | path to an .ifc file> [--region US|EMEA] [--id <model id>] [--conversion-method legacy|modern|v3|v4]`
+ * `pnpm --dir tools/model-bench aps:prepare --urn <urn> --id <model id> [--region US|EMEA] [--format svf2|svf]`
  *
  * Route A's one-time step. The first form uploads the file to a transient bucket of the APS application and
  * starts ONE SVF2 conversion (this costs Autodesk tokens once the free tier is over). The second form records

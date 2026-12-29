@@ -15,7 +15,7 @@ import {
 import { startBenchServer } from '../lib/server.js';
 
 /**
- * `pnpm --filter @nexus/model-bench bench [options]`
+ * `pnpm --dir tools/model-bench bench [options]`
  *
  *   --models a,b        model ids (default: every converted model)
  *   --routes a,b        default: both; route A is skipped for a model without a URN or without credentials

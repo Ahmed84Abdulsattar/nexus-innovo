@@ -62,7 +62,7 @@ The review of PR #25 found the first version fair enough to integrate and not fa
 
 **So route A's one-time step survives a real building:** signed upload addresses are asked for 25 parts at a time (files over 500 MB); every call has a time limit; a token that ended is asked for again on 401; a conversion after a failed one is forced (`x-ads-force`); the viewer code reads a box's size and centre in the old three.js that Autodesk ships; a token that cannot be had ends the load with an error instead of waiting for ever.
 
-**So the bench cannot leak or spread:** the APS credentials are read once and removed from the process's environment, and the browser is started without them; `tools` is in `.dockerignore`; a test fails if anything in `apps/` or `packages/` imports the bench; the measurement job in CI runs only for pull requests of this repository.
+**So the bench cannot leak or spread:** the APS credentials are read once and removed from the process's environment, and the browser is started without them; `tools` is in `.dockerignore`; **the bench is outside the pnpm workspace, with its own lockfile**, so no install of the product resolves it; a test fails if anything in `apps/` or `packages/` imports the bench or if its name appears anywhere in `apps/`, `packages/`, `db/`, `infra/`, a Dockerfile or another workflow; the measurement job in CI runs only for pull requests of this repository.
 
 ## 3. The method
 
@@ -234,7 +234,7 @@ Also touched if route B is chosen: Q493 (the same question of a paid job per ver
 **Not run, and it must not be run until Ahmed has the APS keys and a real building in Forma.** It starts one paid job at Autodesk, so it refuses to start without `--confirm`. It has only ever talked to the tests' fake Autodesk.
 
 ```powershell
-pnpm --filter @nexus/model-bench aps:ifc-export --urn <rvt version urn> --id tower-a-export --confirm
+pnpm --dir tools/model-bench aps:ifc-export --urn <rvt version urn> --id tower-a-export --confirm
 ```
 
 It asks for one IFC derivative of the Revit file version, waits, downloads the IFC to `models/downloads/<id>/` and prints: **the export time, the size of the IFC, the storeys in it** (names and heights), and the storeys whose height and placement disagree. `--region EMEA` and `--export-setting <name>` (a Revit IFC export setup) are optional. The job is never forced, so the viewable Forma made stays. The IFC it downloads can go straight into `convert` and `bench`, which gives the real pair for the decision: route A on Forma's own viewable, route B on Autodesk's IFC export of the same version.
@@ -252,17 +252,19 @@ Close other heavy programs first: the bench refuses to start with less than 3 GB
 **Once:**
 
 ```powershell
-pnpm install
-pnpm --filter @nexus/model-bench exec playwright install chromium
+pnpm --dir tools/model-bench install
+pnpm --dir tools/model-bench exec playwright install chromium
 ```
+
+The bench is a project of its own, outside the Nexus workspace: it has its own lockfile, and the product's `pnpm install` does not install it.
 
 **1. The model.** A real Innovo building as an IFC export (best), or the samples:
 
 ```powershell
-pnpm --filter @nexus/model-bench models:fetch
-pnpm --filter @nexus/model-bench convert clinic-architectural
+pnpm --dir tools/model-bench models:fetch
+pnpm --dir tools/model-bench convert clinic-architectural
 # a real building:
-pnpm --filter @nexus/model-bench convert "C:\path\to\Building.ifc" --id tower-a
+pnpm --dir tools/model-bench convert "C:\path\to\Building.ifc" --id tower-a
 ```
 
 `convert` prints "CHECK THIS STOREY" when a storey's height and placement disagree in the file; a floor cut of that storey may be at the wrong height on one route.
@@ -272,18 +274,18 @@ pnpm --filter @nexus/model-bench convert "C:\path\to\Building.ifc" --id tower-a
 ```powershell
 $env:APS_CLIENT_ID = Read-Host 'APS client id'
 $env:APS_CLIENT_SECRET = Read-Host 'APS client secret'
-pnpm --filter @nexus/model-bench aps:prepare clinic-architectural
-pnpm --filter @nexus/model-bench aps:prepare "C:\path\to\Building.ifc" --id tower-a
+pnpm --dir tools/model-bench aps:prepare clinic-architectural
+pnpm --dir tools/model-bench aps:prepare "C:\path\to\Building.ifc" --id tower-a
 ```
 
 This uploads the file to a transient bucket of the APS application (Autodesk deletes the file after 24 hours) and starts one SVF2 conversion per file, with the IFC loader `v4`. Add `--region EMEA` if Innovo's hub is in Europe (Q550). For a model that is already in Forma: `aps:prepare --urn <urn> --id tower-a-forma`.
 
-**3. Look at both** (the same terminal, so the credentials are there): `pnpm --filter @nexus/model-bench serve`, then https://localhost:8790. The browser warns about the certificate, because the server makes its own at every start: choose "Advanced", then "Proceed to localhost". Check that both routes show the building, cut a floor and show properties. **Route A has never run against Autodesk (Q559): if it fails here, stop and send the message on the page; the run below does not count until it works.** **Stop `serve` with Ctrl+C when you have looked:** while it runs, it hands a view-only Autodesk token to any program on this laptop that asks.
+**3. Look at both** (the same terminal, so the credentials are there): `pnpm --dir tools/model-bench serve`, then https://localhost:8790. The browser warns about the certificate, because the server makes its own at every start: choose "Advanced", then "Proceed to localhost". Check that both routes show the building, cut a floor and show properties. **Route A has never run against Autodesk (Q559): if it fails here, stop and send the message on the page; the run below does not count until it works.** **Stop `serve` with Ctrl+C when you have looked:** while it runs, it hands a view-only Autodesk token to any program on this laptop that asks.
 
 **4. Measure:**
 
 ```powershell
-pnpm --filter @nexus/model-bench bench --headed --label decision --floor 1
+pnpm --dir tools/model-bench bench --headed --label decision --floor 1
 ```
 
 It takes both routes, both profiles, 10 cold and 10 warm runs for every converted model, and writes `tools/model-bench/out/results/decision.md` and `.json`. `--headed` opens a browser window so the laptop's GPU draws the frames; do not use the laptop while it runs. `--models tower-a` limits it to one model. **`--floor` names the storey to cut, by its name or its number in the floor list (0 is the lowest): give it, so both routes cut the same storey.** The result says in bold if they did not.

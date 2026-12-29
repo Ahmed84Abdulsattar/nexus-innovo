@@ -59,17 +59,24 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          cache-dependency-path: tools/model-bench/pnpm-lock.yaml
+      # The bench is a project of its own, outside the Nexus workspace: only its own lockfile is installed.
+      - run: pnpm --dir tools/model-bench install --frozen-lockfile
       - name: Chromium for Playwright
-        run: pnpm --filter @nexus/model-bench exec playwright install --with-deps chromium
+        run: pnpm --dir tools/model-bench exec playwright install --with-deps chromium
+      # The bench is in no turbo run of the product, so its own checks run here.
+      - name: Typecheck and unit tests
+        run: |
+          pnpm --dir tools/model-bench typecheck
+          pnpm --dir tools/model-bench test
       # A public sample (CC BY 4.0), pinned to a commit and a SHA-256 in tools/model-bench/src/lib/samples.ts.
       # The second, larger one draws more slowly: it caught a screen check that only worked on a small model.
       - name: Download two samples
-        run: pnpm --filter @nexus/model-bench models:fetch duplex-a clinic-architectural
+        run: pnpm --dir tools/model-bench models:fetch duplex-a clinic-architectural
       - name: Convert, open, check the marks (route B)
         run: |
-          pnpm --filter @nexus/model-bench smoke duplex-a
-          pnpm --filter @nexus/model-bench smoke clinic-architectural
+          pnpm --dir tools/model-bench smoke duplex-a
+          pnpm --dir tools/model-bench smoke clinic-architectural
       # Only when the check failed: the frames the browser showed, of the public sample.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
@@ -100,9 +107,11 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          cache-dependency-path: tools/model-bench/pnpm-lock.yaml
+      # The bench is a project of its own, outside the Nexus workspace: only its own lockfile is installed.
+      - run: pnpm --dir tools/model-bench install --frozen-lockfile
       - name: Chromium for Playwright
-        run: pnpm --filter @nexus/model-bench exec playwright install --with-deps chromium
+        run: pnpm --dir tools/model-bench exec playwright install --with-deps chromium
       - name: Check the inputs
         run: |
           [[ "$BENCH_MODELS" =~ ^[a-z0-9,-]+$ ]] || { echo "models: sample ids and commas only"; exit 1; }
@@ -110,12 +119,12 @@ jobs:
       - name: Download and convert the samples (route B, one process per model)
         run: |
           for model in ${BENCH_MODELS//,/ }; do
-            pnpm --filter @nexus/model-bench models:fetch "$model"
-            pnpm --filter @nexus/model-bench convert "$model"
+            pnpm --dir tools/model-bench models:fetch "$model"
+            pnpm --dir tools/model-bench convert "$model"
           done
       - name: Measure route B
         run: >-
-          pnpm --filter @nexus/model-bench bench
+          pnpm --dir tools/model-bench bench
           --routes b --software --label ci-route-b
           --models "$BENCH_MODELS" --runs "$BENCH_RUNS"
       - name: The table

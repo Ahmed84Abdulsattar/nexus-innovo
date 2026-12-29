@@ -5,7 +5,7 @@ import { isModelId, modelIdFromFile } from '../lib/paths.js';
 import { resolveIfcArgument } from '../lib/samples-on-disk.js';
 
 /**
- * `pnpm --filter @nexus/model-bench convert <sample id | path to an .ifc file> [--id <model id>]`
+ * `pnpm --dir tools/model-bench convert <sample id | path to an .ifc file> [--id <model id>]`
  *
  * Route B's one-time step. Prints what it cost. One file per run, so the peak memory is that file's.
  */

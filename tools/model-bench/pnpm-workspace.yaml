@@ -1,0 +1,12 @@
+# The bench is a project of its own, OUTSIDE the Nexus workspace (the root pnpm-workspace.yaml does not list
+# tools/). It has its own lockfile, so no install of the product resolves or builds it. Run its commands with
+# `pnpm --dir tools/model-bench <script>` from the repository root.
+packages:
+  - .
+
+# The same supply-chain guard as the root: a version must be on npm for 7 days before pnpm may resolve it.
+minimumReleaseAge: 10080
+
+# Dependencies allowed to run install scripts (everything else is blocked).
+allowBuilds:
+  esbuild: true
