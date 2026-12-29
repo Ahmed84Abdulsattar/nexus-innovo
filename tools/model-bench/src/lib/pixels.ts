@@ -220,10 +220,9 @@ export class PixelWatch {
   #waiting: { at: number; png: Uint8Array }[] = [];
   #previous: Frame | null = null;
   readonly #seen: Seen[] = [];
-  /** The clock of this process when the last changed frame arrived: what "settled" waits on. */
-  lastChangeArrived = 0;
-  /** When the newest frame of any kind arrived (this process's clock). 0 before the first. */
-  lastArrived = 0;
+  /** The browser's own time of the newest frame that was read, and of the newest one that changed. 0 before. */
+  newestAt = 0;
+  lastChangeAt = 0;
   /** How often the runner had to ask the browser for the frames it held back. */
   flushes = 0;
   frames = 0;
@@ -247,7 +246,6 @@ export class PixelWatch {
   /** `at` is when the browser showed the frame, in milliseconds since the Unix epoch. */
   push(at: number, png: Uint8Array): void {
     this.frames += 1;
-    this.lastArrived = Date.now();
     if (!this.#area) this.#waiting.push({ at, png });
     else this.#read(at, png);
   }
@@ -276,7 +274,8 @@ export class PixelWatch {
     this.#previous = frame;
     this.#seen.push({ at, notBackground, painted: white < 0.99, changed, change });
     if (this.keepFrames) this.kept.push({ at, png });
-    if (changed) this.lastChangeArrived = Date.now();
+    this.newestAt = Math.max(this.newestAt, at);
+    if (changed) this.lastChangeAt = Math.max(this.lastChangeAt, at);
   }
 
   /**

@@ -292,9 +292,15 @@ const FRAME_MAX = 480;
 const EVERY_NTH_FRAME = 1;
 
 /**
- * Waits until the viewer area has not changed for `quietMs`. Returns false when it never settled in `maxMs`,
- * or when no frame at all arrived after the wait began: the page's heartbeat makes one every 50 ms, so a wait
- * without a frame says the recording stopped, not that the picture is quiet.
+ * Waits until the viewer area has not changed for `quietMs`, judged by the frames' own times (the browser's
+ * clock, which is this machine's): the newest frame read is `quietMs` later than the last one that changed,
+ * and than the start of the wait. A frame that arrives late with an old time proves nothing about now, so the
+ * time a frame arrived is never used. Returns false when that did not happen in `maxMs`.
+ *
+ * When the newest frame is older than 0.4 s, though the page's heartbeat changes it 20 times a second, the
+ * browser is holding recorded frames back. Seen in software drawing, when a viewer draws a heavy picture
+ * without a pause: the frames (with their true times) came only when a screenshot was asked for. So `flush`
+ * asks for one.
  */
 async function settled(
   pixels: PixelWatch,
@@ -310,21 +316,10 @@ async function settled(
   }
   let flushedAt = 0;
   for (;;) {
-    const alive = pixels.lastArrived > started;
-    const quietSince = Math.max(pixels.lastChangeArrived, started);
-    // Quiet, and a frame arrived in the last part of the wait: the newest picture is the one that was read.
-    if (
-      alive &&
-      Date.now() - quietSince >= quietMs &&
-      Date.now() - pixels.lastArrived < quietMs / 2
-    ) {
-      return true;
-    }
+    const quietSince = Math.max(pixels.lastChangeAt, started);
+    if (pixels.newestAt - quietSince >= quietMs) return true;
     if (Date.now() - started > maxMs) return false;
-    // No frame for a while, though the page's heartbeat changes it 20 times a second: the browser is holding
-    // recorded frames back. Seen in software drawing, when a viewer draws a heavy picture without a pause: the
-    // frames (with their true times) came only when a screenshot was asked for. So ask for one.
-    if (Date.now() - pixels.lastArrived > 400 && Date.now() - flushedAt > 1000) {
+    if (Date.now() - pixels.newestAt > 400 && Date.now() - flushedAt > 1000) {
       await flush();
       flushedAt = Date.now();
       pixels.flushes += 1;
