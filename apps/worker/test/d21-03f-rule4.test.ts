@@ -38,9 +38,12 @@ describe(
         Record<string, string> | undefined
       >;
       // Runtime dependencies only: the API's tests may seed with the fixture connector (a dev dependency).
+      // The one connector the API runs with is Autodesk's (P2-38): it only makes the viewer token, through
+      // `@nexus/connectors-autodesk-forma/sign-in` (the lint rule in packages/config keeps it to that), and one
+      // token is shared by all users, so user count does not change the calls to Autodesk either.
       expect(
         Object.keys(pkg['dependencies'] ?? {}).filter((d) => /datoms|connectors-/.test(d)),
-      ).toEqual([]);
+      ).toEqual(['@nexus/connectors-autodesk-forma']);
       const offenders = files(join(root, 'apps/api/src')).filter((f) =>
         DATOMS_IMPORT.test(readFileSync(f, 'utf8')),
       );

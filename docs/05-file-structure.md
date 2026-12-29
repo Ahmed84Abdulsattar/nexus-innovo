@@ -159,7 +159,7 @@ nexus/
 │   │   │   │   │                     # configure-app.ts (the /v1 prefix, shared by main, generator and tests),
 │   │   │   │   │                     # conditional-get.ts (@ConditionalGet: ETag, 304, private no-cache; P2-09),
 │   │   │   │   │                     # compression.ts (Brotli or gzip on answers of 1 kB or more; @NoCompression for a route that answers a secret; P2-COMPRESS),
-│   │   │   │   │                     # route-marker.ts (the route config keys of those two decorators; refuses both on one handler)
+│   │   │   │   │                     # route-marker.ts (the route config keys of the marker decorators, merged; refuses a kept and a secret answer on one handler; the only user of Nest's @RouteConfig)
 │   │   │   │   ├── audit/            # AuditWriter (the one writer of audit.log, used by auth and modules), typed events, secret redaction; the read endpoint is modules/audit/
 │   │   │   │   ├── paging/           # cursor paging helpers
 │   │   │   │   ├── text/             # clip-text.ts (P2-03): cut stored text to an answer's bound, never half a surrogate pair
@@ -179,7 +179,10 @@ nexus/
 │   │   │       ├── spatial/          # buildings, levels, zones: the read side of the site layout (P2-09: GET /v1/projects/{id}/buildings; P2-31: GET /v1/projects/{id}/zones).
 │   │   │       │                     #   level-plan.ts is the seam for the 2D plan links (P2-28, P2-50), building-shape.ts reads the stored shape and works out the slices with workOutBuildingShape of packages/shared (schemas/spatial-shape.ts, P2-48a), shape-warnings.ts keeps its warn line to once per building per hour
 │   │   │       ├── bim/              # phase 2: the model registry, read only (P2-09: GET /v1/projects/{id}/models; current-version.ts says which version is current)
-│   │   │       │   └── autodesk/     # ADR 0025 (planned, P2-38): the viewer token cache, the timeout and the 503 only.
+│   │   │       │                     #   and model access (P2-38: POST …/models/{id}/access; model-access.controller.ts, model-access.service.ts: the 404 and the 503; the per-user limit is the guard of common/rate-limit/per-user-limit.ts).
+│   │   │       │                     #   bim/autodesk/model-host.ts is the ONLY API code that reaches Autodesk, through the connector's sign-in client
+│   │   │       │                     #   (`@nexus/connectors-autodesk-forma/sign-in`): the timeout, the 15-minute rule, "not configured". No address or scope of its own; a lint rule keeps HTTP clients out of the rest of apps/api/src.
+│   │   │       │   └── autodesk/     # ADR 0025 (built, P2-38): model-host.ts only: the timeout, the 15-minute rule and "not configured". No cache here: the connector's sign-in client keeps the token.
 │   │   │       │                     #   The second bounded outbound call of the API. Sign-in code is imported from
 │   │   │       │                     #   packages/connectors/autodesk-forma, never written here
 │   │   │       ├── assets/           # assets, asset types

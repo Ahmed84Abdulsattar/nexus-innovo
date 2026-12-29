@@ -3,8 +3,9 @@ import { RouteConfig } from '@nestjs/platform-fastify';
 /** The keys Nexus sets in a route's Fastify config (`request.routeOptions.config`), read by the hooks. */
 export const CONDITIONAL_GET = 'nexusConditionalGet';
 export const NO_COMPRESSION = 'nexusNoCompression';
+export const EMPTY_BODY_ACCEPTED = 'nexusEmptyBodyAccepted';
 
-type Marker = typeof CONDITIONAL_GET | typeof NO_COMPRESSION;
+type Marker = typeof CONDITIONAL_GET | typeof NO_COMPRESSION | typeof EMPTY_BODY_ACCEPTED;
 
 /** Markers that must never be on the same route, with the reason. */
 const NEVER_TOGETHER: readonly [Marker, Marker, string][] = [

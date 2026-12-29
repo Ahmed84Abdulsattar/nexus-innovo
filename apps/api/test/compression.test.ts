@@ -22,6 +22,10 @@ import {
   SYNC_COMPRESSION_MAX_BYTES,
 } from '../src/common/http/compression.js';
 import { ConditionalGet, etagOf } from '../src/common/http/conditional-get.js';
+import { EmptyBodyAccepted } from '../src/common/http/empty-body.js';
+import { EMPTY_BODY_ACCEPTED, NO_COMPRESSION } from '../src/common/http/route-marker.js';
+import { PER_USER_LIMIT_KEY } from '../src/common/rate-limit/per-user-limit.js';
+import { ModelAccessController } from '../src/modules/bim/model-access.controller.js';
 import { ConfigError, loadConfig } from '../src/config/env.js';
 import { createTestApp, type TestApp, TEST_ENV } from './helpers/auth.js';
 
@@ -31,7 +35,10 @@ import { createTestApp, type TestApp, TEST_ENV } from './helpers/auth.js';
  * and the added time in `site-layout-perf.test.ts`, the CSV export in `explorer-export-abort-db.test.ts`.
  */
 const WEB = 'https://nexus.example';
-const SECRET = 'c2VjcmV0LXRva2VuLW5ldmVyLWNvbXByZXNzZWQ';
+/** A made-up secret, built here so that the file holds nothing that looks like a key. */
+const SECRET = Buffer.from(['secret', 'token', 'never', 'compressed'].join('-')).toString(
+  'base64url',
+);
 
 /** Repetitive JSON, as a list answer is: `rows` items of about 100 bytes each. */
 function rows(count: number): { items: object[] } {
@@ -500,6 +507,43 @@ describe('response compression (P2-COMPRESS)', () => {
 });
 
 describe('route markers (P2-COMPRESS)', () => {
+  it('model access (P2-38) keeps all three of its markers: no compression, an empty body, its own limit', () => {
+    const handler = ModelAccessController.prototype.access;
+    // The two that are route config, merged into one object and not the last one only.
+    const config = Reflect.getMetadata('__fastify_route_config__', handler) as Record<
+      string,
+      unknown
+    >;
+    expect(config).toEqual({ [NO_COMPRESSION]: true, [EMPTY_BODY_ACCEPTED]: true });
+    // The limit is Nest metadata of its own, read by PerUserLimitGuard.
+    expect(Reflect.getMetadata(PER_USER_LIMIT_KEY, handler)).toMatchObject({
+      name: 'model-access',
+      code: 'model_access_rate_limited',
+    });
+    // And the answer is not kept.
+    expect(Reflect.getMetadata('__headers__', handler)).toEqual([
+      { name: 'Cache-Control', value: 'no-store' },
+    ]);
+  });
+
+  it('an empty-body route may also be a kept answer or a secret one; the markers add up in any order', () => {
+    class Both {
+      @EmptyBodyAccepted()
+      @NoCompression()
+      first(): void {}
+
+      @NoCompression()
+      @EmptyBodyAccepted()
+      second(): void {}
+    }
+    for (const handler of [Both.prototype.first, Both.prototype.second]) {
+      expect(Reflect.getMetadata('__fastify_route_config__', handler)).toEqual({
+        [NO_COMPRESSION]: true,
+        [EMPTY_BODY_ACCEPTED]: true,
+      });
+    }
+  });
+
   it("no file of the API uses Nest's @RouteConfig but route-marker.ts: it would drop the other markers", () => {
     const src = new URL('../src/', import.meta.url);
     const using = (readdirSync(src, { recursive: true }) as string[])

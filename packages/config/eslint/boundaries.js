@@ -6,6 +6,11 @@
 //    and packages/testing may use the core interface for its fake connector). This covers
 //    `@nexus/connectors-autodesk-forma` and its `/sign-in` entry: never in apps/web. The ban holds for
 //    `import … from`, and also for `import()`, `require()` and `import('…').Type` (`dynamicImports`).
+//    One narrow exception (P2-38, ADR 0025 decision 6): `apps/api/src/modules/bim/autodesk/` may import
+//    `@nexus/connectors-autodesk-forma/sign-in`, and nothing else of the connectors.
+//  - No HTTP client in `apps/api/src` (ADR 0018 decision 9): no `fetch`, no `node:http(s)`, no client library.
+//    The API calls nothing outside; the one outbound call it needs (the Autodesk viewer token) is made by the
+//    connector's sign-in client.
 //
 //  - The connector test kit (`@nexus/connectors-core/testing`, packages/connectors/core/testing/) only in
 //    test files (`**/test/**`, `*.test.ts`) and the kit itself: banned in every other file of the
@@ -40,6 +45,60 @@ const connectorsAutodesk = {
   message:
     'Only apps/worker may import @nexus/connectors-autodesk-forma (its sign-in client also in apps/api/src/modules/bim/autodesk/, P2-38).',
 };
+
+// ---- The API and Autodesk (P2-38). ----
+const SIGN_IN_ONLY_MESSAGE =
+  'apps/api/src/modules/bim/autodesk/ may import only @nexus/connectors-autodesk-forma/sign-in (ADR 0025 decision 6). Nothing else of the connectors.';
+// Every connector package and entry, except exactly the sign-in entry.
+const connectorsButSignIn = {
+  regex: '^@nexus/connectors-(?!autodesk-forma/sign-in$)',
+  message: SIGN_IN_ONLY_MESSAGE,
+};
+// The same for `import()`, `require()` and `import('…').Type` (esquery: `.` stands for the slash).
+const DYNAMIC_BUT_SIGN_IN = '^@nexus.connectors-(?!autodesk-forma.sign-in$)';
+const API_AUTODESK_FOLDER = 'apps/api/src/modules/bim/autodesk/**';
+
+const connectorsButKit = {
+  regex: '^@nexus/connectors-(?!core/testing$)',
+  message:
+    'apps/api/test may import only the connector test kit (@nexus/connectors-core/testing). Only apps/worker may import the source connectors.',
+};
+
+const HTTP_CLIENT_MESSAGE =
+  'The API makes no outbound HTTP call of its own (ADR 0018 decision 9, ADR 0025 decision 6). Only the worker calls outside; the Autodesk viewer token is asked for by the sign-in client of @nexus/connectors-autodesk-forma.';
+const httpClientPaths = [
+  // Types of the incoming request are fine; anything that can make a request is not.
+  { name: 'node:http', allowImportNames: ['IncomingHttpHeaders'], message: HTTP_CLIENT_MESSAGE },
+  { name: 'http', allowImportNames: ['IncomingHttpHeaders'], message: HTTP_CLIENT_MESSAGE },
+  ...[
+    'node:https',
+    'https',
+    'node:http2',
+    'http2',
+    'undici',
+    'axios',
+    'got',
+    'node-fetch',
+    'ky',
+  ].map((name) => ({ name, message: HTTP_CLIENT_MESSAGE })),
+];
+const apiRule = (...patterns) => ['error', { patterns, paths: httpClientPaths }];
+const noFetch = [
+  'error',
+  { name: 'fetch', message: HTTP_CLIENT_MESSAGE },
+  { name: 'XMLHttpRequest', message: HTTP_CLIENT_MESSAGE },
+];
+// The same two, reached through the global object: `globalThis.fetch(...)`, `global.fetch`, `self.fetch`.
+const noFetchProperty = [
+  'error',
+  ...['globalThis', 'global', 'self', 'window'].flatMap((object) =>
+    ['fetch', 'XMLHttpRequest'].map((property) => ({
+      object,
+      property,
+      message: HTTP_CLIENT_MESSAGE,
+    })),
+  ),
+];
 
 const mocks = {
   group: ['msw', 'msw/*', '**/test', '**/test/**'],
@@ -106,6 +165,8 @@ const DYNAMIC_AREAS = [
   { files, bans: dynamicBans(DYNAMIC_ANY_CONNECTOR, connectors.message) },
   // The worker owns the connectors.
   { files: ['apps/worker/**'], bans: [] },
+  // The API's Autodesk folder: the sign-in entry only (P2-38).
+  { files: [API_AUTODESK_FOLDER], bans: dynamicBans(DYNAMIC_BUT_SIGN_IN, SIGN_IN_ONLY_MESSAGE) },
   {
     files: ['packages/connectors/datoms/**'],
     bans: dynamicBans(dynamicOtherThan('datoms'), connectors.message),
@@ -194,6 +255,27 @@ export const boundaries = [
     ],
     rules: { 'no-restricted-imports': rule(arcgis, datomsClient, connectors, mocks) },
   },
+  // The API source: the same bans, and no HTTP client (ADR 0018 decision 9).
+  {
+    files: ['apps/api/src/**'],
+    rules: {
+      'no-restricted-imports': apiRule(arcgis, datomsClient, connectors),
+      'no-restricted-globals': noFetch,
+      'no-restricted-properties': noFetchProperty,
+    },
+  },
+  // Its Autodesk folder (P2-38): the connector's sign-in entry, and nothing else of the connectors. Still no
+  // HTTP client: the sign-in client makes the call.
+  {
+    files: [API_AUTODESK_FOLDER],
+    rules: { 'no-restricted-imports': apiRule(arcgis, datomsClient, connectorsButSignIn) },
+  },
+  // The API's tests may use the connector test kit (the Autodesk-shaped fixtures of P2-40, for the fake Autodesk
+  // of the model access tests), and nothing else of the connectors.
+  {
+    files: ['apps/api/test/**'],
+    rules: { 'no-restricted-imports': rule(arcgis, datomsClient, connectorsButKit) },
+  },
   // The worker owns the connectors.
   { files: ['apps/worker/**'], rules: { 'no-restricted-imports': rule(arcgis, datomsClient) } },
   // The DATOMS connector wraps datoms-client and implements the core interface.
@@ -210,8 +292,8 @@ export const boundaries = [
   },
   // The Autodesk connector (P2-29, ADR 0025) implements the core interface. It may use the core package and
   // nothing else of the connectors, and nothing of DATOMS. Only apps/worker may import it (the default ban above);
-  // apps/web never may. The narrow import of its sign-in client by apps/api/src/modules/bim/autodesk/ is added
-  // with that folder, in P2-38.
+  // apps/web never may. Its sign-in client alone may be imported by apps/api/src/modules/bim/autodesk/ (the block
+  // of that folder above, P2-38).
   {
     files: ['packages/connectors/autodesk-forma/**'],
     rules: { 'no-restricted-imports': rule(arcgis, datomsClient, connectorsDatoms) },
