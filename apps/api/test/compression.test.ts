@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
@@ -15,7 +16,11 @@ import {
 } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AnySignedIn, Public } from '../src/common/auth/decorators.js';
-import { COMPRESSION_THRESHOLD_BYTES, NoCompression } from '../src/common/http/compression.js';
+import {
+  COMPRESSION_THRESHOLD_BYTES,
+  NoCompression,
+  SYNC_COMPRESSION_MAX_BYTES,
+} from '../src/common/http/compression.js';
 import { ConditionalGet, etagOf } from '../src/common/http/conditional-get.js';
 import { ConfigError, loadConfig } from '../src/config/env.js';
 import { createTestApp, type TestApp, TEST_ENV } from './helpers/auth.js';
@@ -39,6 +44,8 @@ function rows(count: number): { items: object[] } {
     })),
   };
 }
+
+const LOOKS_COMPRESSED = `x ${'marks the spot. '.repeat(400)}`;
 
 @Controller('test-compress')
 class TestCompressController {
@@ -92,6 +99,14 @@ class TestCompressController {
       type: 'text/csv; charset=utf-8',
       disposition: 'attachment; filename="test.csv"',
     });
+  }
+
+  /** Text whose first two bytes, "x ", are also how a zlib stream starts. */
+  @AnySignedIn()
+  @Get('text')
+  @Header('Content-Type', 'text/plain; charset=utf-8')
+  text(): string {
+    return LOOKS_COMPRESSED;
   }
 
   /** A server-sent event stream, if one is ever added: its type is never compressed. */
@@ -168,9 +183,12 @@ describe('response compression (P2-COMPRESS)', () => {
         expect(decoders[encoding]!(res.rawPayload).equals(plain.rawPayload)).toBe(true);
         // Repetitive JSON: well under a fifth of the size.
         expect(res.rawPayload.length).toBeLessThan(plain.rawPayload.length / 5);
-        // The length, when it is sent, is that of the bytes on the wire.
-        const length = res.headers['content-length'];
-        if (length !== undefined) expect(Number(length)).toBe(res.rawPayload.length);
+        // Up to 64 kB: compressed in one call, with the length of the bytes on the wire. Over it: a stream, no length.
+        if (plain.rawPayload.length <= SYNC_COMPRESSION_MAX_BYTES) {
+          expect(res.headers['content-length']).toBe(String(res.rawPayload.length));
+        } else {
+          expect(res.headers['content-length']).toBeUndefined();
+        }
       },
     );
   });
@@ -265,6 +283,9 @@ describe('response compression (P2-COMPRESS)', () => {
       expect(head.statusCode).toBe(200);
       expect(head.rawPayload.length).toBe(0);
       expect(head.headers['etag']).toBe(etag);
+      // A HEAD is never compressed: the headers of the uncompressed GET.
+      expect(head.headers['content-encoding']).toBeUndefined();
+      expect(head.headers['content-length']).toBe(String((await get(url)).rawPayload.length));
       expect(vary(head)).toContain('accept-encoding');
       const same = await get(url, { 'accept-encoding': 'br', 'if-none-match': etag }, 'HEAD');
       expect(same.statusCode).toBe(304);
@@ -346,6 +367,28 @@ describe('response compression (P2-COMPRESS)', () => {
       expect(res.rawPayload.length).toBeLessThan(plain.rawPayload.length / 3);
     });
 
+    it.each(['br', 'gzip'])(
+      'text that starts like a zlib stream ("x ") is really compressed with %s, not passed on as it is',
+      async (encoding) => {
+        const res = await get('/v1/test-compress/text', { 'accept-encoding': encoding });
+        expect(res.statusCode).toBe(200);
+        expect(res.headers['content-encoding']).toBe(encoding);
+        expect(res.rawPayload.length).toBeLessThan(LOOKS_COMPRESSED.length / 5);
+        expect(decoders[encoding]!(res.rawPayload).toString('utf8')).toBe(LOOKS_COMPRESSED);
+      },
+    );
+
+    it('leaves the answer alone for a request with the header x-no-compression', async () => {
+      const res = await get('/v1/test-compress/list', {
+        'accept-encoding': 'br, gzip',
+        'x-no-compression': '1',
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['content-encoding']).toBeUndefined();
+      expect(res.json()).toEqual(rows(500));
+      expect(vary(res)).toContain('accept-encoding');
+    });
+
     it('never compresses an event stream', async () => {
       const res = await get('/v1/test-compress/events', { 'accept-encoding': 'br, gzip' });
       expect(res.statusCode).toBe(200);
@@ -384,8 +427,7 @@ describe('response compression (P2-COMPRESS)', () => {
         },
         payload: gzipSync(JSON.stringify({ name: 'a', count: 1 })),
       });
-      expect(res.statusCode).toBeGreaterThanOrEqual(400);
-      expect(res.statusCode).toBeLessThan(500);
+      expect(res.statusCode).toBe(400);
     });
   });
 
@@ -427,7 +469,15 @@ describe('response compression (P2-COMPRESS)', () => {
       const res = await fetchRaw('/v1/test-compress/large', { 'accept-encoding': encoding });
       expect(res.status).toBe(200);
       expect(res.headers['content-encoding']).toBe(encoding);
+      // Over 64 kB: a stream, sent in chunks with no length.
+      expect(res.headers['content-length']).toBeUndefined();
+      expect(res.headers['transfer-encoding']).toBe('chunked');
       expect(decoders[encoding]!(res.body).equals(plain.body)).toBe(true);
+      // Up to 64 kB: one call, with the length of the compressed bytes.
+      const list = await fetchRaw('/v1/test-compress/list', { 'accept-encoding': encoding });
+      expect(list.headers['content-encoding']).toBe(encoding);
+      expect(list.headers['content-length']).toBe(String(list.body.length));
+      expect(list.headers['transfer-encoding']).toBeUndefined();
     });
 
     it('a 304 and a HEAD carry no body', async () => {
@@ -444,7 +494,19 @@ describe('response compression (P2-COMPRESS)', () => {
       expect(head.status).toBe(200);
       expect(head.body.length).toBe(0);
       expect(head.headers['etag']).toBe(etag);
+      expect(head.headers['content-encoding']).toBeUndefined();
     });
+  });
+});
+
+describe('route markers (P2-COMPRESS)', () => {
+  it("no file of the API uses Nest's @RouteConfig but route-marker.ts: it would drop the other markers", () => {
+    const src = new URL('../src/', import.meta.url);
+    const using = (readdirSync(src, { recursive: true }) as string[])
+      .map((file) => file.replaceAll('\\', '/'))
+      .filter((file) => file.endsWith('.ts') && file !== 'common/http/route-marker.ts')
+      .filter((file) => /\bRouteConfig\b/.test(readFileSync(new URL(file, src), 'utf8')));
+    expect(using).toEqual([]);
   });
 });
 

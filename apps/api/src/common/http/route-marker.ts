@@ -20,9 +20,10 @@ const MARKERS = 'nexus:route-markers';
 /**
  * Sets one marker in a handler's Fastify route config.
  *
- * Not `RouteConfig` directly: that replaces the whole config, so the second of two decorators on a handler would
- * silently drop the first. This keeps the markers a handler already has, and refuses a pair that must not meet
- * when the controller class is defined, which is before the application starts.
+ * **Never use Nest's `@RouteConfig` directly in the API** (`compression.test.ts` fails on it): it replaces the
+ * whole config, so the second of two decorators on a handler would silently drop the first. This function keeps
+ * the markers a handler already has, and refuses a pair that must not meet when the controller class is defined,
+ * which is before the application starts.
  */
 export function routeMarker(marker: Marker): MethodDecorator {
   return (target, key, descriptor) => {

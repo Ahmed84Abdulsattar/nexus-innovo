@@ -97,8 +97,8 @@ export async function applySecurity(app: NestFastifyApplication, config: AppConf
   // test app get it with the same call.
   applyConditionalGet(app);
 
-  // Brotli or gzip for answers of 1 kB or more (compression.ts), unless RESPONSE_COMPRESSION=off. Its hook runs after the one above whatever the
-  // order here, so the ETag is that of the bytes before compression.
+  // Brotli or gzip for answers of 1 kB or more (compression.ts), unless RESPONSE_COMPRESSION=off. Its hook runs
+  // after the one above whatever the order here, so the ETag is that of the bytes before compression.
   if (config.http.compression) await applyCompression(app);
 
   // Per-address flood guard, before routing, body parsing and any guard, so it also covers unknown
