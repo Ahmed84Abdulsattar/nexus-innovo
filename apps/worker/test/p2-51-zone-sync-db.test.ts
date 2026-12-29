@@ -17,7 +17,8 @@ import type { JobRunContext } from '../src/common/job-runner.js';
 import type { BimSourceSettings } from '../src/jobs/bim-source-sync/bim-source-settings.js';
 import type { BimSourceStepResult } from '../src/jobs/bim-source-sync/bim-source-steps.js';
 import {
-  retireOrphanStatements,
+  BimZoneStore,
+  RETIRE_NET,
   retireZonesOfLevels,
   storedZonesByKeyQuery,
   storedZonesOfModelQuery,
@@ -1029,23 +1030,22 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
     );
     noZoneScan('the zones under keys', await scans(storedZonesByKeyQuery(db, keys).compile()));
 
-    for (const [index, statement] of retireOrphanStatements(new Date(clock)).entries()) {
-      noZoneScan(`retire statement ${index}`, await scans(statement.compile(db)));
+    // What the net runs at every run: the retired parents that still have a live zone.
+    for (const part of RETIRE_NET) {
+      noZoneScan(`the net's ${part.reason} part`, await scans(part.find.compile(db)));
     }
     // The net, as the worker: the live zones of those levels (257 of 300), of model 7 (858) and of the two models
-    // of the retired project (1,714). Then nothing is left to retire.
-    const net = () =>
-      db.transaction().execute(async (trx) => {
-        let n = 0;
-        for (const statement of retireOrphanStatements(new Date(clock))) {
-          n += Number((await statement.execute(trx)).numAffectedRows ?? 0);
-        }
-        return n;
-      });
+    // of the retired project (1,714). Then nothing is left to retire, and the next run only probes.
+    const store = new BimZoneStore(db, SOURCE);
     const started = Date.now();
-    expect(await net()).toBe(257 + 858 + 1714);
+    expect(await store.retireOrphans(new Date(clock))).toBe(257 + 858 + 1714);
     expect(Date.now() - started).toBeLessThan(5000);
-    expect(await net()).toBe(0);
+    expect(await store.retireOrphans(new Date(clock))).toBe(0);
+    for (const part of RETIRE_NET) {
+      expect((await part.find.execute(db)).rows, `the ${part.reason} part after the net`).toEqual(
+        [],
+      );
+    }
     expect(
       (
         await rows<{ n: number }>(

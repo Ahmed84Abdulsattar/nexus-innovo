@@ -319,13 +319,16 @@ export class BimZoneStore {
   /**
    * THE RETIRE NET (Q538): retires every live zone of a model whose level, building, model or project is retired.
    * The model sync (P2-50) retires a model, its building and its levels and never touches zones, so the zones are
-   * retired here, from the state, at every run. One transaction, no outside call (`retireOrphanStatements`).
+   * retired here, from the state, at every run. One transaction, no outside call (`RETIRE_NET`): for each reason,
+   * the retired parents that still have a live zone, then, only when there are some, their live zones.
    */
   retireOrphans(at: Date): Promise<number> {
     return this.tx(async (trx) => {
       let retired = 0;
-      for (const statement of retireOrphanStatements(at)) {
-        retired += Number((await statement.execute(trx)).numAffectedRows ?? 0);
+      for (const part of RETIRE_NET) {
+        const parents = (await part.find.execute(trx)).rows.map((r) => r.id);
+        if (parents.length === 0) continue;
+        retired += Number((await part.retire(parents, at).execute(trx)).numAffectedRows ?? 0);
       }
       return retired;
     });
@@ -373,29 +376,58 @@ export function storedZonesByKeyQuery(db: Kysely<DB>, externalIds: readonly stri
 }
 
 /**
- * The statements of the retire net, one per reason. Each starts from the retired rows (few) and reaches their live
- * zones by an index: `zone_live_level_idx`, `zone_bim_model_idx`, `zone_live_project_level_idx`. None reads every
- * zone, and none rests on a correlated subquery per zone.
+ * One reason of the retire net: `find` lists the retired parents (levels, models, projects) that still have a live
+ * zone of the model, and `retire` retires the live zones of the parents found.
+ *
+ * `find` runs at every run, and is usually empty: the retired parents are few, and each is probed with EXISTS by
+ * an index (`zone_live_level_idx`, `zone_bim_model_idx`, `zone_live_project_level_idx`), so it never reads every
+ * zone, however many there are (a test holds it with EXPLAIN on 100,000 zones). `retire` runs only when a parent
+ * was retired since the last run, with the parents' ids as one array; when that is a whole project, reading the
+ * table may be the cheaper plan, once.
  */
-export function retireOrphanStatements(at: Date): RawBuilder<unknown>[] {
-  return [
-    // A retired level, or a level of a retired building.
-    sql`UPDATE core.zone AS z SET retired_at = ${at}
-          FROM core.level AS l JOIN core.building AS b ON b.id = l.building_id
-         WHERE z.level_id = l.id AND (l.retired_at IS NOT NULL OR b.retired_at IS NOT NULL)
-           AND z.source_system = ${BIM} AND z.retired_at IS NULL`,
-    // A retired model, whose building and levels may still be live.
-    sql`UPDATE core.zone AS z SET retired_at = ${at}
-          FROM bim.model AS m
-         WHERE (z.bim_ref ->> 'modelId') = m.id::text AND m.retired_at IS NOT NULL
-           AND z.source_system = ${BIM} AND z.retired_at IS NULL`,
-    // A retired project.
-    sql`UPDATE core.zone AS z SET retired_at = ${at}
-          FROM core.project AS p
-         WHERE z.project_id = p.id AND p.retired_at IS NOT NULL
-           AND z.source_system = ${BIM} AND z.retired_at IS NULL`,
-  ];
+export interface RetireNetPart {
+  readonly reason: 'level' | 'model' | 'project';
+  readonly find: RawBuilder<{ id: string }>;
+  retire(parentIds: readonly string[], at: Date): RawBuilder<unknown>;
 }
+
+const LIVE_ZONE = sql`z.source_system = ${BIM} AND z.retired_at IS NULL`;
+
+export const RETIRE_NET: readonly RetireNetPart[] = [
+  {
+    // A retired level, or a level of a retired building.
+    reason: 'level',
+    find: sql<{ id: string }>`
+      SELECT l.id FROM core.level AS l JOIN core.building AS b ON b.id = l.building_id
+       WHERE (l.retired_at IS NOT NULL OR b.retired_at IS NOT NULL)
+         AND EXISTS (SELECT 1 FROM core.zone AS z WHERE z.level_id = l.id AND ${LIVE_ZONE})`,
+    retire: (ids, at) => sql`
+      UPDATE core.zone AS z SET retired_at = ${at}
+       WHERE z.level_id = ANY(${sql.val([...ids])}::uuid[]) AND ${LIVE_ZONE}`,
+  },
+  {
+    // A retired model, whose building and levels may still be live.
+    reason: 'model',
+    find: sql<{ id: string }>`
+      SELECT m.id::text AS id FROM bim.model AS m
+       WHERE m.retired_at IS NOT NULL
+         AND EXISTS (SELECT 1 FROM core.zone AS z WHERE (z.bim_ref ->> 'modelId') = m.id::text AND ${LIVE_ZONE})`,
+    retire: (ids, at) => sql`
+      UPDATE core.zone AS z SET retired_at = ${at}
+       WHERE (z.bim_ref ->> 'modelId') = ANY(${sql.val([...ids])}::text[]) AND ${LIVE_ZONE}`,
+  },
+  {
+    // A retired project.
+    reason: 'project',
+    find: sql<{ id: string }>`
+      SELECT p.id FROM core.project AS p
+       WHERE p.retired_at IS NOT NULL
+         AND EXISTS (SELECT 1 FROM core.zone AS z WHERE z.project_id = p.id AND ${LIVE_ZONE})`,
+    retire: (ids, at) => sql`
+      UPDATE core.zone AS z SET retired_at = ${at}
+       WHERE z.project_id = ANY(${sql.val([...ids])}::uuid[]) AND ${LIVE_ZONE}`,
+  },
+];
 
 /**
  * For a writer that retires levels and wants their zones retired in the SAME transaction. Nothing requires it:

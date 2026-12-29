@@ -25,7 +25,8 @@ import { BimZoneStore, type ZoneSyncCursor, type ZoneSyncDone } from './bim-zone
  * that P2-50's `model-sync` step writes in the same run (`withZoneStep`).
  *
  * One run:
- *   1. retires the zones whose level, building, model or project is retired (one statement, no outside call; Q538);
+ *   1. retires the zones whose level, building, model or project is retired (index probes, then only the zones
+ *      found; no outside call; Q538);
  *   2. for every model whose current version it has not read WITH THE SAME INPUTS (the live levels of the model's
  *      building, the building, the project's point, the distance limit: `zoneInputHash`), reads the rooms through
  *      the reader (one read, inside `run.call`, so the connector's request budget and the run's time apply) and
