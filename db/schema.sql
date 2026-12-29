@@ -534,7 +534,19 @@ CREATE TABLE core.zone (
   level_id      uuid REFERENCES core.level(id),
   name          text NOT NULL,
   kind          text,           -- as reported, e.g. 'laydown', 'gate', 'room'
-  boundary      jsonb,          -- GeoJSON polygon
+  -- The outline: NULL, or a GeoJSON Polygon or MultiPolygon in WGS 84 with exactly "type" and "coordinates", at most
+  -- 64 KB as text (migration 0034). The worker checks the geometry (closed rings, ring direction) before it stores one.
+  boundary      jsonb
+                CONSTRAINT zone_boundary_chk CHECK (
+                  boundary IS NULL
+                  OR CASE
+                       WHEN jsonb_typeof(boundary) <> 'object' THEN false
+                       WHEN boundary - ARRAY['type', 'coordinates'] <> '{}'::jsonb THEN false
+                       WHEN jsonb_typeof(boundary -> 'type') IS DISTINCT FROM 'string' THEN false
+                       WHEN jsonb_typeof(boundary -> 'coordinates') IS DISTINCT FROM 'array' THEN false
+                       ELSE (boundary ->> 'type') IN ('Polygon', 'MultiPolygon') AND octet_length(boundary::text) <= 65536
+                     END
+                ),
   bim_ref       jsonb,
   source_system text REFERENCES core.source_system(code),
   external_id   text,
@@ -553,6 +565,8 @@ CREATE INDEX building_live_project_idx ON core.building (project_id) WHERE retir
 CREATE INDEX level_live_building_idx ON core.level (building_id) WHERE retired_at IS NULL;
 CREATE INDEX zone_live_project_level_idx ON core.zone (project_id, level_id) WHERE retired_at IS NULL;
 CREATE INDEX zone_live_level_idx ON core.zone (level_id) WHERE retired_at IS NULL;
+-- The zones of one model, live or retired (migration 0034): the zone sync's read of a model and its retire net.
+CREATE INDEX zone_bim_model_idx ON core.zone ((bim_ref ->> 'modelId')) WHERE source_system = 'bim';
 
 -- Who may write which spatial row (migration 0028; service sessions only, like the other guards): a worker session
 -- writes only rows of the model (source_system 'bim') and places them only in a building of the model; an API session
@@ -2253,10 +2267,10 @@ CREATE TABLE bim.source_project (
   first_seen_at       timestamptz NOT NULL DEFAULT now(),
   retired_at          timestamptz,
   updated_at          timestamptz NOT NULL DEFAULT now(),
-  -- Migration 0034 (P2-50): the project's own code as the source reports it (Q490). The worker links a source project
+  -- Migration 0035 (P2-50): the project's own code as the source reports it (Q490). The worker links a source project
   -- to the Nexus project whose core.project.code is exactly equal. NULL = the source reports none: not linked.
   job_number          text CONSTRAINT source_project_job_number_len_chk CHECK (char_length(job_number) BETWEEN 1 AND 100),
-  -- Migration 0034 (review M2): complete project lists in a row that reported another valid code, or none. The stored
+  -- Migration 0035 (review M2): complete project lists in a row that reported another valid code, or none. The stored
   -- code (and the link) is kept until catalogue.retire_after_misses of them; a read with the stored code resets it.
   job_number_misses   int NOT NULL DEFAULT 0 CONSTRAINT source_project_job_number_misses_chk CHECK (job_number_misses >= 0),
   CONSTRAINT source_project_source_key UNIQUE (source_system, external_id),
@@ -2289,7 +2303,7 @@ CREATE TABLE bim.source_item (
   first_seen_at      timestamptz NOT NULL DEFAULT now(),
   retired_at         timestamptz,
   updated_at         timestamptz NOT NULL DEFAULT now(),
-  -- Migration 0034 (P2-50, review L4): when the model sync last failed on this file. Tried again 24 hours later.
+  -- Migration 0035 (P2-50, review L4): when the model sync last failed on this file. Tried again 24 hours later.
   model_sync_failed_at timestamptz,
   CONSTRAINT source_item_project_external_key UNIQUE (source_project_id, external_id),
   CONSTRAINT source_item_id_project_key UNIQUE (id, source_project_id),   -- target of the parent foreign key

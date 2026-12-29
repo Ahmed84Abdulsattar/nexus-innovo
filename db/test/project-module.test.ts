@@ -126,7 +126,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0026_project_module (Postgr
         WHERE key IN ('project.trips', 'project.cctv', 'project.bim', 'project.gallery') ORDER BY key`,
     );
     expect(rows).toEqual([
-      // On since migration 0034_bim_model_sync (P2-50).
+      // On since migration 0035_bim_model_sync (P2-50).
       { key: 'project.bim', enabled: true, description: 'Site layout: model, floor plans, zones (phase 2)' },
       { key: 'project.cctv', enabled: false, description: 'CCTV: camera list and live view (phase 2)' },
       { key: 'project.gallery', enabled: false, description: 'Gallery, drone library (phase 2)' },

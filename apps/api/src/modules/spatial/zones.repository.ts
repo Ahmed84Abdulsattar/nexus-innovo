@@ -33,9 +33,10 @@ export interface ZonesRepository {
 }
 
 /**
- * The stored boundary when it is what the contract names: a GeoJSON object of type Polygon or MultiPolygon. The
- * column has no CHECK, so anything else is answered as "no outline", never passed on and never a 500. The geometry
- * itself is the worker's to check before it stores one (P2-51).
+ * The stored boundary when it is what the contract names: a GeoJSON object of type Polygon or MultiPolygon.
+ * Anything else is answered as "no outline", never passed on and never a 500. Since migration 0034 the column's
+ * CHECK lets nothing else in; this stays as the second line. The geometry itself is the worker's to check before
+ * it stores one (`cleanZoneBoundary`, P2-51).
  */
 function boundaryOf(stored: unknown): Zone['boundary'] {
   if (stored === null || typeof stored !== 'object' || Array.isArray(stored)) return null;

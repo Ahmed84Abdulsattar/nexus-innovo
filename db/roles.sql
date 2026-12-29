@@ -329,7 +329,7 @@ REVOKE ALL ON bim.source_project, bim.source_item, bim.source_version, bim.sourc
 GRANT SELECT ON bim.api_source_item, bim.api_source_view, bim.source_version, bim.floor_plan TO nexus_api;
 GRANT SELECT ON bim.source_project, bim.source_item, bim.source_version, bim.source_view, bim.source_level,
   bim.floor_plan TO nexus_worker;
--- job_number, job_number_misses and source_item.model_sync_failed_at: migration 0034 (P2-50), the key a source
+-- job_number, job_number_misses and source_item.model_sync_failed_at: migration 0035 (P2-50), the key a source
 -- project is linked by, its miss count (review M2), and the back-off of a file the model sync failed on (L4).
 GRANT INSERT (id, source_system, external_id, hub_external_id, hub_name, name, region, job_number)
   ON bim.source_project TO nexus_worker;

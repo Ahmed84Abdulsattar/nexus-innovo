@@ -1,0 +1,153 @@
+name: model-bench
+
+# P2-60, the model route bake-off (tools/model-bench, docs/proposals/phase2/model-route-bakeoff.md).
+#
+# ROUTE B ONLY, AND NO SECRET, EVER. Route A needs the APS application's credentials and starts a paid
+# conversion at Autodesk: it is run by hand on a developer's machine, never here. This workflow has no
+# `secrets.` reference and must never get one.
+#
+# - smoke: on a pull request that touches the bench, when its code changes (opened, pushed to, reopened).
+#   It audits the bench's dependencies (high and critical advisories fail), runs its lint, typecheck and unit
+#   tests, converts two public samples, opens each in headless Chromium through the bench's proxy and over
+#   HTTPS (on the laptop profile cold and warm, and one mid-phone cold run), and checks the marks, the pixel
+#   check, that the viewer area never moved, the byte count and the CPU slowdown of workers. A few minutes. A label put on the pull request does not run it again.
+# - measure: by hand (workflow_dispatch), or on a pull request OF THIS REPOSITORY with the label
+#   `bench-measure` (when that label is put on, and on every push while it is there). Never for a pull
+#   request from a fork: a long job is not started by code nobody here has read. The full route B
+#   measurement on the public samples. The runner has no GPU, so WebGL is drawn in software: its frame
+#   rates say nothing about a laptop or a phone, and its times compare only with other runs here.
+#
+# Only public sample models are measured here, so these numbers may be kept. Results of a real Innovo
+# building are never uploaded and never committed: the repository is public.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - 'tools/model-bench/**'
+      - '.github/workflows/model-bench.yml'
+  workflow_dispatch:
+    inputs:
+      models:
+        description: 'Sample ids, separated by commas'
+        default: 'duplex-a,clinic-architectural,clinic-plumbing'
+      runs:
+        description: 'Cold runs and warm runs per case'
+        default: '5'
+
+permissions:
+  contents: read
+
+# A label that is not `bench-measure` starts nothing below, so it must not cancel a run either: it gets a
+# group of its own.
+concurrency:
+  group: >-
+    model-bench-${{ github.ref }}-${{
+      github.event.action == 'labeled' && github.event.label.name != 'bench-measure' && 'other-label' || 'run'
+    }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    # Not when a label was put on: the code is the same as at the last run.
+    if: github.event.action != 'labeled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        # The job pushes nothing: no token is left in .git/config for a later step to read.
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: tools/model-bench/pnpm-lock.yaml
+      # The bench is a project of its own, outside the Nexus workspace: only its own lockfile is installed.
+      - run: pnpm --dir tools/model-bench install --frozen-lockfile
+      - name: Chromium for Playwright
+        run: pnpm --dir tools/model-bench exec playwright install --with-deps chromium
+      # The bench's own lockfile is not in the product's audit: a high or critical advisory fails here.
+      # Accepted, moderate, lint only: minimatch 10 under typescript-eslint (GHSA-g3hv-75wg-m249,
+      # GHSA-c859-jr93-m5j4), accepted at the root for the same reason (a major override would be forced).
+      - name: Audit the bench's dependencies
+        run: pnpm --dir tools/model-bench audit --audit-level=high
+      # The bench is in no turbo run of the product, so its own checks run here.
+      - name: Lint, typecheck and unit tests
+        run: |
+          pnpm --dir tools/model-bench lint
+          pnpm --dir tools/model-bench typecheck
+          pnpm --dir tools/model-bench test
+      # A public sample (CC BY 4.0), pinned to a commit and a SHA-256 in tools/model-bench/src/lib/samples.ts.
+      # The second, larger one draws more slowly: it caught a screen check that only worked on a small model.
+      - name: Download two samples
+        run: pnpm --dir tools/model-bench models:fetch duplex-a clinic-architectural
+      - name: Convert, open, check the marks (route B)
+        run: |
+          pnpm --dir tools/model-bench smoke duplex-a
+          pnpm --dir tools/model-bench smoke clinic-architectural
+      # Only when the check failed: the frames the browser showed, of the public sample.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: model-bench-smoke-frames
+          path: tools/model-bench/out/results/smoke-frames/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  measure:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        contains(github.event.pull_request.labels.*.name, 'bench-measure') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'bench-measure')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      # Never from the event text directly: the values are passed as environment variables and checked below.
+      BENCH_MODELS: ${{ inputs.models || 'duplex-a,clinic-architectural,clinic-plumbing' }}
+      BENCH_RUNS: ${{ inputs.runs || '5' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        # The job pushes nothing: no token is left in .git/config for a later step to read.
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: tools/model-bench/pnpm-lock.yaml
+      # The bench is a project of its own, outside the Nexus workspace: only its own lockfile is installed.
+      - run: pnpm --dir tools/model-bench install --frozen-lockfile
+      - name: Chromium for Playwright
+        run: pnpm --dir tools/model-bench exec playwright install --with-deps chromium
+      - name: Check the inputs
+        run: |
+          [[ "$BENCH_MODELS" =~ ^[a-z0-9,-]+$ ]] || { echo "models: sample ids and commas only"; exit 1; }
+          [[ "$BENCH_RUNS" =~ ^[0-9]{1,2}$ ]] || { echo "runs: a number"; exit 1; }
+      - name: Download and convert the samples (route B, one process per model)
+        run: |
+          for model in ${BENCH_MODELS//,/ }; do
+            pnpm --dir tools/model-bench models:fetch "$model"
+            pnpm --dir tools/model-bench convert "$model"
+          done
+      - name: Measure route B
+        run: >-
+          pnpm --dir tools/model-bench bench
+          --routes b --software --label ci-route-b
+          --models "$BENCH_MODELS" --runs "$BENCH_RUNS"
+      - name: The table
+        if: always()
+        run: cat tools/model-bench/out/results/ci-route-b.md >> "$GITHUB_STEP_SUMMARY" || true
+      # Numbers only: no model file and nothing made from one is uploaded.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: model-bench-route-b
+          path: tools/model-bench/out/results/
+          if-no-files-found: warn
+          retention-days: 30

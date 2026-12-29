@@ -1,7 +1,7 @@
--- bim_model_sync (P2-50; ADR 0026 decisions 5 to 7; docs/06 section 3 item 26).
+-- bim_model_sync (P2-50; ADR 0026 decisions 5 to 7; docs/06 section 3 item 27).
 --
--- Number 0034: the next free one after 0033_bim_source_detail. The number is set again at the merge if another
--- branch took it. It depends on 0029, 0031, 0032 and 0033.
+-- Number 0035: 0034 went to 0034_zone_boundary (P2-51), which merged first. The number is set again at the merge if
+-- another branch took it. It depends on 0029, 0031, 0032 and 0033 (not on 0034).
 --
 -- What the automatic model sync needs (the steps of bim-source-sync in apps/worker/src/jobs/bim-model-sync/):
 --

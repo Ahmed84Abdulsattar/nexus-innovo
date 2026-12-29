@@ -95,6 +95,7 @@ const connectorLogger = new Logger('DatomsClient');
     // AUTODESK_* service account, and its factory fails start-up without one), so the
     // job does not register and nothing calls outside. Wiring it is replacing this provider with the connector's
     // factory (connector and request budget); the steps of P2-50 and P2-39 are given with BIM_SOURCE_SYNC_STEPS.
+    // P2-51's zones step, once a room reader exists, goes LAST in afterVersions: withZoneStep(afterVersions, zones).
     { provide: MODEL_SOURCE, useValue: null },
     BimSourceSyncJob,
   ],

@@ -1,0 +1,24 @@
+# P2-60: model files are never committed (they are downloaded or given by path), nor is anything made from them.
+models/
+out/
+.cli-build/
+dist/
+
+# A model file is never committed, wherever it is put under the bench (a copy beside a script, a test input).
+# The guard in packages/config/test/no-conversion.guard.test.ts checks that none is tracked.
+*.ifc
+*.ifczip
+*.ifcxml
+*.frag
+*.rvt
+*.nwd
+*.nwc
+*.dwg
+*.glb
+*.gltf
+*.svf
+*.svf2
+*.fbx
+*.obj
+*.skp
+*.3dm

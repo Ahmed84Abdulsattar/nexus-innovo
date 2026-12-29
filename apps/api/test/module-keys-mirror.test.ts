@@ -42,7 +42,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(await check('project_module_feed_kind_chk')).toEqual([...FEED_KINDS].sort());
     });
 
-    it('every feature flag a module names exists, and is off in a new database, but the site layout (on since 0034)', async () => {
+    it('every feature flag a module names exists, and is off in a new database, but the site layout (on since 0035)', async () => {
       const names = Object.values(MODULE_FEATURE_FLAGS).filter(
         (f): f is NonNullable<typeof f> => f !== null,
       );
@@ -50,7 +50,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         `SELECT key, enabled FROM core.feature_flag WHERE key = ANY($1) ORDER BY key`,
         [names],
       );
-      // Migration 0034_bim_model_sync (P2-50) turns the site layout flag on: the worker fills it by itself.
+      // Migration 0035_bim_model_sync (P2-50) turns the site layout flag on: the worker fills it by itself.
       const on = MODULE_FEATURE_FLAGS.site_layout;
       expect(rows).toEqual([...names].sort().map((key) => ({ key, enabled: key === on })));
     });

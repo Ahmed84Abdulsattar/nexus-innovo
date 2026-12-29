@@ -461,7 +461,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       });
 
       it('a module with its flag off is not listed, for any role', async () => {
-        // Since migration 0034 (P2-50) the site layout flag is on in a new database: turn every flag off first.
+        // Since migration 0035 (P2-50) the site layout flag is on in a new database: turn every flag off first.
         await setFlags(false);
         for (const user of ['admin', 'viewer']) {
           expect((await modulesOf(MANY, user)).modules.map((m) => m.key)).toEqual([

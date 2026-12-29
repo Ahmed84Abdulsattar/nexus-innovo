@@ -254,7 +254,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
     errors = [];
   });
 
-  it('migration 0034 turns the site layout flag on', async () => {
+  it('migration 0035 turns the site layout flag on', async () => {
     expect(await rows(`SELECT enabled FROM core.feature_flag WHERE key = 'project.bim'`)).toEqual([
       { enabled: true },
     ]);
