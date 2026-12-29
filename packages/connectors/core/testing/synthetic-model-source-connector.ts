@@ -17,7 +17,7 @@ import type {
   SourceModelVersionList,
   WalkFoldersOptions,
 } from '../src/model-source-connector.js';
-import type { RequestBudget } from '../src/request-budget.js';
+import { RequestBudgetExceededError, type RequestBudget } from '../src/request-budget.js';
 import type {
   AutodeskDocument,
   AutodeskResource,
@@ -426,7 +426,18 @@ export class SyntheticModelSourceConnector
           }
           await this.sleep(waitMs);
           // As `RequestBudget.acquire`: a signal that aborts during the wait for room is a budget refusal.
-          if (signal?.aborted) throw error;
+          if (signal?.aborted) {
+            const refused = error as RequestBudgetExceededError;
+            throw new RequestBudgetExceededError(
+              refused.endpointClass,
+              refused.reason,
+              refused.retryAtMs,
+              {
+                waitAborted: true,
+                cause: signal.reason,
+              },
+            );
+          }
         }
       }
     }

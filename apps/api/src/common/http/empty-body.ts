@@ -14,7 +14,8 @@ export const EmptyBodyAccepted = (): MethodDecorator => routeMarker(EMPTY_BODY_A
  * For a route marked with {@link EmptyBodyAccepted}: a request with no body (no `Transfer-Encoding`, and no
  * `Content-Length` or a `Content-Length` of 0) loses its `Content-Type` before the body is parsed, so no parser
  * runs. A request that does send a body is not touched: `{}` is parsed as on every route, and a broken body is
- * still a 400. Call before `app.init()` (security.ts does).
+ * still a 400. A zero-byte JSON POST sent chunked (`Transfer-Encoding`) still gets the 400, because its length
+ * is not known before the body is read; browsers send `Content-Length: 0`. Call before `app.init()` (security.ts does).
  */
 export function applyEmptyBody(app: NestFastifyApplication): void {
   app

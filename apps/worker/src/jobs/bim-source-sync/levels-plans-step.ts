@@ -163,6 +163,10 @@ const sameNumber = (stored: string | null, reported: number | undefined): boolea
 const isBudgetRefusal = (error: unknown): boolean =>
   error instanceof Error && error.name === 'RequestBudgetExceededError';
 
+/** The budget refusal of a read that WAS waiting for room when its call ended (`RequestBudget.acquire`). */
+const isAbortedBudgetWait = (error: unknown): boolean =>
+  isBudgetRefusal(error) && (error as { waitAborted?: unknown }).waitAborted === true;
+
 /**
  * The 2D view of each level, from the model's ties. A level tied to its own plan view (`via: 'view'`) takes that
  * one before a sheet that holds it. Several of the same kind: the one that is the plan today stays; otherwise the
@@ -568,14 +572,23 @@ export function createLevelsPlansStep(
       let written = 0;
       let calls = 0;
 
-      /** The version was tried and is not done: it is due again after `DETAIL_RETRY_MS`. Never throws. */
-      const markTried = async (version: DueVersion, state?: string | null): Promise<void> => {
+      /**
+       * The version was tried and is not done: it is due again after `DETAIL_RETRY_MS`, or, with `dueAgainInMs`,
+       * after that shorter time. Never throws.
+       */
+      const markTried = async (
+        version: DueVersion,
+        state?: string | null,
+        dueAgainInMs: number = DETAIL_RETRY_MS,
+      ): Promise<void> => {
         try {
           await shortTx(db, run.signal, (trx) =>
             trx
               .updateTable('bim.source_version')
               .set({
-                detail_tried_at: startedAt,
+                // The to-do list takes a version tried `DETAIL_RETRY_MS` ago or earlier: a shorter wait is stored
+                // as a time that much further back.
+                detail_tried_at: new Date(startedAt.getTime() - DETAIL_RETRY_MS + dueAgainInMs),
                 ...(state !== undefined ? { derivative_state: state } : {}),
               })
               .where('id', '=', version.version_id)
@@ -624,12 +637,24 @@ export function createLevelsPlansStep(
         } catch (error) {
           // At a timeout the call's signal has just aborted. A read that was waiting for room in the budget ends
           // with the budget's refusal at once (`RequestBudget.acquire`); one turn of the event loop lets it say so.
+          // KEEP THE BUDGET'S ABORT PATH FREE OF TIMERS (review N2): from the aborted wait in `acquire` up to the
+          // rejection of `readVersionDetail`, everything must settle in microtasks. A timer on that path (a retry
+          // sleep, a delayed clean-up) would let this one turn pass first, and budget cuts would silently become
+          // failures with a 24 hour back-off.
           if (readError === undefined && !run.signal.aborted) {
             await new Promise<void>((resolve) => setImmediate(resolve));
           }
           if (run.signal.aborted || isBudgetRefusal(error) || isBudgetRefusal(readError)) {
             // The budget or the run's time, not this file: the files that are left are read at the next run.
             summary.cut = true;
+            // A read whose wait for room outlasted its call goes behind the versions never tried, for one poll
+            // interval (review N1): it is due again at the next run, and it cannot be first at every run.
+            if (
+              !run.signal.aborted &&
+              (isAbortedBudgetWait(error) || isAbortedBudgetWait(readError))
+            ) {
+              await markTried(version, undefined, context.settings.pollMinutes * 60_000);
+            }
             break;
           }
           // Anything else is this file's own failure, a read that did not answer in time included: it is marked

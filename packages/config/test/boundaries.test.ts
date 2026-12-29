@@ -307,7 +307,7 @@ describe('import boundary rules', () => {
       }
     });
 
-    it('lets the API read the type of the incoming headers, and leaves the tests and the worker alone', async () => {
+    it('lets the API read the type of the incoming headers, and leaves the tests and the connector alone', async () => {
       expect(
         await rules(
           'apps/api/src/dev/local-request.ts',
@@ -315,10 +315,36 @@ describe('import boundary rules', () => {
         ),
       ).toEqual([]);
       expect(await rules('apps/api/test/helpers/fake-model-host.ts', usesFetch)).toEqual([]);
-      expect(await rules('apps/worker/src/main.ts', usesFetch)).toEqual([]);
+      expect(await rules('apps/worker/test/poll-rig.ts', usesFetch)).toEqual([]);
       expect(await rules('packages/connectors/autodesk-forma/src/sign-in.ts', usesFetch)).toEqual(
         [],
       );
+    });
+    it('no fetch in the worker source either, also through the global object (P2-40 review L1)', async () => {
+      for (const file of [
+        'apps/worker/src/main.ts',
+        'apps/worker/src/jobs/bim-source-sync/bim-source-sync.ts',
+      ]) {
+        expect(await rules(file, usesFetch), file).toEqual(['no-restricted-globals']);
+        expect(
+          await rules(
+            file,
+            "export const r = await globalThis.fetch('https://example.invalid');\n",
+          ),
+          file,
+        ).toEqual(['no-restricted-properties']);
+        expect(await rules(file, 'export const f = globalThis.fetch;\n'), file).toEqual([
+          'no-restricted-properties',
+        ]);
+        // The worker may still serve its own health port and use the connectors.
+        expect(
+          await rules(
+            file,
+            "import { createServer } from 'node:http';\nexport const s = createServer;\n",
+          ),
+          file,
+        ).toEqual([]);
+      }
     });
     it('lets the package use the core interface, and nothing of DATOMS or ArcGIS', async () => {
       const file = 'packages/connectors/autodesk-forma/src/connector.ts';
