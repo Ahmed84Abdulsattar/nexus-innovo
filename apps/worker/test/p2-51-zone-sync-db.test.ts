@@ -2,6 +2,15 @@ import { RequestBudgetExceededError, type ModelSourceConnector } from '@nexus/co
 import { SyntheticModelZoneReader, syntheticRooms } from '@nexus/connectors-core/testing';
 import { createDatabase, type Database } from '@nexus/db';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
+import {
+  InsertQueryNode,
+  type KyselyPlugin,
+  type PluginTransformQueryArgs,
+  type PluginTransformResultArgs,
+  type QueryResult,
+  type RootOperationNode,
+  type UnknownRow,
+} from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { JobRunContext } from '../src/common/job-runner.js';
@@ -80,16 +89,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
       budgetWaits?: number[];
       baseTimeouts?: number[];
       afterMs?: number;
+      /** Another database (a wrapper that fails a write) and another run context. */
+      database?: Database;
+      runContext?: JobRunContext;
     } = {},
   ): Promise<BimSourceStepResult> => {
-    const { budgetWaits, baseTimeouts, afterMs, ...stepOptions } = options;
+    const { budgetWaits, baseTimeouts, afterMs, database, runContext, ...stepOptions } = options;
     clock += afterMs ?? 15 * 60_000;
     return new BimZoneSyncStep({ reader, log: (line) => lines.push(line), ...stepOptions }).run({
-      db,
+      db: database ?? db,
       // The step reads rooms through its own reader; it never uses the model source connector.
       connector: {} as ModelSourceConnector,
       sourceSystem: SOURCE,
-      run: context(),
+      run: runContext ?? context(),
       settings: {} as BimSourceSettings,
       startedAt: new Date(clock),
       callOptions: (baseTimeoutMs = 30_000) => {
@@ -902,23 +914,71 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
     expect(timeouts).toEqual([60_000, 5000]);
   });
 
-  it('at scale (100,000 zones of the model over 50 projects) the read of a model and the retire net use indexes, never a scan of core.zone', async () => {
+  it('at scale (100,000 zones on the levels of 100 models over 50 projects) the read of a model and the retire net use indexes, never a scan of core.zone, and the net retires exactly the orphans', async () => {
+    const tag = Math.random().toString(36).slice(2);
     await admin.query(
       `INSERT INTO core.project (name, latitude, longitude)
        SELECT 'P2-51 scale ' || g || ' ' || $1, 25.0, 55.2 FROM generate_series(1, 50) g`,
-      [Math.random().toString(36).slice(2)],
+      [tag],
     );
-    // 100 models (the modelId is all a zone keeps of one) of 1,000 rooms each, a tenth of them retired. A model's
-    // rooms are written together, in one project, as the sync writes them.
+    // 100 models as P2-50 writes them: a building (key: the file) with 10 levels, and the model row. Model m is in
+    // the scale project number m % 50 + 1, so models 10 and 60 share a project.
     await admin.query(
-      `INSERT INTO core.zone (project_id, name, source_system, external_id, bim_ref, retired_at)
-       SELECT p.id, 'Room ' || g, 'bim', 'scale-file-' || ((g - 1) / 1000) || ':r' || g,
-              jsonb_build_object('modelId', md5(((g - 1) / 1000)::text)::uuid::text, 'roomId', 'r' || g),
-              CASE WHEN g % 10 = 0 THEN now() END
-         FROM generate_series(1, 100000) g
+      `INSERT INTO core.building (project_id, name, source_system, external_id)
+       SELECT p.id, 'Scale tower ' || m, 'bim', 'scale-file-' || m
+         FROM generate_series(0, 99) m
          JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM core.project WHERE name LIKE 'P2-51 scale %') p
-           ON p.n = ((g - 1) / 1000) % 50 + 1`,
+           ON p.n = m % 50 + 1`,
     );
+    await admin.query(
+      `INSERT INTO core.level (building_id, name, sort_order, source_system, external_id, model_level_guid)
+       SELECT b.id, 'Level ' || k, k, 'bim', b.external_id || ':lv' || k, 'lv' || k
+         FROM core.building b CROSS JOIN generate_series(0, 9) k
+        WHERE b.external_id LIKE 'scale-file-%'`,
+    );
+    await admin.query(
+      `INSERT INTO bim.model (project_id, building_id, kind, name, source_system, external_id)
+       SELECT project_id, id, 'building', name, $1, external_id FROM core.building WHERE external_id LIKE 'scale-file-%'`,
+      [SOURCE],
+    );
+    // 1,000 rooms per model, room g on level g % 10, every seventh one retired already. A model's rooms are
+    // written together, as the sync writes them.
+    await admin.query(
+      `INSERT INTO core.zone (project_id, level_id, name, source_system, external_id, bim_ref, retired_at)
+       SELECT m.project_id, l.id, 'Room ' || g, 'bim', m.external_id || ':r' || g,
+              jsonb_build_object('modelId', m.id::text, 'roomId', 'r' || g),
+              CASE WHEN g % 7 = 0 THEN now() END
+         FROM generate_series(1, 100000) g
+         JOIN bim.model m ON m.external_id = 'scale-file-' || ((g - 1) / 1000)
+         JOIN core.level l ON l.building_id = m.building_id AND l.model_level_guid = 'lv' || (g % 10)
+        ORDER BY g`,
+    );
+    await admin.query(`ANALYZE core.zone, core.project, core.level, core.building, bim.model`);
+    expect(
+      (
+        await rows<{ n: number }>(
+          `SELECT count(*)::int AS n FROM core.zone WHERE external_id LIKE 'scale-file-%'`,
+        )
+      )[0]!.n,
+    ).toBe(100_000);
+
+    // The orphans: three levels of model 5, model 7 (its building and levels still live), and the project of
+    // models 10 and 60.
+    await admin.query(
+      `UPDATE core.level SET retired_at = now()
+        WHERE external_id IN ('scale-file-5:lv1', 'scale-file-5:lv2', 'scale-file-5:lv3')`,
+    );
+    await admin.query(`UPDATE bim.model SET retired_at = now() WHERE external_id = 'scale-file-7'`);
+    await admin.query(
+      `UPDATE core.project SET retired_at = now()
+        WHERE id = (SELECT project_id FROM bim.model WHERE external_id = 'scale-file-10')`,
+    );
+    expect(
+      await rows(
+        `SELECT 1 FROM bim.model a JOIN bim.model b ON b.project_id = a.project_id
+          WHERE a.external_id = 'scale-file-10' AND b.external_id = 'scale-file-60'`,
+      ),
+    ).toHaveLength(1);
     await admin.query(`ANALYZE core.zone, core.project, core.level, core.building, bim.model`);
 
     interface PlanNode {
@@ -954,8 +1014,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
 
     const someModel = (
       await rows<{ model: string; project: string }>(
-        `SELECT bim_ref ->> 'modelId' AS model, project_id AS project FROM core.zone
-          WHERE external_id = 'scale-file-1:r1001'`,
+        `SELECT id AS model, project_id AS project FROM bim.model WHERE external_id = 'scale-file-1'`,
       )
     )[0]!;
     // A read of that model: its zones, and the keys that are not among them, a chunk at a time.
@@ -973,17 +1032,100 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
     for (const [index, statement] of retireOrphanStatements(new Date(clock)).entries()) {
       noZoneScan(`retire statement ${index}`, await scans(statement.compile(db)));
     }
-    // The net retires nothing here, and is quick.
-    const started = Date.now();
-    expect(
-      await db.transaction().execute(async (trx) => {
+    // The net, as the worker: the live zones of those levels (257 of 300), of model 7 (858) and of the two models
+    // of the retired project (1,714). Then nothing is left to retire.
+    const net = () =>
+      db.transaction().execute(async (trx) => {
         let n = 0;
         for (const statement of retireOrphanStatements(new Date(clock))) {
           n += Number((await statement.execute(trx)).numAffectedRows ?? 0);
         }
         return n;
-      }),
-    ).toBe(0);
+      });
+    const started = Date.now();
+    expect(await net()).toBe(257 + 858 + 1714);
     expect(Date.now() - started).toBeLessThan(5000);
-  }, 120_000);
+    expect(await net()).toBe(0);
+    expect(
+      (
+        await rows<{ n: number }>(
+          `SELECT count(*)::int AS n FROM core.zone WHERE external_id LIKE 'scale-file-%' AND retired_at IS NULL`,
+        )
+      )[0]!.n,
+    ).toBe(100_000 - Math.floor(100_000 / 7) - (257 + 858 + 1714));
+  }, 180_000);
+
+  describe('a cursor that cannot be saved', () => {
+    /** The worker's database, but every write of `integration.cursor` is refused. */
+    class RefuseCursorWrite implements KyselyPlugin {
+      transformQuery(args: PluginTransformQueryArgs): RootOperationNode {
+        const into = InsertQueryNode.is(args.node) ? args.node.into?.table : undefined;
+        if (into?.schema?.name === 'integration' && into.identifier.name === 'cursor') {
+          const error = new Error('the cursor write is refused');
+          error.name = 'CursorWriteRefused';
+          throw error;
+        }
+        return args.node;
+      }
+      transformResult(args: PluginTransformResultArgs): Promise<QueryResult<UnknownRow>> {
+        return Promise.resolve(args.result);
+      }
+    }
+    const failing = (): Database => db.withPlugin(new RefuseCursorWrite());
+    const SAVE_FAILED = {
+      event: 'nexus.bim_zone.cursor_save_failed',
+      reason: 'CursorWriteRefused',
+    };
+
+    it('after a run that went well: the run throws the save error, and one line says so', async () => {
+      reader.setZones(await nextVersion(), [{ externalId: 'r1', name: 'Store', levelGuid: G1 }]);
+      await expect(run({ database: failing() })).rejects.toThrow('the cursor write is refused');
+      expect(lines).toEqual([SAVE_FAILED]);
+      // The zones were written in their own transaction; only the memory of the read is lost, so the version is
+      // read again at the next run, and writes nothing.
+      expect((await zones()).map((z) => [z.key, z.retired])).toEqual([[`${FILE}:r1`, false]]);
+      expect(await run()).toMatchObject({ written: 0, calls: 1 });
+      expect(reader.calls).toHaveLength(2);
+    });
+
+    it('after a run whose loop threw: the ORIGINAL error is thrown, and the save failure is still logged', async () => {
+      const other = await addModel(projectId, sourceProjectId, `${FILE}-b`, ['gb']);
+      reader.setZones(await nextVersion(), [{ externalId: 'r1', name: 'Store', levelGuid: G1 }]);
+      await publish(other.model, projectId, 'synthetic-b-1', 1);
+      reader.setZones('synthetic-b-1', [{ externalId: 'r1', name: 'Store', levelGuid: 'gb' }]);
+
+      // The run's time ends right after the second model's rooms are read: the read of its stored zones then
+      // throws (the store's transactions check the run's signal first), and the loop with it.
+      const controller = new AbortController();
+      let timedOut = false;
+      const runContext: JobRunContext = {
+        signal: controller.signal,
+        deadlineAt: clock + 600_000,
+        remainingMs: () => 600_000,
+        get timedOut() {
+          return timedOut;
+        },
+        call: (fn) => fn(controller.signal),
+      };
+      const readZones = reader.readZones.bind(reader);
+      let reads = 0;
+      reader.readZones = async (version, options) => {
+        const answer = await readZones(version, options);
+        reads += 1;
+        if (reads === 2) {
+          timedOut = true;
+          controller.abort(new Error('the original error: the run time is over'));
+        }
+        return answer;
+      };
+      // The first model was done, so the cursor changed and a save is tried (the run timed out, it was not
+      // cancelled); the save fails too.
+      await expect(run({ database: failing(), runContext })).rejects.toThrow(
+        'the original error: the run time is over',
+      );
+      expect(reads).toBe(2);
+      expect(lines).toEqual([SAVE_FAILED]);
+      expect(await zones()).toHaveLength(1);
+    });
+  });
 });

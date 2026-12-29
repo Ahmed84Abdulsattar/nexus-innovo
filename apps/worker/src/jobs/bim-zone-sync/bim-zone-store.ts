@@ -231,6 +231,10 @@ export class BimZoneStore {
    * key can be under another project). The second read is usually empty (only new rooms are not among the
    * model's zones), and it asks `ZONE_KEY_LOOKUP_CHUNK` keys at a time, so each part stays an index read: with a
    * thousand keys in one list the planner rightly reads the whole table instead.
+   *
+   * The reads share a READ COMMITTED transaction, so each statement sees its own snapshot, not one for all; nor
+   * does `apply` see the same one. That is safe because only the leader worker writes the zones of the model, one
+   * step and one model after another: nothing else changes these rows between the reads and the write.
    */
   async storedZones(
     model: { id: string; projectId: string },
