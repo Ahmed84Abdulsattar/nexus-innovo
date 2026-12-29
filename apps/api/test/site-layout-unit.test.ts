@@ -10,7 +10,7 @@ import {
   OncePerInterval,
   SHAPE_WARNING_INTERVAL_MS,
   SHAPE_WARNING_MAX_KEYS,
-} from '../src/modules/spatial/shape-warnings.js';
+} from '../src/common/logging/once-per-interval.js';
 
 /** P2-09: the pure parts of the site layout reads. The routes themselves are in site-layout-db.test.ts. */
 
