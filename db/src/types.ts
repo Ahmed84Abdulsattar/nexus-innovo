@@ -200,6 +200,7 @@ export interface BimSourceProject {
   hub_external_id: string;
   hub_name: string | null;
   id: Generated<string>;
+  job_number: string | null;
   last_walk_at: Timestamp | null;
   last_walk_attempt_at: Timestamp | null;
   last_walk_complete: boolean | null;

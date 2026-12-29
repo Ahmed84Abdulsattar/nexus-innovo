@@ -33,6 +33,8 @@ export interface StoredSourceProject {
   hub_name: string | null;
   name: string;
   region: string | null;
+  /** The project's own code as the source reports it (Q490); the link to a Nexus project is made by it (P2-50). */
+  job_number: string | null;
   missed_reads: number;
   retired_at: Date | null;
 }
@@ -253,6 +255,7 @@ export class BimSourceStore {
           'hub_name',
           'name',
           'region',
+          'job_number',
           'missed_reads',
           'retired_at',
         ])

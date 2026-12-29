@@ -33,6 +33,7 @@ export const MODEL_PROJECT_KEYS = [
   'hubName',
   'name',
   'region',
+  'jobNumber',
 ] as const satisfies readonly (keyof SourceModelProject)[];
 export const MODEL_ITEM_KEYS = [
   'externalId',

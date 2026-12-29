@@ -20,8 +20,13 @@ import type {
 } from '@nexus/db';
 import {
   BIM_SOURCE_SYNC_JOB,
+  SYNC_NOT_SHOWN_KINDS,
+  SYNC_NOT_SHOWN_MAX,
+  SYNC_NOT_SHOWN_NAME_MAX,
+  SYNC_NOT_SHOWN_REASONS,
   type BimSourceSyncDetails,
   type BimSourceSyncWarning,
+  type SyncNotShownItem,
 } from '@nexus/shared';
 import type { JobRunContext } from '../../common/job-runner.js';
 import { latestWalkSlot, loadBimSourceSettings } from './bim-source-settings.js';
@@ -123,6 +128,7 @@ const MAX_NAME = 500;
 const MAX_PATH = 4000;
 const MAX_FILE_TYPE = 32;
 const MAX_REGION = 100;
+const MAX_JOB_NUMBER = 100;
 const MAX_AUTHORING = 100;
 const MAX_INT4 = 2_147_483_647;
 
@@ -153,6 +159,26 @@ export function isTransientSourceError(error: unknown): boolean {
     ['timeout', 'unreachable', 'server', 'rate_limited'].includes(code) ||
     /^(ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|EHOSTUNREACH|ENETUNREACH|UND_ERR_)/.test(code)
   );
+}
+
+/**
+ * The fixed order of `notShown[]`: by kind and reason (the order of the shared lists), then project, then name. The
+ * same state gives the same list at every run, and a name longer than the contract allows is cut to it.
+ */
+export function sortNotShown(items: readonly SyncNotShownItem[]): SyncNotShownItem[] {
+  const kind = (i: SyncNotShownItem): number => SYNC_NOT_SHOWN_KINDS.indexOf(i.kind);
+  const reason = (i: SyncNotShownItem): number => SYNC_NOT_SHOWN_REASONS.indexOf(i.reason);
+  const text = (a: string | null, b: string | null): number =>
+    (a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0;
+  return items
+    .map((i) => ({ ...i, name: i.name === null ? null : i.name.slice(0, SYNC_NOT_SHOWN_NAME_MAX) }))
+    .sort(
+      (a, b) =>
+        kind(a) - kind(b) ||
+        reason(a) - reason(b) ||
+        text(a.projectId, b.projectId) ||
+        text(a.name, b.name),
+    );
 }
 
 function stopOf(error: unknown, ctx: JobRunContext): Stop | undefined {
@@ -303,6 +329,8 @@ export async function runBimSourceSync(
           hub_name: optionalText(project.hubName, MAX_NAME),
           name: project.name,
           region: optionalText(project.region, MAX_REGION),
+          // The key a project is linked by (P2-50, Q490): as reported. One too long for the column is "none".
+          job_number: optionalText(project.jobNumber?.trim(), MAX_JOB_NUMBER),
         };
         const known = stored.get(project.externalId);
         if (!known) {
@@ -333,6 +361,7 @@ export async function runBimSourceSync(
         if (known.hub_name !== want.hub_name) set.hub_name = want.hub_name;
         if (known.name !== want.name) set.name = want.name;
         if (known.region !== want.region) set.region = want.region;
+        if (known.job_number !== want.job_number) set.job_number = want.job_number;
         const revived = known.retired_at !== null;
         if (revived) {
           // Listed again: live again, and its tree (retired with it) is read at once, which revives what is there.
@@ -671,6 +700,8 @@ export async function runBimSourceSync(
     startedAt,
     callOptions,
   };
+  /** What the steps could not show (ADR 0026). Undefined: no step of this run made such a list. */
+  let notShown: SyncNotShownItem[] | undefined;
   const runStep = async (step: BimSourceSyncStep): Promise<void> => {
     if (mustStop('steps')) {
       details.steps.push({ name: step.name, status: 'skipped', read: 0, written: 0 });
@@ -679,6 +710,7 @@ export async function runBimSourceSync(
     try {
       const result = await step.run(stepContext);
       details.calls += result.calls ?? 0;
+      if (result.notShown) notShown = [...(notShown ?? []), ...result.notShown];
       details.steps.push({
         name: step.name,
         status: result.cut ? 'cut' : 'ok',
@@ -871,6 +903,12 @@ export async function runBimSourceSync(
   if (counts.versionsFailed > 0)
     warnings.push({ code: 'versions_failed', count: counts.versionsFailed });
   details.warnings = dedupe(warnings).slice(0, 30);
+  if (notShown) {
+    const sorted = sortNotShown(notShown);
+    details.notShown = sorted.slice(0, SYNC_NOT_SHOWN_MAX);
+    details.notShownCount = sorted.length;
+    details.notShownTruncated = sorted.length > SYNC_NOT_SHOWN_MAX;
+  }
   const status = details.warnings.length > 0 ? 'partial' : 'ok';
 
   const finishedAt = now();

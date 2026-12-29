@@ -1,5 +1,6 @@
 import type { ModelSourceConnector, RequestBudget } from '@nexus/connectors-core';
 import type { Database } from '@nexus/db';
+import type { SyncNotShownItem } from '@nexus/shared';
 import type { JobRunContext } from '../../common/job-runner.js';
 import type { BimSourceSettings } from './bim-source-settings.js';
 
@@ -34,9 +35,11 @@ export const MODEL_SOURCE = Symbol('MODEL_SOURCE');
  *
  *   1. the project list            (daily)                         this job
  *   2. the folder walks            (daily; every few hours for a linked project; when asked)   this job
- *   3. `markTracked`               (every run)                     P2-50: which files are shown (the rule of Q491)
+ *   3. `markTracked`               (every run)                     P2-50: links projects by their key (Q490) and
+ *                                                                  marks the files to show (the rule of Q491)
  *   4. the version lists           (every run, tracked files)      this job
- *   5. `afterVersions`, in order   (every run)                     P2-39: manifest state, sheets, views and levels
+ *   5. `afterVersions`, in order   (every run)                     P2-39: manifest state, sheets, views and levels;
+ *                                                                  then P2-50: models, versions, buildings, levels
  *
  * So a file that step 3 marks is polled by step 4 of the same run, and step 5 sees its new versions at once.
  *
@@ -89,6 +92,12 @@ export interface BimSourceStepResult {
   calls?: number;
   /** True when the step stopped early (budget, time) and has more to do at the next run. */
   cut?: boolean;
+  /**
+   * What this step could not show, and why (ADR 0026): its FULL current list, not only what changed in this run.
+   * The job puts the lists of all steps together, in a fixed order, cuts them to `SYNC_NOT_SHOWN_MAX` lines and
+   * stores them in the run's details. A step that has no such list leaves it out.
+   */
+  notShown?: readonly SyncNotShownItem[];
 }
 
 export interface BimSourceSyncSteps {
