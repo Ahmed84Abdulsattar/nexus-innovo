@@ -20,8 +20,12 @@ import { describe, expect, it } from 'vitest';
  * `apps/api/test/model-access-db.test.ts` (the route asks Autodesk for the viewer scope only), this is the whole
  * chain from a browser's request to Autodesk.
  *
- * WHEN THE WEB GETS THE AUTODESK VIEWER (P2-42): the viewer's script and style addresses are Autodesk hosts. Add
+ * WHEN THE WEB GETS THE AUTODESK VIEWER (the frontend team, from the guide in docs/11): the viewer's script and style addresses are Autodesk hosts. Add
  * the ONE file that holds them to `HOST_ALLOWED` below, in the same change, and nothing else.
+ *
+ * THE SPIKE OF P2-41a (Q621): its dev-only script converts one sample file that is not Innovo's, with the spike's own
+ * application. That script orders a conversion on purpose. It must not be part of what runs or ships: keep it out
+ * of the apps and packages, and decide in that task how this guard names the one exception.
  */
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
