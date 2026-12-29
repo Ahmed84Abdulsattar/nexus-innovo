@@ -734,7 +734,8 @@ paths:
 
         **The live answer is `aps_viewable`** (ADR 0025): the URN, the region and a short Autodesk viewer
         token. The API keeps one token per model version in memory and hands the same one out until it is near
-        expiry, so the number of users does not change the number of calls to Autodesk. A token with less than
+        expiry, so the number of users does not change the number of calls to Autodesk. (As built, Q570 in
+        `docs/open-questions.md`: by default it is one token shared by all viewers of all models.) A token with less than
         15 minutes left is never handed out. The token is never logged and never put in an address.
 
         The `arcgis_scene_layer` answer is **not built (ADR 0026)**: it waits for route A1 (P2-21), which

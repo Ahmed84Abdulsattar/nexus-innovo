@@ -213,6 +213,113 @@ describe('import boundary rules', () => {
     it('passes in apps/worker', async () => {
       expect(await messages('apps/worker/src/worker.module.ts', connector)).toHaveLength(0);
     });
+
+    it('lets the API import the sign-in client in its Autodesk folder, and nothing else of the connectors (P2-38)', async () => {
+      const folder = 'apps/api/src/modules/bim/autodesk/model-host.ts';
+      expect(await messages(folder, signIn)).toHaveLength(0);
+      const datoms =
+        "import { DatomsConnector } from '@nexus/connectors-datoms';\nexport const c = DatomsConnector;\n";
+      const core =
+        "import { RequestBudget } from '@nexus/connectors-core';\nexport const c = RequestBudget;\n";
+      const deeper =
+        "import { x } from '@nexus/connectors-autodesk-forma/sign-in/x';\nexport const c = x;\n";
+      for (const code of [connector, datoms, core, deeper]) {
+        expect(await messages(folder, code), code).toHaveLength(1);
+      }
+      // The other ways of loading a package.
+      const all = async (code: string): Promise<string[]> => {
+        const [result] = await eslint.lintText(code, { filePath: root + folder });
+        return (result?.messages ?? []).map((m) => `${m.ruleId}`);
+      };
+      expect(
+        await all("export const c = await import('@nexus/connectors-autodesk-forma/sign-in');\n"),
+      ).not.toContain('no-restricted-syntax');
+      expect(
+        await all("export const c = await import('@nexus/connectors-autodesk-forma');\n"),
+      ).toContain('no-restricted-syntax');
+      // And only that folder: its neighbours in the module may not.
+      expect(
+        await messages('apps/api/src/modules/bim/model-access.service.ts', signIn),
+      ).toHaveLength(1);
+      expect(await messages('apps/api/src/modules/bim/models.repository.ts', signIn)).toHaveLength(
+        1,
+      );
+    });
+
+    it('lets the API tests use the connector test kit, and no connector', async () => {
+      const kit =
+        "import { AUTODESK_SHAPED_TOKEN_ANSWER } from '@nexus/connectors-core/testing';\nexport const t = AUTODESK_SHAPED_TOKEN_ANSWER;\n";
+      expect(await messages('apps/api/test/model-host.test.ts', kit)).toHaveLength(0);
+      expect(await messages('apps/api/test/model-host.test.ts', connector)).toHaveLength(1);
+      expect(await messages('apps/api/test/model-host.test.ts', signIn)).toHaveLength(1);
+      expect(await messages('apps/api/src/modules/bim/autodesk/model-host.ts', kit)).toHaveLength(
+        1,
+      );
+    });
+  });
+
+  describe('no HTTP client in apps/api/src (ADR 0018 decision 9, P2-38)', () => {
+    const rules = async (filePath: string, code: string): Promise<string[]> => {
+      const [result] = await eslint.lintText(code, { filePath: root + filePath });
+      return (result?.messages ?? [])
+        .filter(
+          (m) =>
+            m.ruleId === 'no-restricted-imports' ||
+            m.ruleId === 'no-restricted-globals' ||
+            m.ruleId === 'no-restricted-properties',
+        )
+        .map((m) => `${m.ruleId}`);
+    };
+    const usesFetch = "export const r = await fetch('https://example.invalid');\n";
+
+    it('fails for fetch and for every client module, also in the Autodesk folder', async () => {
+      for (const file of [
+        'apps/api/src/main.ts',
+        'apps/api/src/modules/bim/model-access.service.ts',
+        'apps/api/src/modules/bim/autodesk/model-host.ts',
+      ]) {
+        expect(await rules(file, usesFetch), file).toEqual(['no-restricted-globals']);
+        // Also through the global object, called or only read.
+        for (const code of [
+          "export const r = await globalThis.fetch('https://example.invalid');\n",
+          'export const f = globalThis.fetch;\n',
+          "export const f = globalThis['fetch'];\n",
+          'export const x = new globalThis.XMLHttpRequest();\n',
+        ]) {
+          expect(await rules(file, code), `${file} ${code}`).toEqual(['no-restricted-properties']);
+        }
+        for (const name of [
+          'node:https',
+          'https',
+          'node:http2',
+          'undici',
+          'axios',
+          'got',
+          'node-fetch',
+        ]) {
+          const code = `import * as client from '${name}';\nexport const c = client;\n`;
+          expect(await rules(file, code), `${file} ${name}`).toEqual(['no-restricted-imports']);
+        }
+        expect(
+          await rules(file, "import { request } from 'node:http';\nexport const c = request;\n"),
+          file,
+        ).toEqual(['no-restricted-imports']);
+      }
+    });
+
+    it('lets the API read the type of the incoming headers, and leaves the tests and the worker alone', async () => {
+      expect(
+        await rules(
+          'apps/api/src/dev/local-request.ts',
+          "import type { IncomingHttpHeaders } from 'node:http';\nexport type H = IncomingHttpHeaders;\n",
+        ),
+      ).toEqual([]);
+      expect(await rules('apps/api/test/helpers/fake-model-host.ts', usesFetch)).toEqual([]);
+      expect(await rules('apps/worker/src/main.ts', usesFetch)).toEqual([]);
+      expect(await rules('packages/connectors/autodesk-forma/src/sign-in.ts', usesFetch)).toEqual(
+        [],
+      );
+    });
     it('lets the package use the core interface, and nothing of DATOMS or ArcGIS', async () => {
       const file = 'packages/connectors/autodesk-forma/src/connector.ts';
       const core =

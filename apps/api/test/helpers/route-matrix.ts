@@ -84,6 +84,33 @@ export interface RouteSpec {
 }
 
 const get = (url: string): MatrixRequest => ({ method: 'GET', url });
+
+/** A site model of the project with a current `aps_viewable` version, made once per project (P2-38). */
+async function matrixModel(project: string, c: MatrixContext): Promise<string> {
+  // The "unknown ids" call names a project that is not there: no model can be made in it, so the model id is
+  // unknown too (the project id as it is; any UUID that is no model does).
+  const [known] = await c.q('SELECT 1 FROM core.project WHERE id = $1', project);
+  if (!known) return project;
+  const [model] = await c.q<{ id: string }>(
+    `INSERT INTO bim.model (project_id, kind, name, source_system, external_id)
+       VALUES ($1, 'site', 'S7-04 matrix model', 'bim', $2)
+     ON CONFLICT (source_system, external_id) DO UPDATE SET name = EXCLUDED.name
+     RETURNING id`,
+    project,
+    `s7-04-matrix-model-${project}`,
+  );
+  if (!model) throw new Error('The matrix model was not made.');
+  await c.q(
+    `INSERT INTO bim.model_version (model_id, project_id, version_no, source_version_id, delivery, provider_ref,
+                                    status, ready_at)
+       VALUES ($1, $2, 1, 's7-04-matrix-version', 'aps_viewable',
+               '{"urn":"dXJuOnRlc3Q","region":"EMEA"}'::jsonb, 'ready', now())
+     ON CONFLICT (model_id, version_no) DO NOTHING`,
+    model.id,
+    project,
+  );
+  return model.id;
+}
 const post = (url: string, payload?: object): MatrixRequest => ({
   method: 'POST',
   url,
@@ -264,6 +291,13 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 200,
     scoped: true,
     request: (d) => get(`/v1/projects/${d.project}/zones`),
+  },
+  // Model access (P2-38): a model of the project with a current version. The test app's model host is a stub.
+  'POST /projects/:projectId/models/:modelId/access': {
+    ok: 200,
+    scoped: true,
+    request: async (d, c) =>
+      post(`/v1/projects/${d.project}/models/${await matrixModel(d.project, c)}/access`),
   },
 
   // ---- Device card, history, explorer ----
@@ -642,6 +676,7 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'GET /projects/:projectId/buildings': p('project.read', EVERY_ROLE),
   'GET /projects/:projectId/models': p('project.read', EVERY_ROLE),
   'GET /projects/:projectId/zones': p('project.read', EVERY_ROLE),
+  'POST /projects/:projectId/models/:modelId/access': p('project.read', EVERY_ROLE),
 
   'GET /assets/:assetId': p('asset.read', EVERY_ROLE),
   'GET /assets/:assetId/trend': p('telemetry.history', HISTORY_ROLES),
@@ -863,6 +898,15 @@ export const SCOPE_CASES: ScopeCase[] = [
     probes: ['path:projectId'],
     status: 404,
     request: (t) => g(`/v1/projects/${t.project}/zones`),
+  },
+  {
+    name: 'model access',
+    route: 'POST /projects/:projectId/models/:modelId/access',
+    probes: ['path:projectId'],
+    status: 404,
+    // The model id is made up: a project out of scope is refused before any model is looked for.
+    request: (t) =>
+      post(`/v1/projects/${t.project}/models/0193a7c2-0000-7000-8000-0000000000d1/access`),
   },
   {
     name: 'device card',

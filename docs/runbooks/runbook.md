@@ -500,6 +500,14 @@ A new DATOMS category, for example "Elevator", **appears by itself**. No code ch
 - Bulk **credits** are organisation-wide anyway, so `budget.max_share` and the 0.1 ceiling still matter.
 - **Ask DATOMS for a separate non-prod key** (Q77). Until there is one, keep dev on fixtures, and keep CLI runs on the prod key to a minimum.
 
+## 12a. Rotate the Autodesk keys
+
+The five `AUTODESK_*` values (`docs/04`, `docs/07b` section 8.2) are read once, when a process starts.
+
+1. Add the new value as a new version of the secret (as for the DATOMS key, section 12 step 3). Never write the value in a ticket, a chat or a log.
+2. **Restart the API and the worker.** Until then both keep the old key and the tokens made with it, and model access (`POST /v1/projects/{id}/models/{id}/access`) answers 503 `model_host_unavailable` once Autodesk refuses the old key.
+3. Open a model in Nexus, then remove the old key at Autodesk.
+
 ## 13. Add a new data source (later phase)
 
 Phase 1 reads only DATOMS (`docs/13`). A new source is a new package `packages/connectors/<name>` that implements the `SourceConnector` interface and writes to the same tables, with its own worker schedule (`docs/03` §5). The screens do not change. It needs an ADR first.
