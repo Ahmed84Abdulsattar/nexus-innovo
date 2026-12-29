@@ -41,7 +41,7 @@
   - The read-state tables `events.event_read` and `events.read_marker` exist.
   - The permission `events.read` exists, held by admin, leadership, project_manager and site_user (`08` §3).
   - `nexus_worker` already has INSERT and a column-limited UPDATE on `events.event` (`db/roles.sql`).
-  - `retention.event_days` is 730, which is also the database floor (`06` §3 item 14).
+  - `retention.event_days` is 730, which is also the database floor (`06` §3 item 14a).
 - **The key.** The provisional key is refused (401 `INVALID_TOKEN`, 2026-12-04). Ahmed is asking DATOMS for a new key with `events_read` and the sites read permission (Q77). Until it exists, everything is built and tested on synthetic fixtures made from the reference sample (CLAUDE.md, ADR 0005).
 
 ## Decision
