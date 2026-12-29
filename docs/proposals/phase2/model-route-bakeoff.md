@@ -1,7 +1,7 @@
 # Model route bake-off (P2-60)
 
 - **Status:** the harness is built, reviewed (PR #25) and reworked after the review (section 2.1). Route B is measured in CI. **Route A is built and not yet run** (no APS credentials existed). **No decision yet:** the decision run is Ahmed's, on his laptop, with both routes, **followed by a required look on a real phone or tablet** (section 8).
-- **Date:** 2026-12-28 (reworked the same day after the review)
+- **Date:** 2026-12-28 (reworked the same day after the review; the independent re-check's fixes and new CI numbers on 2026-12-29, section 2.2)
 - **Why:** Ahmed, 2026-12-28: "we will implement the two ways of showing models and will test them and the faster one will be chosen."
 - **Code:** `tools/model-bench/` (`@nexus/model-bench`), a developer tool that is never deployed. Its commands are in `tools/model-bench/README.md`.
 - **Decisions in force until the run is read:** ADR 0025 (the Autodesk viewer) and ADR 0026 (automation first). This document changes neither.
@@ -155,76 +155,84 @@ Source: `github.com/buildingsmart-community/Community-Sample-Test-Files`, folder
 
 ## 6. The numbers so far
 
-**Route B only, with the method of section 3** (after the review), from the CI job `model-bench / measure` of 2026-12-29 (07:46 UTC, commit `7ae985c`): Intel(R) Xeon(R) 6975P-C, 4 cores, 15 GB, Linux, Node v22.24.0, Chromium 156.0.8078.4 headless. **WebGL was drawn in software** (`SwiftShader`), because the runner has no GPU. 60 runs (5 cold and 5 warm per case, not the 10 of a decision run), none failed, and every one has all its screen numbers. The numbers of the first version of the harness (2026-12-28) are no longer here: they were taken another way and do not compare.
+> **Every number in this section is from CI, drawn in software WebGL (SwiftShader), and indicative only.** The runner has no GPU and is a shared cloud machine: the times compare only with other rows of the same run, never with a laptop, a phone or an earlier run. They prove the harness. The decision is made on Ahmed's laptop with the real GPU (section 8).
+
+**Route B only, with the method of section 3 and the fixes of the re-check (section 2.2)**, from the CI job `model-bench / measure`, started by hand (`workflow_dispatch`) on 2026-12-29 at 10:21 UTC, commit `735a2b7` (run 52499673280): AMD EPYC 7763, 4 cores, 16 GB, Linux, Node v22.24.0, Chromium 156.0.8078.4 headless, **WebGL in software (`SwiftShader`)**. The local origin had **20 ms more round trip** than the profile (section 4, note 11). 60 runs (5 cold and 5 warm per case, not the 10 of a decision run); none failed, **none was left out for a moved viewer area** (H1), and every one has all its screen numbers. (The smoke job of that workflow run failed on a naming rule of the guard, fixed in `1a70c6b` with no change to what is measured; the measure job itself passed.)
+
+**These numbers do not compare with the table this section held before** (2026-12-29, 07:46 UTC, commit `7ae985c`): that run was on another CPU (Intel Xeon 6975P-C), route B's origin had no extra round trip, and its mid-phone "drawn" times were late because of the layout shift H1. They are no longer here.
 
 ### 6.1 The one-time conversion (IFC to Fragments, `IfcImporter` in Node, one process per model)
 
 | Model | IFC in | Fragments out | Out / in | Conversion | Floor list | Peak memory | Version (SHA-256, first 16) |
 |---|---|---|---|---|---|---|---|
-| `duplex-a` | 2.27 MB | 243 kB | 10.4 % | 688 ms | 26 ms | 238.06 MB | `325b33079106c56d` |
-| `clinic-architectural` | 12.40 MB | 1.45 MB | 11.7 % | 2182 ms | 97 ms | 336.95 MB | `0333e49720f1161b` |
-| `clinic-plumbing` | 53.25 MB | 5.39 MB | 10.1 % | 6877 ms | 391 ms | 706.08 MB | `30465c736469b1ca` |
+| `duplex-a` | 2.27 MB | 243 kB | 10.4 % | 1037 ms | 41 ms | 250.55 MB | `325b33079106c56d` |
+| `clinic-architectural` | 12.40 MB | 1.45 MB | 11.7 % | 3376 ms | 127 ms | 338.23 MB | `0333e49720f1161b` |
+| `clinic-plumbing` | 53.25 MB | 5.39 MB | 10.1 % | 9870 ms | 561 ms | 727.03 MB | `30465c736469b1ca` |
 
-The version hashes are the same as in the CI run of the day before, on another machine: the conversion is deterministic.
+The version hashes are the same as in the two CI runs before, on other machines: the conversion is deterministic. The conversion times are this machine's (CI, indicative).
 
-### 6.2 Opening and using the model (median / slowest of 5 runs)
+### 6.2 Opening and using the model (median / slowest of 5 runs; CI, software WebGL, indicative)
 
-| Model | Profile | Cache | **First geometry** (screen) | **Model drawn** (screen) | **Floor cut** (screen, no animation) | **Bytes down** (proxy) | Cut with the lift, viewer work | Orbit FPS (software) |
-|---|---|---|---|---|---|---|---|---|
-| `duplex-a` | laptop | cold | 892 / 925 ms | 925 / 958 ms | 149 / 327 ms | 853 kB | 437 / 560 ms | 31.2 |
-| `duplex-a` | laptop | warm | 597 / 603 ms | 703 / 719 ms | 226 / 256 ms | 0 kB | 475 / 637 ms | 30.9 |
-| `duplex-a` | mid-phone | cold | 2802 / 2825 ms | 3375 / 3390 ms | 287 / 358 ms | 853 kB | 470 / 507 ms | 33.2 |
-| `duplex-a` | mid-phone | warm | 1131 / 1137 ms | 1725 / 1748 ms | 312 / 391 ms | 0 kB | 471 / 528 ms | 32.8 |
-| `clinic-architectural` | laptop | cold | 1418 / 1422 ms | 1588 / 1591 ms | 785 / 1132 ms | 2.05 MB | 970 / 1273 ms | 11.5 |
-| `clinic-architectural` | laptop | warm | 819 / 831 ms | 1664 / 1810 ms | 952 / 1234 ms | 0 kB | 869 / 1166 ms | 11.4 |
-| `clinic-architectural` | mid-phone | cold | 4170 / 4194 ms | 5070 / 5097 ms | 806 / 1034 ms | 2.05 MB | 793 / 1171 ms | 10.9 |
-| `clinic-architectural` | mid-phone | warm | 1374 / 1394 ms | 2277 / 2341 ms | 833 / 1121 ms | 0 kB | 963 / 1065 ms | 10.7 |
-| `clinic-plumbing` | laptop | cold | 2421 / 2498 ms | 2521 / 2582 ms | 1138 / 1580 ms | 6.00 MB | 1042 / 1350 ms | 10.8 |
-| `clinic-plumbing` | laptop | warm | 1272 / 1339 ms | 1322 / 1406 ms | 965 / 1078 ms | 0 kB | 1068 / 1205 ms | 11.0 |
-| `clinic-plumbing` | mid-phone | cold | 8211 / 8254 ms | 9004 / 9034 ms | 825 / 910 ms | 6.00 MB | 1147 / 1371 ms | 10.4 |
-| `clinic-plumbing` | mid-phone | warm | 1681 / 1734 ms | 2565 / 2717 ms | 630 / 832 ms | 0 kB | 946 / 1109 ms | 10.0 |
+| Model | Profile | Cache | **First geometry** (screen) | **Model drawn** (screen) | **Floor cut** (screen, no animation) | **Bytes down** (proxy) | Cut with the lift, viewer work | Orbit FPS (software) | Frames recorded per second |
+|---|---|---|---|---|---|---|---|---|---|
+| `duplex-a` | laptop | cold | 1441 / 1630 ms | 1474 / 1680 ms | 186 / 328 ms | 853 kB | 618 / 786 ms | 23.8 | 14.6 |
+| `duplex-a` | laptop | warm | 801 / 828 ms | 872 / 1995 ms | 203 / 276 ms | 0 kB | 578 / 798 ms | 23.7 | 14.7 |
+| `duplex-a` | mid-phone | cold | 3240 / 3256 ms | 3356 / 3373 ms | 212 / 275 ms | 853 kB | 609 / 672 ms | 30.3 | 18.5 |
+| `duplex-a` | mid-phone | warm | 1496 / 1616 ms | 1612 / 1674 ms | 206 / 235 ms | 0 kB | 561 / 615 ms | 29.8 | 18.3 |
+| `clinic-architectural` | laptop | cold | 1880 / 1902 ms | 2242 / 2297 ms | 1067 / 1229 ms | 2.05 MB | 1106 / 1225 ms | 10.2 | 9.1 |
+| `clinic-architectural` | laptop | warm | 1450 / 1504 ms | 1520 / 1553 ms | 827 / 914 ms | 0 kB | 1119 / 1482 ms | 9.9 | 7.9 |
+| `clinic-architectural` | mid-phone | cold | 4786 / 4804 ms | 5066 / 5075 ms | 1062 / 1372 ms | 2.05 MB | 1096 / 1296 ms | 9.4 | 10.0 |
+| `clinic-architectural` | mid-phone | warm | 1893 / 1914 ms | 2176 / 2281 ms | 939 / 980 ms | 0 kB | 1106 / 1266 ms | 9.5 | 8.5 |
+| `clinic-plumbing` | laptop | cold | 3125 / 3215 ms | 3255 / 3275 ms | 899 / 1138 ms | 6.00 MB | 1325 / 1340 ms | 10.7 | 8.6 |
+| `clinic-plumbing` | laptop | warm | 1693 / 1700 ms | 1834 / 1893 ms | 968 / 1152 ms | 0 kB | 1243 / 1331 ms | 10.8 | 7.9 |
+| `clinic-plumbing` | mid-phone | cold | 9035 / 9079 ms | 9151 / 9213 ms | 1302 / 1508 ms | 6.00 MB | 1640 / 1707 ms | 6.4 | 9.1 |
+| `clinic-plumbing` | mid-phone | warm | 2431 / 2556 ms | 2506 / 2656 ms | 1188 / 1208 ms | 0 kB | 1653 / 2412 ms | 6.9 | 6.6 |
 
-The floor that was cut: `duplex-a`: Level 1 (number 1); `clinic-architectural`: First Floor (number 1); `clinic-plumbing`: Level 1 (number 1). Sizes are in binary units (1 MB = 1,048,576 bytes). The bytes are everything that crossed the link: the model, the viewer code (480 kB), the page, and the TLS and HTTP framing. A warm run's 0 kB is measured (about 0.4 kB of revalidation): the model and the code came from the browser's cache.
+The floor that was cut: `duplex-a`: Level 1 (number 1); `clinic-architectural`: First Floor (number 1); `clinic-plumbing`: Level 1 (number 1). Sizes are in binary units (1 MB = 1,048,576 bytes). The bytes are everything that crossed the link: the model, the viewer code (480 kB), the page, and the TLS and HTTP framing. A warm run's 0 kB is measured (about 0.4 kB of revalidation): the model and the code came from the browser's cache. One warm `duplex-a` laptop run drew late (1995 ms, 1.2 s after the viewer's "loaded"): the slowest of five, and the only such run.
 
-### 6.3 Memory after load (cold runs, median)
+### 6.3 Memory after load (cold runs, median; CI, software WebGL, indicative)
 
 | Model | Profile | Renderer processes | GPU process | JS heap, page | Buffers, page | JS heap, workers | Buffers, workers |
 |---|---|---|---|---|---|---|---|
-| `duplex-a` | laptop | 158.75 MB | 199.86 MB | 8.03 MB | 2.76 MB | 3.37 MB | 1.82 MB |
-| `duplex-a` | mid-phone | 158.88 MB | 158.90 MB | 8.24 MB | 2.77 MB | 3.36 MB | 1.82 MB |
-| `clinic-architectural` | laptop | 183.09 MB | 208.57 MB | 8.22 MB | 3.73 MB | 7.97 MB | 9.16 MB |
-| `clinic-architectural` | mid-phone | 182.29 MB | 164.18 MB | 8.25 MB | 3.45 MB | 7.86 MB | 8.70 MB |
-| `clinic-plumbing` | laptop | 223.16 MB | 199.31 MB | 7.99 MB | 2.94 MB | 15.67 MB | 22.76 MB |
-| `clinic-plumbing` | mid-phone | 223.13 MB | 153.14 MB | 8.00 MB | 2.80 MB | 15.49 MB | 22.35 MB |
+| `duplex-a` | laptop | 157.73 MB | 195.62 MB | 8.03 MB | 2.77 MB | 3.36 MB | 1.82 MB |
+| `duplex-a` | mid-phone | 159.39 MB | 140.50 MB | 8.18 MB | 2.77 MB | 3.35 MB | 1.82 MB |
+| `clinic-architectural` | laptop | 183.61 MB | 203.88 MB | 8.22 MB | 3.73 MB | 7.94 MB | 9.16 MB |
+| `clinic-architectural` | mid-phone | 183.16 MB | 146.58 MB | 8.33 MB | 3.45 MB | 7.85 MB | 8.70 MB |
+| `clinic-plumbing` | laptop | 221.88 MB | 200.24 MB | 7.99 MB | 2.80 MB | 15.48 MB | 22.35 MB |
+| `clinic-plumbing` | mid-phone | 223.07 MB | 135.57 MB | 8.00 MB | 2.80 MB | 15.48 MB | 22.35 MB |
 
-### 6.4 The screen against the viewer's own signals (medians)
+### 6.4 The screen against the viewer's own signals (medians; CI, software WebGL, indicative)
 
 | Model | Profile | Cache | First geometry: screen / viewer | Drawn: screen / viewer "loaded" | Cut: screen / viewer |
 |---|---|---|---|---|---|
-| `duplex-a` | laptop | cold | 892 / 889 ms | 925 / 909 ms | 149 / 223 ms |
-| `duplex-a` | laptop | warm | 597 / 590 ms | 703 / 687 ms | 226 / 248 ms |
-| `duplex-a` | mid-phone | cold | 2802 / 2796 ms | 3375 / 2892 ms | 287 / 264 ms |
-| `duplex-a` | mid-phone | warm | 1131 / 1118 ms | 1725 / 1348 ms | 312 / 260 ms |
-| `clinic-architectural` | laptop | cold | 1418 / 1412 ms | 1588 / 1555 ms | 785 / 588 ms |
-| `clinic-architectural` | laptop | warm | 819 / 812 ms | 1664 / 1003 ms | 952 / 475 ms |
-| `clinic-architectural` | mid-phone | cold | 4170 / 4173 ms | 5070 / 4303 ms | 806 / 604 ms |
-| `clinic-architectural` | mid-phone | warm | 1374 / 1371 ms | 2277 / 1477 ms | 833 / 587 ms |
-| `clinic-plumbing` | laptop | cold | 2421 / 2407 ms | 2521 / 2487 ms | 1138 / 553 ms |
-| `clinic-plumbing` | laptop | warm | 1272 / 1274 ms | 1322 / 1288 ms | 965 / 439 ms |
-| `clinic-plumbing` | mid-phone | cold | 8211 / 8241 ms | 9004 / 8244 ms | 825 / 403 ms |
-| `clinic-plumbing` | mid-phone | warm | 1681 / 1679 ms | 2565 / 1715 ms | 630 / 412 ms |
+| `duplex-a` | laptop | cold | 1441 / 1434 ms | 1474 / 1457 ms | 186 / 280 ms |
+| `duplex-a` | laptop | warm | 801 / 781 ms | 872 / 829 ms | 203 / 244 ms |
+| `duplex-a` | mid-phone | cold | 3240 / 3235 ms | 3356 / 3340 ms | 212 / 324 ms |
+| `duplex-a` | mid-phone | warm | 1496 / 1491 ms | 1612 / 1596 ms | 206 / 263 ms |
+| `clinic-architectural` | laptop | cold | 1880 / 1864 ms | 2242 / 2226 ms | 1067 / 656 ms |
+| `clinic-architectural` | laptop | warm | 1450 / 1496 ms | 1520 / 1504 ms | 827 / 767 ms |
+| `clinic-architectural` | mid-phone | cold | 4786 / 4780 ms | 5066 / 5038 ms | 1062 / 646 ms |
+| `clinic-architectural` | mid-phone | warm | 1893 / 1874 ms | 2176 / 2160 ms | 939 / 640 ms |
+| `clinic-plumbing` | laptop | cold | 3125 / 3112 ms | 3255 / 3222 ms | 899 / 450 ms |
+| `clinic-plumbing` | laptop | warm | 1693 / 1686 ms | 1834 / 1813 ms | 968 / 510 ms |
+| `clinic-plumbing` | mid-phone | cold | 9035 / 9035 ms | 9151 / 9135 ms | 1302 / 662 ms |
+| `clinic-plumbing` | mid-phone | warm | 2431 / 2429 ms | 2506 / 2490 ms | 1188 / 656 ms |
+
+In every one of the 60 runs, "drawn" on the screen came 17 to 67 ms (one to four recorded frames) after the viewer's "loaded", with the one warm run of 6.2 as the exception, and **before** "floors-ready" (by 0.06 to 1.0 s): the floor list is read after the picture is finished.
 
 ### 6.5 What these numbers say, and what they do not
 
-- **They are route B alone. Nothing here compares the routes.** Route A has no number yet.
-- **The pixel check earns its place.** First geometry agrees with the viewer's own signal to a few milliseconds. But the picture is finished later than the viewer says "loaded" (by up to 0.8 s on the phone profile), and **on the two larger samples the floor cut is on the screen 0.2 to 0.6 s after the viewer says it is done**. A comparison on the viewers' own signals would have favoured whichever viewer reports earlier.
-- **The CPU slowdown check:** the page ran 4.08× slower, a worker 1.0×. Chromium refused to slow the worker. So the mid phone rows flatter a viewer that works in workers (section 4, note 7).
+- **They are route B alone, from CI, drawn in software. Nothing here compares the routes**, and nothing here says how fast a laptop or a phone is. Route A has no number yet.
+- **The earlier reading of this section is withdrawn.** It said that the picture was finished "later than the viewer says loaded, by up to 0.8 s on the phone profile", and that a comparison on the viewers' own signals would have favoured whichever viewer reports earlier. **That gap was the layout shift H1**: the floor list grew after the load, the viewer area moved, the canvas was drawn again, and the runner read a stale area. With the layout fixed, the screen's "drawn" and route B's own "loaded" agree to one or two recorded frames (6.4), on both profiles. So for route B the viewer's signal and the screen agree; whether route A's do is for its first run to show. The screen stays the measure for both, because it is the only one that is the same code for both.
+- **The floor cut is a different matter, and it stands.** On the two clinic samples the cut is on the screen 0.06 to 0.65 s after route B says it is done (6.4). The cut happens after the page has settled, so H1 did not touch it. A cut timed by the viewers' own signals would favour whichever viewer reports earlier.
+- **The CPU slowdown check:** the page ran 4.19× slower, a worker 1.03×. Chromium refused to slow the worker. So the mid phone rows flatter a viewer that works in workers (section 4, note 7).
 - **The Fragments file is about a tenth of the IFC** (10 to 12 %), and it holds the geometry and the properties.
-- **The conversion is short and needs little memory at these sizes:** 7 s and 706 MB for the 53 MB file, on a 4-core CI machine. How this scales to a tower of several hundred MB is not measured.
-- **On the slow link the download is most of the time to open.** 6.0 MB at 9 Mbit/s is about 5.3 s of the 8.2 s for `clinic-plumbing`. From the cache the same model shows in 1.7 s. On the laptop link (50 Mbit/s) the same cold load takes 2.4 s: before the review this profile had no link at all and showed 0.9 s.
+- **The conversion is short and needs little memory at these sizes:** 10 s and 727 MB for the 53 MB file, on a 4-core CI machine. How this scales to a tower of several hundred MB is not measured.
+- **On the slow link the download is most of the time to open.** 6.0 MB at 9 Mbit/s is about 5.6 s of the 9.0 s for `clinic-plumbing`. From the cache the same model shows in 2.4 s.
 - **Nothing appears while the file downloads.** The page fetches the whole Fragments file before it shows anything. A streaming viewer may show a first picture earlier on a slow link; that is what the decision run must compare (Q557 puts first geometry second for this reason).
-- **The floor cut with no animation takes 0.15 to 1.1 s on the screen here**, and the cut with the lift costs 0.4 to 1.1 s of viewer work on top of its 600 ms animation. In CI all of this is bound by software drawing (10 frames a second on the larger samples): **these cut times and every frame rate here say nothing about a real GPU.**
-- **Memory:** the model's data lives in the viewer's workers (3 to 16 MB of JS heap and 2 to 23 MB of buffers), not in the page (8 MB of heap, constant). The renderer processes hold 159 to 223 MB in all. The GPU process number is software drawing's and means nothing for a real GPU.
+- **The floor cut with no animation takes 0.2 to 1.3 s on the screen here**, and the cut with the lift costs 0.6 to 1.7 s of viewer work on top of its 600 ms animation. In CI all of this is bound by software drawing (6 to 11 frames a second on the larger samples): **these cut times and every frame rate here say nothing about a real GPU.**
+- **The recording took 7 to 19 frames a second** while route B loaded (the last column of 6.2). Route A's number on the same machine says how unequal the recording's cost is between the two (section 4, note 12).
+- **Memory:** the model's data lives in the viewer's workers (3 to 15 MB of JS heap and 2 to 22 MB of buffers), not in the page (8 MB of heap, constant). The renderer processes hold 158 to 223 MB in all. The GPU process number is software drawing's and means nothing for a real GPU.
 - **The recording needed the flush of section 3.1 in every one of the 60 runs.** In software drawing the browser regularly holds frames back; the frames' own times are used, so the numbers stand, but a first run on a real GPU should confirm that the note "held recorded frames back" becomes rare there.
 
 ### 6.6 Route A
