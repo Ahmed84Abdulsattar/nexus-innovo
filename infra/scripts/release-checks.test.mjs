@@ -479,7 +479,21 @@ function same(actual, expected, label) {
   }
 }
 
+/**
+ * P1-GITLEAKS-PIN third review M1: a carriage return, NEL, a line or paragraph separator or another control
+ * character. yaml reads U+2028 or a lone CR inside a comment as part of the comment, while GitHub's reader and
+ * libyaml end the line there, so a key behind it (`if: false`) would be seen by GitHub and not by this test. None
+ * of them is in the files: .gitattributes keeps every file LF (`eol=lf`, pinned by checkAttributes), so a CRLF
+ * file is refused too, on purpose. A tab is allowed.
+ */
+// eslint-disable-next-line no-control-regex -- control characters are what this check looks for
+const CONTROL = /[\r\u0085\u2028\u2029\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+function checkPlainCharacters(text, file) {
+  assert.doesNotMatch(text, CONTROL, `${file}: a control character or line separator`);
+}
+
 function parseConfig(toml) {
+  checkPlainCharacters(toml, '.gitleaks.toml');
   try {
     return plain(parseToml(toml));
   } catch (error) {
@@ -489,6 +503,7 @@ function parseConfig(toml) {
 
 /** YAML 1.2 as GitHub reads it: a key twice is an error, `<<` is a plain key, `on` is a text. */
 function parseWorkflow(text, file) {
+  checkPlainCharacters(text, file);
   let workflow;
   try {
     workflow = plain(parseYaml(text));
@@ -648,6 +663,7 @@ const GITLEAKS_CONFIG = {
  *  - a list over several lines holds one text per line, and no comment and no blank line (so no `# ]`).
  */
 function checkConfigText(toml) {
+  checkPlainCharacters(toml, '.gitleaks.toml');
   const where = (index) => `.gitleaks.toml text, line ${index + 1}`;
   assert.doesNotMatch(toml, /\\[uUx]/, '.gitleaks.toml text: a character written as a code');
   const text = String.raw`(?:"[^"\\]*"|'''[^'\n]*''')`;
@@ -739,6 +755,12 @@ const WORKFLOW_TOP = {
       name: 'ci',
       on: { pull_request: null, push: { branches: ['main'] }, workflow_dispatch: null, schedule: [{ cron: '0 2 * * 0' }] },
       permissions: { contents: 'read' },
+      // A pull request cancels its own older run; a push to main, a run by hand or by the schedule is never cancelled.
+      concurrency: {
+        group:
+          "ci-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'scale-' || '' }}${{ github.event_name == 'pull_request' && github.ref || github.sha }}",
+        'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
+      },
     },
   },
   'weekly-scan.yml': {
@@ -751,7 +773,14 @@ const WORKFLOW_TOP = {
     },
   },
 };
-const GITLEAKS_IMAGE = /^zricethezav\/gitleaks:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$/;
+const GITLEAKS_IMAGE = /^zricethezav\/gitleaks:v(\d+)\.(\d+)\.(\d+)@sha256:[0-9a-f]{64}$/;
+/** The oldest gitleaks the scan may run: Renovate may move the image up, a change may not move it down. */
+const GITLEAKS_MINIMUM = [8, 30, 1];
+/** True when version a (three numbers) is older than version b. */
+const older = (a, b) => {
+  const at = a.findIndex((part, index) => part !== b[index]);
+  return at >= 0 && a[at] < b[at];
+};
 const REFUSED_FLAGS = /--gitleaks-ignore-path|--baseline-path|--max-target-megabytes|--since|--max-count|--no-git|--enable-rule|(^|\s)-[ib](\s|=|$)/;
 
 /**
@@ -778,6 +807,8 @@ function checkSecretScans([ciText, weeklyText]) {
   const historyRun = [files['ci.yml'].jobs?.secrets?.steps ?? []].flat().find((step) => step?.run?.includes?.(' git --config '))?.run;
   const image = / (\S+gitleaks\S*) git /.exec(historyRun ?? '')?.[1] ?? '';
   assert.match(image, GITLEAKS_IMAGE, 'ci.yml: no pinned gitleaks image in the history scan');
+  const version = GITLEAKS_IMAGE.exec(image).slice(1, 4).map(Number);
+  assert.ok(!older(version, GITLEAKS_MINIMUM), `ci.yml: the gitleaks image is older than v${GITLEAKS_MINIMUM.join('.')}`);
 
   const expected = secretJobs(checkout, image);
   for (const [file, name, logOpts] of [
@@ -1042,6 +1073,16 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'the CI database line not anchored': [DATA, edit(ciLine, "  regexes = ['''postgres://postgres:p{1}ostgres@localhost:5432/''']")],
   };
   refuses(checkGitleaksConfig, bypasses);
+  // Third review M1: a line break that yaml or smol-toml may read in another way than gitleaks or GitHub.
+  const CTRL = /: a control character or line separator$/;
+  const breaks = { CR: '\r', NEL: '\u0085', 'U+2028': '\u2028', 'U+2029': '\u2029', VT: '\v', FF: '\f', NUL: '\0', US: '\x1f', DEL: '\x7f' };
+  refuses(
+    checkGitleaksConfig,
+    Object.fromEntries(
+      Object.entries(breaks).map(([name, character]) => [`${name} in a comment`, [CTRL, edit('\ntitle = ', `${character}disabledRules = ["jwt"]\ntitle = `)]]),
+    ),
+  );
+  refuses(parseConfig, { 'U+2028, read by itself': [CTRL, edit('\ntitle = ', '\u2028x = 1\ntitle = ')] });
   // The parsed layer refuses `# ]` on its own too (smol-toml reads the value behind it). A comment behind a setting
   // is dropped by smol-toml; only the text layer refuses it, in case gitleaks's TOML reader reads it otherwise.
   refuses((text) => checkConfigData(parseConfig(text)), { '# ] in a list, as data': [DATA, bypasses['# ] in a list hides one more value'][1]] });
@@ -1147,6 +1188,33 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'no --text in weekly-scan.yml': [/weekly-scan\.yml: the history scan without --text/, inWeekly('--full-history --text --all', '--full-history --all')],
     'another checkout commit': [/a checkout with another SHA/, inCi(ciJob, ciJob.replace(checkout, `actions/checkout@${'d'.repeat(40)}`))],
     'the token kept by the checkout': [/persist-credentials is not false/, inWeekly('          persist-credentials: false\n      - name: Secret scan', '          persist-credentials: true\n      - name: Secret scan')],
+  });
+  // Third review M1: each character behind the comment line above a job, then `if: false`. GitHub would read the
+  // `if:` as a key of the job before it (secrets in ci.yml, records in weekly-scan.yml); yaml reads a comment.
+  const hidden = (text, character) => change(text, '\n  audit:\n', `${character}    if: false\n  audit:\n`);
+  refuses(
+    scans,
+    Object.fromEntries(
+      Object.entries(breaks).flatMap(([name, character]) => [
+        [`${name} in a comment of ci.yml`, [/^ci\.yml: a control character or line separator$/, () => [hidden(ci, character), weekly]]],
+        [`${name} in a comment of weekly-scan.yml`, [/^weekly-scan\.yml: a control character or line separator$/, () => [ci, hidden(weekly, character)]]],
+      ]),
+    ),
+  );
+  // Without that check the CR case would pass: yaml reads the same data as from the real file.
+  same(plain(parseYaml(hidden(ci, '\r'))), plain(parseYaml(ci)), 'yaml reads a lone CR in a comment as a comment');
+  // A CRLF file is refused too (the repository is LF, .gitattributes `eol=lf`).
+  refuses(scans, { 'ci.yml with CRLF': [/^ci\.yml: a control character or line separator$/, () => [ci.replaceAll('\n', '\r\n'), weekly]] });
+  // N1: the image may move up, never below v8.30.1. N2: the concurrency of ci.yml is pinned.
+  const version = (to) => () => [change(ci, image, image.replace(/:v[\d.]+@/, `:${to}@`), 2), change(weekly, image, image.replace(/:v[\d.]+@/, `:${to}@`))];
+  for (const newer of ['v8.30.2', 'v8.31.0', 'v9.0.0']) checkSecretScans(version(newer)());
+  refuses(scans, {
+    'an older gitleaks': [/^ci\.yml: the gitleaks image is older than v8\.30\.1$/, version('v8.30.0')],
+    'a much older gitleaks': [/^ci\.yml: the gitleaks image is older than v8\.30\.1$/, version('v7.99.99')],
+    'a push to main cancelled by the next': [
+      /^ci\.yml: the top-level concurrency$/,
+      inCi("  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n", '  cancel-in-progress: true\n'),
+    ],
   });
   refuses(scans, {
     // Earlier reviews: the flags of the three calls.
