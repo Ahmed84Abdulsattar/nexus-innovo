@@ -66,6 +66,11 @@ if (params.has('beat')) {
   const beat = document.createElement('div');
   beat.id = 'beat';
   document.body.append(beat);
+  let on = false;
+  setInterval(() => {
+    on = !on;
+    beat.style.opacity = on ? '0.7' : '0.3';
+  }, 50);
 }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;

@@ -286,20 +286,34 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** The longest side of a recorded frame, in pixels. Small frames cost little to make and to read. */
 const FRAME_MAX = 480;
 /**
- * Every second frame of the browser is recorded: about 30 a second, so a moment read from the screen is known
- * to about 33 ms. Every frame would cost the browser and this process twice the work for 17 ms.
+ * Every frame of the browser is recorded. Recording every second one would drop a picture that changed in a
+ * single frame until the next frame came.
  */
-const EVERY_NTH_FRAME = 2;
+const EVERY_NTH_FRAME = 1;
 
 /**
- * Waits until the viewer area has not changed for `quietMs`. Returns false when it never settled in `maxMs`.
- * When no frame arrives at all, the wait is `quietMs` from now.
+ * Waits until the viewer area has not changed for `quietMs`. Returns false when it never settled in `maxMs`,
+ * or when no frame at all arrived after the wait began: the page's heartbeat makes one every 50 ms, so a wait
+ * without a frame says the recording stopped, not that the picture is quiet.
  */
 async function settled(pixels: PixelWatch, quietMs: number, maxMs: number): Promise<boolean> {
   const started = Date.now();
+  // A browser without the recording: nothing to read, so only the wait itself.
+  if (pixels.frames === 0) {
+    await sleep(quietMs);
+    return true;
+  }
   for (;;) {
+    const alive = pixels.lastArrived > started;
     const quietSince = Math.max(pixels.lastChangeArrived, started);
-    if (Date.now() - quietSince >= quietMs) return true;
+    // Quiet, and a frame arrived in the last part of the wait: the newest picture is the one that was read.
+    if (
+      alive &&
+      Date.now() - quietSince >= quietMs &&
+      Date.now() - pixels.lastArrived < quietMs / 2
+    ) {
+      return true;
+    }
     if (Date.now() - started > maxMs) return false;
     await sleep(50);
   }
@@ -471,7 +485,10 @@ async function measureOne(
         if (last === null) {
           metrics.detail['cut-pixels'] =
             `nothing changed on screen after the cut (${pixels.describe(cut.startEpochMs)})`;
-        } else if (!cutSettled) metrics.detail['cut-pixels'] = 'the picture did not settle in 30 s';
+        } else if (!cutSettled) {
+          metrics.detail['cut-pixels'] =
+            `the picture did not settle in 30 s, or the recording stopped (${pixels.describe(cut.startEpochMs)})`;
+        }
         if (options.keepFrames) {
           metrics.detail['pixels-load'] = pixels.describe(place.origin);
           metrics.detail['pixels-cut'] = pixels.describe(cut.startEpochMs);

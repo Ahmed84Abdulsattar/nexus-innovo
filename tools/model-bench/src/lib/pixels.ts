@@ -222,6 +222,8 @@ export class PixelWatch {
   readonly #seen: Seen[] = [];
   /** The clock of this process when the last changed frame arrived: what "settled" waits on. */
   lastChangeArrived = 0;
+  /** When the newest frame of any kind arrived (this process's clock). 0 before the first. */
+  lastArrived = 0;
   frames = 0;
   /** Frames that could not be read. More than a few means the numbers of this run are not to be used. */
   unreadable = 0;
@@ -243,6 +245,7 @@ export class PixelWatch {
   /** `at` is when the browser showed the frame, in milliseconds since the Unix epoch. */
   push(at: number, png: Uint8Array): void {
     this.frames += 1;
+    this.lastArrived = Date.now();
     if (!this.#area) this.#waiting.push({ at, png });
     else this.#read(at, png);
   }

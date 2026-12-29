@@ -63,10 +63,13 @@ jobs:
       - name: Chromium for Playwright
         run: pnpm --filter @nexus/model-bench exec playwright install --with-deps chromium
       # A public sample (CC BY 4.0), pinned to a commit and a SHA-256 in tools/model-bench/src/lib/samples.ts.
-      - name: Download the small sample
-        run: pnpm --filter @nexus/model-bench models:fetch duplex-a
+      # The second, larger one draws more slowly: it caught a screen check that only worked on a small model.
+      - name: Download two samples
+        run: pnpm --filter @nexus/model-bench models:fetch duplex-a clinic-architectural
       - name: Convert, open, check the marks (route B)
-        run: pnpm --filter @nexus/model-bench smoke duplex-a
+        run: |
+          pnpm --filter @nexus/model-bench smoke duplex-a
+          pnpm --filter @nexus/model-bench smoke clinic-architectural
       # Only when the check failed: the frames the browser showed, of the public sample.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()

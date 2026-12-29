@@ -199,11 +199,10 @@ h2 {
 /*
  * THE HEARTBEAT OF A MEASUREMENT RUN (`&beat=1`, set by the runner, never for a person). The runner reads the
  * browser's frames, and the browser only makes a new frame when something on the page changed. A viewer that
- * draws once and then rests would leave the runner without a frame of the final picture when the frame before
- * was still on its way. Two pixels in the corner of the header, outside the viewer area, change five times a
- * second (in steps, not smoothly: a smooth animation makes the browser compose 60 frames a second, which in
- * software drawing took time from the viewer), so there is always a next frame within 0.2 s. The animation runs in the browser's compositor: it costs the page's own
- * thread nothing and keeps going while that thread is busy.
+ * draws once and then rests can leave the runner without a frame of the final picture. Two pixels in the corner
+ * of the header, outside the viewer area, change 20 times a second (main.ts), so there is always a next frame
+ * within 50 ms. Tried and dropped: a smooth CSS animation (the browser then composes 60 frames a second, which
+ * in software drawing took time from the viewer) and a stepped one (it gave the recorder no frames).
  */
 #beat {
   position: fixed;
@@ -213,14 +212,4 @@ h2 {
   height: 2px;
   background: var(--aqua);
   pointer-events: none;
-  will-change: opacity;
-  animation: beat 0.4s steps(1, end) infinite;
-}
-@keyframes beat {
-  0% {
-    opacity: 0.3;
-  }
-  50% {
-    opacity: 0.7;
-  }
 }
