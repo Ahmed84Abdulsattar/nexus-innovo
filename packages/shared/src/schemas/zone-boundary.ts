@@ -1,0 +1,217 @@
+import {
+  FOOTPRINT_MAX_HOLES,
+  FOOTPRINT_MAX_POLYGONS,
+  ZONE_BOUNDARY_MAX_POINTS,
+  ZONE_BOUNDARY_TYPES,
+} from './spatial.js';
+
+/**
+ * The check of a zone's boundary before it is stored (P2-51; P2-31 review N4, Q539).
+ *
+ * `core.zone.boundary` holds only clean RFC 7946 geometry: a `Polygon` or a `MultiPolygon` in WGS 84, with closed
+ * rings in the RFC's direction (the outer ring counter-clockwise, a hole clockwise) and nothing else in it. What is
+ * not that is stored as NO boundary, with a fixed reason for the log; it is never repaired by guessing.
+ *
+ * Two things are put right, because they change nothing of the shape:
+ * - the direction of a ring (a ring drawn the other way round is the same ring);
+ * - a height (a third number of a position) is dropped, and a number is cut to 7 decimals (about a centimetre).
+ *
+ * Everything else is refused: another geometry type, another member (`crs`, `bbox`: the first would say the numbers
+ * are not WGS 84), a ring that is not closed, has fewer than 4 positions, has no area or crosses itself, a number
+ * outside the ranges of longitude and latitude, and a boundary over the limits.
+ *
+ * Pure: no database, no clock. The worker calls it; the database then checks the shape and the size
+ * (`zone_boundary_chk`, migration 0034).
+ */
+
+export type ZonePosition = [longitude: number, latitude: number];
+export type ZoneRing = ZonePosition[];
+export type CleanZoneBoundary =
+  | { type: 'Polygon'; coordinates: ZoneRing[] }
+  | { type: 'MultiPolygon'; coordinates: ZoneRing[][] };
+
+/** Why a boundary was not stored. Fixed words: they go into a log line and a run's details, never a value. */
+export const ZONE_BOUNDARY_REFUSALS = [
+  'not_an_object',
+  'not_a_polygon',
+  'other_member',
+  'bad_coordinates',
+  'bad_position',
+  'out_of_range',
+  'ring_too_short',
+  'ring_not_closed',
+  'ring_no_area',
+  'ring_crosses_itself',
+  'too_many_points',
+  'too_many_parts',
+  'too_large',
+] as const;
+export type ZoneBoundaryRefusal = (typeof ZONE_BOUNDARY_REFUSALS)[number];
+
+export type ZoneBoundaryResult =
+  { ok: true; boundary: CleanZoneBoundary } | { ok: false; reason: ZoneBoundaryRefusal };
+
+/** The most bytes a stored boundary may have as JSON text (`zone_boundary_chk`). */
+export const ZONE_BOUNDARY_MAX_BYTES = 65_536;
+/** Decimals kept of a longitude or latitude: 7 is about a centimetre. */
+export const ZONE_BOUNDARY_DECIMALS = 7;
+
+class Refused extends Error {
+  constructor(readonly reason: ZoneBoundaryRefusal) {
+    super(reason);
+  }
+}
+
+const SCALE = 10 ** ZONE_BOUNDARY_DECIMALS;
+const round = (n: number): number => {
+  const r = Math.round(n * SCALE) / SCALE;
+  return r === 0 ? 0 : r; // never -0
+};
+
+function positionOf(value: unknown): ZonePosition {
+  if (!Array.isArray(value) || (value.length !== 2 && value.length !== 3))
+    throw new Refused('bad_position');
+  const [longitude, latitude, height] = value as unknown[];
+  if (typeof longitude !== 'number' || typeof latitude !== 'number')
+    throw new Refused('bad_position');
+  if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) throw new Refused('bad_position');
+  // A height is dropped, but it must be a number: anything else is not a position.
+  if (value.length === 3 && (typeof height !== 'number' || !Number.isFinite(height))) {
+    throw new Refused('bad_position');
+  }
+  if (longitude < -180 || longitude > 180 || latitude < -90 || latitude > 90) {
+    throw new Refused('out_of_range');
+  }
+  return [round(longitude), round(latitude)];
+}
+
+/** Twice the signed area of a closed ring: positive when it runs counter-clockwise. */
+function signedArea2(ring: ZoneRing): number {
+  let sum = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    const [x1, y1] = ring[i] as ZonePosition;
+    const [x2, y2] = ring[i + 1] as ZonePosition;
+    sum += x1 * y2 - x2 * y1;
+  }
+  return sum;
+}
+
+const cross = (o: ZonePosition, a: ZonePosition, b: ZonePosition): number =>
+  (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+const within = (a: number, b: number, c: number): boolean =>
+  Math.min(a, b) <= c && c <= Math.max(a, b);
+
+/** Do the segments p1-p2 and p3-p4 meet, at a point or along a stretch? */
+function segmentsMeet(
+  p1: ZonePosition,
+  p2: ZonePosition,
+  p3: ZonePosition,
+  p4: ZonePosition,
+): boolean {
+  const d1 = cross(p3, p4, p1);
+  const d2 = cross(p3, p4, p2);
+  const d3 = cross(p1, p2, p3);
+  const d4 = cross(p1, p2, p4);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
+    return true;
+  }
+  const on = (a: ZonePosition, b: ZonePosition, c: ZonePosition): boolean =>
+    within(a[0], b[0], c[0]) && within(a[1], b[1], c[1]);
+  return (
+    (d1 === 0 && on(p3, p4, p1)) ||
+    (d2 === 0 && on(p3, p4, p2)) ||
+    (d3 === 0 && on(p1, p2, p3)) ||
+    (d4 === 0 && on(p1, p2, p4))
+  );
+}
+
+/**
+ * Does a closed ring touch or cross itself? Two sides that are not neighbours must not meet at all; neighbours meet
+ * at their shared corner only (a side that folds back onto the one before it has no area and is refused too).
+ * Every pair of sides is compared: fine for a room (a few dozen corners) and bounded by `ZONE_BOUNDARY_MAX_POINTS`.
+ */
+function crossesItself(ring: ZoneRing): boolean {
+  const sides = ring.length - 1;
+  for (let i = 0; i < sides; i++) {
+    const a1 = ring[i] as ZonePosition;
+    const a2 = ring[i + 1] as ZonePosition;
+    if (a1[0] === a2[0] && a1[1] === a2[1]) return true; // the same corner twice in a row
+    for (let j = i + 1; j < sides; j++) {
+      const b1 = ring[j] as ZonePosition;
+      const b2 = ring[j + 1] as ZonePosition;
+      const neighbours = j === i + 1 || (i === 0 && j === sides - 1);
+      if (!neighbours) {
+        if (segmentsMeet(a1, a2, b1, b2)) return true;
+        continue;
+      }
+      // Neighbours share one corner. They overlap when they lie on one line and run back over each other.
+      const [shared, endA, endB] = j === i + 1 ? [a2, a1, b2] : [a1, a2, b1];
+      if (cross(shared, endA, endB) === 0) {
+        const dot =
+          (endA[0] - shared[0]) * (endB[0] - shared[0]) +
+          (endA[1] - shared[1]) * (endB[1] - shared[1]);
+        if (dot > 0) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function ringOf(value: unknown, outer: boolean, count: { points: number }): ZoneRing {
+  if (!Array.isArray(value)) throw new Refused('bad_coordinates');
+  count.points += value.length;
+  // Counted before the positions are read, so a huge ring costs nothing.
+  if (count.points > ZONE_BOUNDARY_MAX_POINTS) throw new Refused('too_many_points');
+  if (value.length < 4) throw new Refused('ring_too_short');
+  const ring = value.map(positionOf);
+  const first = ring[0] as ZonePosition;
+  const last = ring[ring.length - 1] as ZonePosition;
+  if (first[0] !== last[0] || first[1] !== last[1]) throw new Refused('ring_not_closed');
+  const area = signedArea2(ring);
+  if (area === 0) throw new Refused('ring_no_area');
+  if (crossesItself(ring)) throw new Refused('ring_crosses_itself');
+  // RFC 7946 section 3.1.6: the outer ring counter-clockwise, a hole clockwise.
+  return area > 0 === outer ? ring : ring.reverse();
+}
+
+function polygonOf(value: unknown, count: { points: number }): ZoneRing[] {
+  if (!Array.isArray(value) || value.length === 0) throw new Refused('bad_coordinates');
+  if (value.length > FOOTPRINT_MAX_HOLES + 1) throw new Refused('too_many_parts');
+  return value.map((ring, index) => ringOf(ring, index === 0, count));
+}
+
+/**
+ * The boundary to store, or the reason there is none. `value` is what a source gave: anything.
+ * The numbers must already be WGS 84 longitude and latitude: this does not convert coordinates.
+ */
+export function cleanZoneBoundary(value: unknown): ZoneBoundaryResult {
+  try {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Refused('not_an_object');
+    }
+    const { type, coordinates, ...rest } = value as Record<string, unknown>;
+    if (!(ZONE_BOUNDARY_TYPES as readonly unknown[]).includes(type))
+      throw new Refused('not_a_polygon');
+    if (Object.keys(rest).length > 0) throw new Refused('other_member');
+    const count = { points: 0 };
+    let boundary: CleanZoneBoundary;
+    if (type === 'Polygon') {
+      boundary = { type: 'Polygon', coordinates: polygonOf(coordinates, count) };
+    } else {
+      if (!Array.isArray(coordinates) || coordinates.length === 0)
+        throw new Refused('bad_coordinates');
+      if (coordinates.length > FOOTPRINT_MAX_POLYGONS) throw new Refused('too_many_parts');
+      boundary = {
+        type: 'MultiPolygon',
+        coordinates: coordinates.map((polygon) => polygonOf(polygon, count)),
+      };
+    }
+    // As PostgreSQL writes jsonb as text (a space after each comma and colon), which is what the CHECK measures.
+    const stored = JSON.stringify(boundary).replace(/,/g, ', ').replace(/:/g, ': ');
+    if (stored.length > ZONE_BOUNDARY_MAX_BYTES) throw new Refused('too_large');
+    return { ok: true, boundary };
+  } catch (error) {
+    if (error instanceof Refused) return { ok: false, reason: error.reason };
+    throw error;
+  }
+}
