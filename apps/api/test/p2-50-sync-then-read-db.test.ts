@@ -110,40 +110,48 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await testDb?.drop();
     });
 
-    it('GET /buildings lists the synced building, its levels with elevationSource model, and the plan of the floor the model ties one to', async () => {
+    it("GET /buildings lists the synced building and its levels, in the model's order, with elevationSource model", async () => {
       const res = await t.get(`/v1/projects/${projectId}/buildings`, 'admin');
       expect(res.statusCode, res.body).toBe(200);
       const [building, ...others] = buildingListSchema.parse(res.json()).items;
       expect(others).toEqual([]);
-      expect(building).toMatchObject({ name: 'Tower.rvt' });
+      const model = await admin.query<{ id: string }>(
+        `SELECT id FROM bim.model WHERE external_id = $1`,
+        [fileId],
+      );
+      expect(building).toMatchObject({ name: 'Tower.rvt', modelId: model.rows[0]!.id });
       expect(
         building!.levels.map((l) => ({
           name: l.name,
           elevationM: l.elevationM,
           elevationSource: l.elevationSource,
           heightM: l.heightM,
-          modelLevelGuid: l.modelLevelGuid,
-          hasPlan: l.plan !== null,
+          sortOrder: l.sortOrder,
         })),
       ).toEqual([
-        {
-          name: 'B1',
-          elevationM: -3.5,
-          elevationSource: 'model',
-          heightM: 3.5,
-          modelLevelGuid: 'lvl-b1',
-          hasPlan: false,
-        },
-        {
-          name: 'Level 00',
-          elevationM: 0,
-          elevationSource: 'model',
-          heightM: 4,
-          modelLevelGuid: 'lvl-00',
-          hasPlan: true,
-        },
+        { name: 'B1', elevationM: -3.5, elevationSource: 'model', heightM: 3.5, sortOrder: 0 },
+        { name: 'Level 00', elevationM: 0, elevationSource: 'model', heightM: 4, sortOrder: 1 },
       ]);
-      expect(building!.levels[0]!.planMissing).not.toBeNull();
+      // The worker wrote the guid and the plan link...
+      expect(
+        (
+          await admin.query(
+            `SELECT l.model_level_guid AS guid, f.id IS NOT NULL AS plan
+               FROM core.level l JOIN core.building b ON b.id = l.building_id
+               LEFT JOIN bim.floor_plan f ON f.level_id = l.id AND f.retired_at IS NULL
+              WHERE b.source_system = 'bim' AND b.external_id = $1 ORDER BY l.sort_order`,
+            [fileId],
+          )
+        ).rows,
+      ).toEqual([
+        { guid: 'lvl-b1', plan: false },
+        { guid: 'lvl-00', plan: true },
+      ]);
+      // ...and the API does not read them yet (P2-50b, Q616): the route answers what it can, never a guess.
+      expect(building!.levels.map((l) => [l.modelLevelGuid, l.plan, l.planMissing])).toEqual([
+        [null, null, 'not_read_yet'],
+        [null, null, 'not_read_yet'],
+      ]);
     });
 
     it('GET /models lists the synced model with its current version, delivered by the source viewer', async () => {
