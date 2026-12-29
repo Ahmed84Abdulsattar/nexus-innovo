@@ -422,6 +422,14 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
     };
   }
 
+  /**
+   * How long a request may wait for room in the budget from now on (0: never). A job sets it at the start of a
+   * part of its run, bounded by the time the run has left (`bim-source-sync`, P2-28).
+   */
+  setMaxBudgetWaitMs(ms: number): void {
+    this.http.setMaxBudgetWaitMs(ms);
+  }
+
   async listVersions(
     item: AutodeskVersionRef,
     options: ListVersionsOptions = {},
@@ -430,6 +438,7 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
     const seen = new Set<string>();
     const numbers = new Set<number>();
     let skippedInvalid = 0;
+    let attempts = 0;
     for (let page = 0; ; page += 1) {
       if (page >= MAX_PAGES_PER_LIST) {
         throw new AutodeskRequestError('item_versions', 'invalid_answer');
@@ -438,6 +447,7 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
         autodeskUrls.itemVersions(item.project.externalId, item.externalId, page, this.pageLimit),
         this.call('item_versions', options.signal, item.project.region),
       );
+      attempts += answer.attempts;
       if (!isListAnswer(answer.body)) {
         throw new AutodeskRequestError('item_versions', 'invalid_answer');
       }
@@ -453,7 +463,7 @@ export class AutodeskFormaConnector implements ModelSourceConnector {
       }
       if (!hasNextPage(answer.body)) break;
     }
-    return { versions, skippedInvalid };
+    return { versions, skippedInvalid, attempts };
   }
 
   /**
