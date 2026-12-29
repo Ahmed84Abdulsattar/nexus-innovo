@@ -235,10 +235,14 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
   /**
    * Files that name the folder to keep it out: this file, and the lint boundary test (a made-up `tools/…` path).
    * When P2-60's own CI workflow for the bench lives in `.github/`, it is listed here, alone, with that reason.
+   * infra/scripts/release-checks.test.mjs (P2-SYNC-MAIN): the ops test holds a copy of every allow-list of the
+   * secret scan (.gitleaks.toml), and one list names a test file of the bench (a made-up model id). It names the
+   * file to pin that list to it; it imports nothing from the folder, and the ops tests ship nowhere.
    */
   const KEEPERS = new Set([
     'packages/config/test/no-conversion.guard.test.ts',
     'packages/config/test/boundaries.test.ts',
+    'infra/scripts/release-checks.test.mjs',
   ]);
 
   it('the exception is one exact folder: a sibling path or a folder of the same name elsewhere still fails', () => {
