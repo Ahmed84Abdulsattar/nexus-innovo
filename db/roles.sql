@@ -345,7 +345,7 @@ GRANT INSERT (id, source_item_id, external_id, version_no, source_created_at, si
               has_derivative, derivative_state)
   ON bim.source_version TO nexus_worker;
 GRANT UPDATE (version_no, source_created_at, size_bytes, authoring_version, has_derivative, derivative_state,
-              missed_reads, retired_at, detail_read_at)
+              missed_reads, retired_at, detail_read_at, detail_tried_at)
   ON bim.source_version TO nexus_worker;
 GRANT INSERT (id, source_item_id, external_id, name, kind, dimension, first_seen_version_id, last_seen_version_id)
   ON bim.source_view TO nexus_worker;

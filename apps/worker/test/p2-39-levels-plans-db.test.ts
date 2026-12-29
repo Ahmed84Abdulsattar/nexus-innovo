@@ -10,7 +10,7 @@ import { createDatabase, type Database } from '@nexus/db';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { JobRunContext } from '../src/common/job-runner.js';
+import { JobCallTimeoutError, type JobRunContext } from '../src/common/job-runner.js';
 import type { BimSourceSyncStep } from '../src/jobs/bim-source-sync/bim-source-steps.js';
 import {
   runBimSourceSync,
@@ -105,17 +105,32 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     let memory: BimSourceSyncMemory;
     let summaries: LevelsPlansSummary[];
     let errors: unknown[];
+    /** True: the job may tell the connector to wait for budget room. */
+    let waits: boolean;
+    /** What a run has left of its time. */
+    let remaining: number;
 
     const rows = async <T extends pg.QueryResultRow>(sql: string, params: unknown[] = []) =>
       (await admin.query<T>(sql, params)).rows;
+    /**
+     * The context `isolatedJob` gives a run. Its `call` keeps the call's timeout on the test's clock, as the job
+     * runner does on the real one: a call during which the clock moved further than its timeout (10 s when none is
+     * given, the runner's default) rejects with the runner's timeout error.
+     */
     const context = (): JobRunContext => {
       const controller = new AbortController();
       return {
         signal: controller.signal,
         deadlineAt: clock + 3_000_000,
-        remainingMs: () => 3_000_000,
+        remainingMs: () => remaining,
         timedOut: false,
-        call: async (fn) => fn(controller.signal),
+        call: async (fn, options) => {
+          const started = clock;
+          const result = await fn(controller.signal);
+          const timeoutMs = options?.timeoutMs ?? 10_000;
+          if (clock - started > timeoutMs) throw new JobCallTimeoutError(timeoutMs);
+          return result;
+        },
       };
     };
     /** P2-50's place: here, every live .rvt file is tracked. */
@@ -136,7 +151,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       runBimSourceSync(
         {
           db,
-          source: { connector, ...(connector.budget ? { budget: connector.budget } : {}) },
+          source: {
+            connector,
+            ...(connector.budget ? { budget: connector.budget } : {}),
+            ...(waits ? { setBudgetWait: (ms: number) => connector.setMaxBudgetWaitMs(ms) } : {}),
+          },
           steps: {
             markTracked: trackRvt,
             afterVersions: [
@@ -291,6 +310,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       memory = { budgetRestored: false };
       summaries = [];
       errors = [];
+      waits = false;
+      remaining = 3_000_000;
     });
 
     it('the fixtures of this file keep the contract of readVersionDetail', async () => {
@@ -682,13 +703,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(await plans()).toEqual(linksBefore);
       expect(await versionState(v2)).toEqual([{ state: 'success', read: false }]);
 
-      // The next run reads the version again. This time the read is complete: what the version does not have is
-      // retired, and only now.
+      // L1: the version is not asked about at every run. Fifteen minutes later nothing is read.
       const whole = tower();
       whole.levels = whole.levels.slice(0, 4);
       tree.setDetail(v2, whole);
       nextTick();
-      const from = connector.calls.length;
+      let from = connector.calls.length;
+      await run();
+      expect(detailCalls(from)).toEqual([]);
+      expect(lastSummary()).toMatchObject({ due: 0 });
+
+      // A day later it is read again. This time the read is complete: what the version does not have is retired,
+      // and only now.
+      nextDay();
+      from = connector.calls.length;
       await run();
       expect(detailCalls(from)).toEqual(['manifest', 'derivative']);
       expect(lastSummary()).toMatchObject({ due: 1, complete: 1, partial: 0 });
@@ -763,7 +791,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const done = tower();
       done.levels.push({ guid: 'lvl-plant', name: 'Plant', elevation: 45 });
       tree.setDetail(v2, done);
+      // A read that failed is tried again a day later, not at the next run (L1).
       nextTick();
+      from = connector.calls.length;
+      await run();
+      expect(detailCalls(from)).toEqual([]);
+      nextDay();
       from = connector.calls.length;
       await run();
       expect(detailCalls(from)).toEqual(['manifest', 'derivative']);
@@ -864,6 +897,217 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         views: await views(m.file),
         plans: await plans(),
       }).toEqual(before);
+    });
+
+    it('H1: a converted version with no level data retires no level and no plan link, and is tried again later', async () => {
+      const m = model();
+      tree.setDetail(newest(m.file), tower());
+      await run();
+      await nexusLevels(m, ALL_LEVELS);
+      nextTick();
+      await run();
+      const good = { levels: await levels(m.file), plans: await plans() };
+      expect(good.plans.filter((p) => !p.retired)).toHaveLength(3);
+
+      // Version 2 is converted, lists the same views, and carries no level data at all (the read says "complete").
+      const noLevelData = detail({ views: tower().views, hasLevelData: false });
+      const v2 = tree.addVersion(m.file);
+      tree.setDetail(v2, noLevelData);
+      nextTick();
+      const outcome = await run();
+      expect(outcome.status).toBe('ok');
+      expect(lastSummary()).toMatchObject({ due: 1, complete: 0, partial: 1, plansRetired: 0 });
+      expect({ levels: await levels(m.file), plans: await plans() }).toEqual(good);
+      expect(await versionState(v2)).toEqual([{ state: 'success', read: false }]);
+
+      // Not asked again at the next run; asked again a day later, and still nothing is lost.
+      nextTick();
+      let from = connector.calls.length;
+      await run();
+      expect(detailCalls(from)).toEqual([]);
+      nextDay();
+      from = connector.calls.length;
+      await run();
+      expect(detailCalls(from)).toEqual(['manifest']);
+      expect({ levels: await levels(m.file), plans: await plans() }).toEqual(good);
+
+      // When the level data is there, the version is done.
+      tree.setDetail(v2, tower());
+      nextDay();
+      await run();
+      expect(lastSummary()).toMatchObject({ due: 1, complete: 1 });
+      expect(await versionState(v2)).toEqual([{ state: 'success', read: true }]);
+
+      // A file that never had a level (a drawing) is complete without level data.
+      const drawing = model('Sheets.rvt');
+      tree.setDetail(newest(drawing.file), noLevelData);
+      nextDay();
+      await run();
+      expect(await versionState(newest(drawing.file))).toEqual([{ state: 'success', read: true }]);
+      expect(await levels(drawing.file)).toEqual([]);
+      expect((await views(drawing.file)).filter((v) => !v.retired)).toHaveLength(5);
+    });
+
+    it('M1: a read may wait for budget room longer than 10 s; a wait that is too long is a cut, never a failure', async () => {
+      const files = [model('A.rvt'), model('B.rvt'), model('C.rvt')];
+      for (const m of files) tree.setDetail(newest(m.file), tower());
+      let slept = 0;
+      let overshoot = 0;
+      const tight = () =>
+        new SyntheticModelSourceConnector({
+          fixture: tree.fixture,
+          sourceSystem: SOURCE,
+          budget: new RequestBudget<SyntheticModelCallClass>({
+            classes: { ...LIMITS, manifest: { perMinute: 4 } },
+            share: 1,
+            now: () => clock,
+          }),
+          now: () => new Date(clock),
+          sleep: (ms: number): void => {
+            slept += ms;
+            clock += ms + overshoot;
+          },
+        });
+      // Two reads a minute (half of 4). The third file waits for the next minute inside its call: far longer than
+      // the runner's default of 10 s, and still not a failure.
+      connector = tight();
+      waits = true;
+      const first = await run();
+      expect(slept).toBeGreaterThan(10_000);
+      expect(slept).toBeLessThanOrEqual(60_000);
+      expect(lastSummary()).toMatchObject({ due: 3, complete: 3, failed: 0, cut: false });
+      expect(stepOf(first)).toMatchObject({ status: 'ok' });
+      expect(errors).toEqual([]);
+
+      // A run with 20 seconds left: the connector may not wait a minute, so it refuses at once. The step is cut.
+      for (const m of files) tree.setDetail(tree.addVersion(m.file), tower());
+      nextTick();
+      connector = tight();
+      memory = { budgetRestored: false };
+      remaining = 20_000;
+      slept = 0;
+      const short = await run();
+      expect(slept).toBe(0);
+      expect(stepOf(short)).toMatchObject({ status: 'cut' });
+      expect(lastSummary()).toMatchObject({ due: 3, complete: 2, failed: 0, cut: true });
+
+      // The wait takes far longer than the connector was allowed (the call times out while it waits for room):
+      // still a cut, the file is not counted as failed and is not put off for a day.
+      remaining = 3_000_000;
+      nextTick();
+      connector = tight();
+      memory = { budgetRestored: false };
+      for (const m of files) tree.setDetail(tree.addVersion(m.file), tower());
+      overshoot = 200_000;
+      const late = await run();
+      expect(stepOf(late)).toMatchObject({ status: 'cut' });
+      expect(lastSummary()).toMatchObject({ due: 3, complete: 2, failed: 0, cut: true });
+      expect(errors).toEqual([]);
+      overshoot = 0;
+      nextTick();
+      connector = tight();
+      memory = { budgetRestored: false };
+      await run();
+      expect(lastSummary()).toMatchObject({ due: 1, complete: 1, failed: 0 });
+    });
+
+    it('M2: rows of one file that the database refuses do not stop the files after it', async () => {
+      const files = [model('A.rvt'), model('B.rvt'), model('C.rvt')];
+      for (const m of files) tree.setDetail(newest(m.file), tower());
+      // The file that is read second lists a view with a dimension the catalogue does not take (a CHECK).
+      const order = await (async () => {
+        await run();
+        const ids = await rows<{ external_id: string }>(
+          `SELECT external_id FROM bim.source_item WHERE kind = 'file' ORDER BY id`,
+        );
+        return ids.map((r) => r.external_id);
+      })();
+      const second = order[1]!;
+      const bad = tower();
+      bad.views.push({ externalId: 'view-bad', name: 'Bad', dimension: '4d' as '2d' });
+      for (const file of order)
+        tree.setDetail(tree.addVersion(file), file === second ? bad : tower());
+      nextTick();
+      errors = [];
+      const outcome = await run();
+      expect(outcome.status).toBe('ok');
+      expect(stepOf(outcome)).toMatchObject({ status: 'ok' });
+      expect(lastSummary()).toMatchObject({ due: 3, complete: 2, failed: 1, cut: false });
+      expect(errors).toHaveLength(1);
+      // The files before and after it are done; the refused file keeps the rows of its last good version.
+      expect(
+        await rows(
+          `SELECT i.external_id AS file, v.detail_read_at IS NOT NULL AS read, v.detail_tried_at IS NOT NULL AS tried
+             FROM bim.source_item i
+             JOIN bim.source_version v ON v.source_item_id = i.id AND v.version_no = 2
+            ORDER BY i.id`,
+        ),
+      ).toEqual(order.map((file) => ({ file, read: file !== second, tried: file === second })));
+      expect((await views(second)).map((v) => v.view)).not.toContain('view-bad');
+      expect((await levels(second)).filter((l) => !l.retired)).toHaveLength(5);
+    });
+
+    it('L1: a version that was never tried goes before one that is due again, so a new version never waits behind a bad one', async () => {
+      const old = model('Old.rvt');
+      const partial = tower();
+      partial.invalidRows = 1;
+      partial.complete = false;
+      tree.setDetail(newest(old.file), partial);
+      await run();
+      expect(lastSummary()).toMatchObject({ due: 1, partial: 1 });
+
+      // A day later the old version is due again, and a new file has come. One read a minute is allowed.
+      const fresh = model('New.rvt');
+      tree.setDetail(newest(fresh.file), tower());
+      nextDay();
+      connector = new SyntheticModelSourceConnector({
+        fixture: tree.fixture,
+        sourceSystem: SOURCE,
+        budget: new RequestBudget<SyntheticModelCallClass>({
+          classes: { ...LIMITS, manifest: { perMinute: 2 } },
+          share: 1,
+          now: () => clock,
+        }),
+        now: () => new Date(clock),
+      });
+      memory = { budgetRestored: false };
+      const from = connector.calls.length;
+      await run();
+      expect(lastSummary()).toMatchObject({ due: 2, complete: 1, cut: true });
+      expect(connector.calls.slice(from).filter((c) => c.endpointClass === 'manifest')).toEqual([
+        { endpointClass: 'manifest', id: newest(fresh.file) },
+      ]);
+    });
+
+    it('L2: when the newest version is gone from the source, the version before it is read again and the catalogue follows it', async () => {
+      const m = model('Tower.rvt', 2);
+      const [v1] = (tree.fixture.versionsByItem[m.file]?.data ?? []).map((r) => r.id).sort();
+      const three = tower();
+      three.levels = three.levels.slice(0, 3);
+      three.planTies = three.planTies.slice(0, 2);
+      tree.setDetail(v1!, three);
+      tree.setDetail(newest(m.file), tower());
+      await run();
+      expect((await levels(m.file)).filter((l) => !l.retired)).toHaveLength(5);
+      expect(connector.calls.filter((c) => c.endpointClass === 'manifest')).toHaveLength(1);
+
+      // Version 2 is no longer listed (the setting retires after one complete list without it).
+      tree.removeNewestVersion(m.file);
+      nextTick();
+      const from = connector.calls.length;
+      await run();
+      expect(connector.calls.slice(from).filter((c) => c.endpointClass === 'manifest')).toEqual([
+        { endpointClass: 'manifest', id: v1 },
+      ]);
+      expect(lastSummary()).toMatchObject({ due: 1, complete: 1 });
+      const after = await levels(m.file);
+      expect(after.filter((l) => !l.retired).map((l) => l.name)).toEqual([
+        'B1',
+        'Level 00',
+        'Level 01',
+      ]);
+      expect(after.filter((l) => l.retired).map((l) => l.name)).toEqual(['Level 02', 'Roof']);
+      expect(await versionState(v1!)).toEqual([{ state: 'success', read: true }]);
     });
 
     it('linkFloorPlans is the seam for P2-50: in its own transaction, for one file, with no request', async () => {

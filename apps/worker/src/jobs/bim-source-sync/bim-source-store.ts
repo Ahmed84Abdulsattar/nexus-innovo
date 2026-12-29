@@ -137,7 +137,7 @@ async function retireBelowItems(
   const ids = [...itemIds];
   // detail_read_at goes too: when the file comes back, the step of P2-39 reads its newest version again and makes
   // the views, levels and plan links live again (review N5).
-  await sql`UPDATE bim.source_version SET retired_at = ${at}::timestamptz, detail_read_at = NULL
+  await sql`UPDATE bim.source_version SET retired_at = ${at}::timestamptz, detail_read_at = NULL, detail_tried_at = NULL
               WHERE source_item_id = ANY(${ids}::uuid[]) AND retired_at IS NULL`.execute(trx);
   await sql`UPDATE bim.source_view SET retired_at = ${at}::timestamptz
               WHERE source_item_id = ANY(${ids}::uuid[]) AND retired_at IS NULL`.execute(trx);
@@ -584,6 +584,16 @@ export class BimSourceStore {
              AND NOT (id = ANY(${[...miss.seenIds]}::uuid[]))
           RETURNING retired_at IS NOT NULL AS retired`.execute(trx);
         retired = result.rows.filter((r) => r.retired).length;
+        if (retired > 0) {
+          // A version is gone, so another one is the newest now, and the views and levels in the catalogue may be
+          // those of the version that left. Every version of the file is "not read" again: the step of P2-39
+          // reads the newest one at once (review L2). A version that is listed again later is read again too.
+          await sql`UPDATE bim.source_version SET detail_read_at = NULL, detail_tried_at = NULL
+                     WHERE source_item_id = ${sourceItemId}
+                       AND (detail_read_at IS NOT NULL OR detail_tried_at IS NOT NULL)`.execute(
+            trx,
+          );
+        }
       }
       if (latestVersionNo !== undefined) {
         await trx

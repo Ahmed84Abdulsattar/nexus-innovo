@@ -97,6 +97,7 @@ export type BimSourceVersionWorkerUpdate = Pick<
   | 'missed_reads'
   | 'retired_at'
   | 'detail_read_at'
+  | 'detail_tried_at'
 >;
 
 /** A sheet or a view. `kind` is null when the source does not say which: it is never guessed from a name. */

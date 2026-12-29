@@ -92,7 +92,7 @@ const EXPECTED_GRANTS = [
     who: 'nexus_worker bim.source_version', sel: true, whole_table: false, del: false,
     insert_cols: 'id source_item_id external_id version_no source_created_at size_bytes authoring_version has_derivative derivative_state',
     // detail_read_at and plan_view_id (below): migration 0033_bim_source_detail (P2-39), tested below.
-    update_cols: 'version_no source_created_at size_bytes authoring_version has_derivative derivative_state missed_reads retired_at detail_read_at',
+    update_cols: 'version_no source_created_at size_bytes authoring_version has_derivative derivative_state missed_reads retired_at detail_read_at detail_tried_at',
   },
   {
     who: 'nexus_worker bim.source_view', sel: true, whole_table: false, del: false,
@@ -685,7 +685,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
     for (const c of [worker, entraWorker]) {
       await c.query(`UPDATE bim.source_version SET detail_read_at = now() WHERE id = $1`, [a.v]);
       await c.query(`UPDATE bim.source_level SET plan_view_id = $2 WHERE id = $1`, [lvl, a.view]);
-      await c.query(`UPDATE bim.source_version SET detail_read_at = NULL WHERE id = $1`, [a.v]);
+      await c.query(`UPDATE bim.source_version SET detail_read_at = NULL, detail_tried_at = now() WHERE id = $1`, [a.v]);
     }
     // A view of ANOTHER file is never a level's plan (the key carries the file).
     await expect(worker.query(`UPDATE bim.source_level SET plan_view_id = $2 WHERE id = $1`, [lvl, b.view])).rejects.toMatchObject({
@@ -704,6 +704,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
     // The API writes neither column, and does not read bim.source_level at all.
     for (const c of [api, entraApi]) {
       await expect(c.query(`UPDATE bim.source_version SET detail_read_at = now() WHERE id = $1`, [a.v])).rejects.toMatchObject({ code: '42501' });
+      await expect(c.query(`UPDATE bim.source_version SET detail_tried_at = now() WHERE id = $1`, [a.v])).rejects.toMatchObject({ code: '42501' });
       await expect(c.query(`UPDATE bim.source_level SET plan_view_id = NULL WHERE id = $1`, [lvl])).rejects.toMatchObject({ code: '42501' });
       await expect(c.query(`SELECT plan_view_id FROM bim.source_level`)).rejects.toMatchObject({ code: '42501' });
     }
