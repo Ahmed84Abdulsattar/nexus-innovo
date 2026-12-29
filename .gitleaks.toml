@@ -15,9 +15,13 @@ title = "Nexus secret scan"
 [extend]
 useDefault = true
 
+# infra/scripts/release-checks.test.mjs parses this file and compares the whole of it with its copy there
+# (GITLEAKS_CONFIG): every rule, setting and list. A change here fails that test until the copy says the same, in
+# the same pull request, so a reviewer sees both. Keep the plain form the test reads: no `#` behind a setting or
+# inside a list, no character codes.
+#
 # Allow-lists by value (first runs of the scans, 2026-12-28). Each one names its rule, its files AND the exact
-# made-up value: another value in the same file is still a finding. infra/scripts/release-checks.test.mjs holds
-# a copy of every list, so a new or changed list fails there until a reviewer has seen both.
+# made-up value: another value in the same file is still a finding.
 [[allowlists]]
 description = "One made-up JWT (RS256, sub 1234567890, the word 'signature') in tests that check a token is never logged or stored"
 targetRules = ["jwt"]
@@ -161,10 +165,12 @@ keywords = ["postgres", "mysql", "mongodb", "redis", "amqp"]
   description = "A made-up test password in one commit of db/test/entra-url-cases.json, since replaced by <password>"
   commits = ["5d67cd8ba129cf19ff71218776a2b40907563eee"]
 
-  # `p{1}` is `p`: written so, the line below is not itself a database address with a password.
+  # The whole line, from its start to its end: `NAME: address` and nothing else, so a second address on the same
+  # line is still a finding. `p{1}` is `p`: written so, the line below is not itself a database address with a
+  # password.
   [[rules.allowlists]]
   description = "The throw-away PostgreSQL container of the CI job; it protects nothing. In ci.yml only: the same line in another file is a finding"
   condition = "AND"
   paths = ['''^\.github/workflows/ci\.yml$''']
   regexTarget = "line"
-  regexes = ['''postgres://postgres:p{1}ostgres@localhost:5432/''']
+  regexes = ['''^\s+[A-Z_]+: postgres://postgres:p{1}ostgres@localhost:5432/\w+\s*$''']

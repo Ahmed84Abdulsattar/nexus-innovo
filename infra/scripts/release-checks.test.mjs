@@ -6,6 +6,8 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { parse as parseToml } from 'smol-toml';
+import { parse as parseYaml } from 'yaml';
 import { fillConfig } from './fill-web-config.mjs';
 import {
   checkImages,
@@ -403,14 +405,14 @@ test('M2: every action is pinned, and so is every container', () => {
 });
 
 test('L5: the DATOMS token rules find a written token and leave the code alone', () => {
-  const read = (file) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+  const read = readRepo;
   // Go syntax to JavaScript: (?i) becomes the flag, (?P<name> becomes (?<name>.
   const js = (go) => new RegExp(go.replace('(?i)', '').replaceAll('(?P<', '(?<'), 'i');
-  const gitleaks = /id = "nexus-datoms-token"[^]*?regex = '''(.+)'''/.exec(read('.gitleaks.toml'));
+  const gitleaks = parseConfig(read('.gitleaks.toml')).rules.find((rule) => rule.id === 'nexus-datoms-token');
   const trivy = [...read('.github/trivy-secret.yaml').matchAll(/^ {4}regex: '(.+)'$/gm)];
   assert.equal(trivy.length, 2);
   const image = trivy.map(([, go]) => js(go.replaceAll("''", "'")));
-  const rules = { repository: [js(gitleaks[1])], image };
+  const rules = { repository: [js(gitleaks.regex)], image };
   // Made up here, so that no token-like text is written in this file.
   const value = 'Zx9'.repeat(8);
   const written = [
@@ -436,126 +438,409 @@ test('L5: the DATOMS token rules find a written token and leave the code alone',
   const deploy = read('.github/workflows/deploy-dev.yml');
   const step = /- name: Scan for secrets\n([^]*?)\n {6}- /.exec(deploy)[1];
   assert.ok(step.includes('--secret-config /trivy-secret.yaml') && !step.includes('--severity'));
-  checkSecretScans(read('.github/workflows/ci.yml'), read('.github/workflows/weekly-scan.yml'));
+  checkSecretScans([read('.github/workflows/ci.yml'), read('.github/workflows/weekly-scan.yml')]);
   checkDailyGate(read('.github/workflows/weekly-scan.yml'));
-  checkValueAllowLists(read('.gitleaks.toml'));
+  checkGitleaksConfig(read('.gitleaks.toml'));
 });
 
-/** The text of one job of a workflow: from its name to the next job, or to the comment above the next job. */
-function jobOf(text, name, file) {
-  const from = text.indexOf(`\n  ${name}:\n`);
-  assert.ok(from >= 0, `${file}: no job ${name}`);
-  const next = /\n {2}[\w-]+:\n|\n {2}#/.exec(text.slice(from + 1));
-  return text.slice(from, next ? from + 1 + next.index : undefined);
+/*
+ * P1-GITLEAKS-PIN: the secret scan is read as data, not as text.
+ *
+ * .gitleaks.toml is parsed (smol-toml) and must be GITLEAKS_CONFIG below, every rule, every setting and every
+ * allow-list. ci.yml and weekly-scan.yml are parsed (yaml) and their jobs `secrets` must be the objects of
+ * secretJobs(), with the top level of each file pinned too. So a comment, an indent or a quote that a reader
+ * of the text would miss changes the data, and the data is compared whole. A scan is changed on purpose by
+ * changing the file and its copy here in one pull request: the reviewer sees both.
+ *
+ * The text of .gitleaks.toml is also read line by line (checkConfigText), in case gitleaks's own TOML reader
+ * reads a line in another way than smol-toml: no character codes, no `#` behind a setting or inside a list.
+ */
+
+/** A file of the repository, as text. */
+function readRepo(file) {
+  return readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+}
+
+/** A deep copy made of plain objects and arrays, so that deepStrictEqual compares data, not the parser's types. */
+function plain(value) {
+  if (Array.isArray(value)) return value.map(plain);
+  if (value !== null && typeof value === 'object' && !(value instanceof Date)) {
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, plain(inner)]));
+  }
+  return value;
+}
+
+/** assert.deepStrictEqual, whose message starts with `label` and keeps the difference behind it. */
+function same(actual, expected, label) {
+  try {
+    assert.deepStrictEqual(actual, expected);
+  } catch (error) {
+    throw new assert.AssertionError({ message: `${label}\n${error.message}`, actual, expected, operator: 'deepStrictEqual' });
+  }
+}
+
+function parseConfig(toml) {
+  try {
+    return plain(parseToml(toml));
+  } catch (error) {
+    assert.fail(`.gitleaks.toml does not parse: ${error.message.split('\n')[0]}`);
+  }
+}
+
+/** YAML 1.2 as GitHub reads it: a key twice is an error, `<<` is a plain key, `on` is a text. */
+function parseWorkflow(text, file) {
+  let workflow;
+  try {
+    workflow = plain(parseYaml(text));
+  } catch (error) {
+    assert.fail(`${file} does not parse: ${error.message.split('\n')[0]}`);
+  }
+  assert.ok(workflow !== null && typeof workflow === 'object' && !Array.isArray(workflow), `${file}: not a mapping`);
+  return workflow;
+}
+
+// The copy of .gitleaks.toml. Values are written as in the file (`[-]`, an empty group, `p{1}`), so that this
+// file holds no long text that a rule would find; the JWT is put together from its three parts.
+const BT = '`';
+const JWT = ['^eyJhbGciOiJSUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', '(?:c2lnbmF0dXJl)+$'].join(String.raw`\.`);
+const exact = (path) => `^${path.replaceAll('.', String.raw`\.`)}$`;
+/** The login of the throw-away CI database, as the whole line `NAME: address` and nothing else on it. */
+const CI_DATABASE_LINE = String.raw`^\s+[A-Z_]+: postgres://postgres:p{1}ostgres@localhost:5432/\w+\s*$`;
+/** An allow-list by value: one rule, its exact files AND its exact made-up values. */
+const valueList = (description, rule, paths, regexes) => ({
+  description,
+  targetRules: [rule],
+  condition: 'AND',
+  paths: paths.map(exact),
+  regexes,
+});
+const GITLEAKS_CONFIG = {
+  title: 'Nexus secret scan',
+  // The rules of gitleaks itself, all of them: no disabledRules, no other file to extend.
+  extend: { useDefault: true },
+  allowlists: [
+    valueList(
+      "One made-up JWT (RS256, sub 1234567890, the word 'signature') in tests that check a token is never logged or stored",
+      'jwt',
+      [
+        'apps/api/test/admin-integrations-db.test.ts',
+        'apps/api/test/audit-db.test.ts',
+        'apps/api/test/audit-sanitize.test.ts',
+        'apps/api/test/audit-sanitize-review.test.ts',
+        'packages/connectors/core/test/safe-error-codes.test.ts',
+        'packages/datoms-client/test/safe-text-codes.test.ts',
+      ],
+      [JWT],
+    ),
+    valueList(
+      'Public ids of two built-in Azure roles (Key Vault Secrets User, Key Vault Secrets Officer); not secrets',
+      'generic-api-key',
+      ['infra/modules/keyVault.bicep', 'infra/modules/keyVaultSecretReaders.bicep'],
+      ['^4633458b-17de-408a-b874-0445c86b69e6$', '^b86a8fe4-44ce-4948-aee5-eccb2c155cd7$'],
+    ),
+    valueList('A placeholder ArcGIS key in one web test', 'generic-api-key', ['apps/web/test/map-config-qa.test.tsx'], [
+      '^qa-placeholder-key-0123456789$',
+    ]),
+    valueList(
+      'The made-up TICKET_SECRET of the API unit tests (P2-06)',
+      'nexus-high-entropy-key',
+      ['apps/api/test/helpers/auth.ts'],
+      ['^test-only-ticket-secret[-]0123456789[-]abcdefghij$'],
+    ),
+    valueList(
+      'Two made-up ticket secrets in one API config test (P2-06)',
+      'nexus-high-entropy-key',
+      ['apps/api/test/ticket-blob-config.test.ts'],
+      ['^config-test-secret[-]0123456789[-]ABCDEFGHIJKLMN$', '^config-test-previous[-]0123456789[-]abcdefghijkl$'],
+    ),
+    valueList(
+      'A made-up token in the address of a host that cannot exist (source.invalid); the test checks it is cleaned from the error text (P2-04)',
+      'generic-api-key',
+      ['apps/worker/test/p2-04-job-runner.test.ts'],
+      ['^abc123456789$'],
+    ),
+    valueList(
+      'A made-up Autodesk model id (base64 of urn:adsk.wipprod:fs.file:vf.abc?version=1) in one test of the model bench (P2-60); an id, not a key',
+      'nexus-high-entropy-key',
+      ['tools/model-bench/test/aps-hardening.test.ts'],
+      ['^dXJuOmFkc2sud2lwcHJvZDpmcy5(?:)maWxlOnZmLmFiYz92ZXJzaW9uPTE$'],
+    ),
+  ],
+  // Four rules of Nexus. Their ids start with `nexus-`: a rule with the id of a gitleaks rule would replace it.
+  rules: [
+    {
+      id: 'nexus-datoms-token',
+      description: 'A value is written next to the name of the DATOMS token',
+      regex: String.raw`(?i)datoms[\w.-]{0,20}(?:token|key|secret)["'${BT}]?\s*[:=]\s*["'${BT}]?([A-Za-z0-9+/_=.~:-]{16,})`,
+      secretGroup: 1,
+      entropy: 3,
+      keywords: ['datoms'],
+    },
+    {
+      id: 'nexus-bearer-token',
+      description: 'A token is written after the word Bearer',
+      regex: String.raw`(?i)\bbearer\s+([A-Za-z0-9+/_=.~-]{20,})`,
+      secretGroup: 1,
+      entropy: 3.5,
+      keywords: ['bearer'],
+      allowlists: [{ description: 'A made-up token in one API test', paths: [exact('apps/api/test/qa-di-03-create.test.ts')] }],
+    },
+    {
+      id: 'nexus-high-entropy-key',
+      description: 'A long random text that looks like a key',
+      regex: String.raw`(?:^|[^A-Za-z0-9+/_-])([A-Za-z0-9+_-]{32,})={0,2}(?:$|[^A-Za-z0-9+/_-])`,
+      secretGroup: 1,
+      entropy: 4.5,
+      allowlists: [
+        {
+          description: 'Package checksums of the lockfile, and a made-up id in one API test',
+          paths: [exact('pnpm-lock.yaml'), exact('apps/api/test/qa-di-02-data-issue-db.test.ts')],
+        },
+      ],
+    },
+    {
+      id: 'nexus-database-url-password',
+      description: 'A database address holds a password',
+      regex: String.raw`(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?)://[^\s:@/"'${BT}]+:([^\s@/"'${BT}$<{]{3,})@`,
+      secretGroup: 1,
+      keywords: ['postgres', 'mysql', 'mongodb', 'redis', 'amqp'],
+      allowlists: [
+        {
+          description: 'Made-up passwords in these test files, which check that a password is never logged',
+          paths: [
+            'apps/api/test/audit-db.test.ts',
+            'apps/api/test/audit-sanitize.test.ts',
+            'apps/api/test/config.test.ts',
+            'apps/api/test/database-sign-in-log.test.ts',
+            'apps/api/test/offline.test.ts',
+            'apps/api/test/startup-error.test.ts',
+            'apps/web/test/e2e-api-db-guard.test.ts',
+            'apps/worker/test/database-sign-in-log.test.ts',
+            'apps/worker/test/security-review.test.ts',
+            'apps/worker/test/worker.test.ts',
+            'db/test/entra-auth.test.ts',
+            'db/test/urls.test.ts',
+            'infra/scripts/release.test.mjs',
+          ].map(exact),
+        },
+        {
+          description: 'A made-up test password in one commit of db/test/entra-url-cases.json, since replaced by <password>',
+          commits: ['5d67cd8ba129cf19ff71218776a2b40907563eee'],
+        },
+        {
+          description:
+            'The throw-away PostgreSQL container of the CI job; it protects nothing. In ci.yml only: the same line in another file is a finding',
+          condition: 'AND',
+          paths: [exact('.github/workflows/ci.yml')],
+          regexTarget: 'line',
+          regexes: [CI_DATABASE_LINE],
+        },
+      ],
+    },
+  ],
+};
+
+/**
+ * The text of .gitleaks.toml, line by line, in the plain form that every TOML reader reads the same way:
+ *  - no `\u`, `\U` or `\x` anywhere, so no name and no value is spelled with character codes;
+ *  - a line is blank, a whole-line comment, a known header, or `name = value` with a bare name and a plain value
+ *    (a text without escapes, a number, true or false, or a list of texts), with no `#` behind it;
+ *  - a list over several lines holds one text per line, and no comment and no blank line (so no `# ]`).
+ */
+function checkConfigText(toml) {
+  const where = (index) => `.gitleaks.toml text, line ${index + 1}`;
+  assert.doesNotMatch(toml, /\\[uUx]/, '.gitleaks.toml text: a character written as a code');
+  const text = String.raw`(?:"[^"\\]*"|'''[^'\n]*''')`;
+  const header = /^(?:\[extend\]|\[\[rules\]\]|\[\[allowlists\]\]| {2}\[\[rules\.allowlists\]\])$/;
+  const setting = new RegExp(String.raw`^(?: {2})?[A-Za-z]+ = (?:${text}|'''.*'''|\[${text}(?:, ${text})*\]|\d+(?:\.\d+)?|true|false)$`);
+  const opens = /^(?: {2})?[A-Za-z]+ = \[$/;
+  const item = /^(?: {2}){1,2}'''[^'\n]*''',$/;
+  const closes = /^(?: {2})?\]$/;
+  let open = -1;
+  toml.split('\n').forEach((line, index) => {
+    if (open >= 0) {
+      if (closes.test(line)) open = -1;
+      else assert.match(line, item, `${where(index)}: inside a list, only one text per line, no comment and no blank line`);
+    } else if (opens.test(line)) {
+      open = index;
+    } else if (line !== '' && !/^\s*#/.test(line)) {
+      assert.ok(!line.includes('#'), `${where(index)}: a # on a setting line`);
+      assert.ok(header.test(line) || setting.test(line), `${where(index)}: not a known header and not a plain setting`);
+    }
+  });
+  assert.equal(open, -1, `.gitleaks.toml text: the list of line ${open + 1} is not closed`);
+}
+
+/** The whole parsed config is GITLEAKS_CONFIG: every rule, every setting, every allow-list, nothing more. */
+function checkConfigData(config) {
+  same(config, GITLEAKS_CONFIG, '.gitleaks.toml is not GITLEAKS_CONFIG in infra/scripts/release-checks.test.mjs');
+}
+
+function checkGitleaksConfig(toml) {
+  checkConfigText(toml);
+  checkConfigData(parseConfig(toml));
+}
+
+/** Every `actions/checkout` step of a parsed workflow. */
+const checkoutsOf = (workflow) =>
+  Object.values(workflow?.jobs ?? {})
+    .flatMap((job) => (Array.isArray(job?.steps) ? job.steps : []))
+    .filter((step) => typeof step?.uses === 'string' && /^actions\/checkout@/i.test(step.uses));
+
+const GITLEAKS_FLAGS = '--config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1';
+const DOCKER = 'docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo';
+const SAFE_DIRECTORY = '--env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/repo';
+// `--text`: git shows every file as text, also one that a .gitattributes marks `-diff` or `binary`.
+const HISTORY_LOG = '--log-opts "--full-history --text HEAD"';
+const EVERY_REF_LOG = '--log-opts "--full-history --text --all"';
+
+/**
+ * The two jobs `secrets`, as parsed: ci.yml reads the whole history of the commit under test, then the files of
+ * its tree; weekly-scan.yml reads every branch and tag. Each call prints file, line and rule and never the value
+ * (--verbose --redact), is deaf to `gitleaks:allow` in a file (--ignore-gitleaks-allow) and fails on a finding.
+ * Every step runs in bash (-eo pipefail). No `if`, no `continue-on-error`, no `env`, no `defaults`, no other
+ * timeout. The two pins that Renovate moves (the checkout commit and the gitleaks image) are read from the files
+ * and must be the same everywhere.
+ */
+function secretJobs(checkout, image) {
+  const checkoutStep = { uses: checkout, with: { 'fetch-depth': 0, 'persist-credentials': false } };
+  const scan = (name, ...words) => ({ name, shell: 'bash', run: words.join(' ') });
+  return {
+    ci: {
+      'runs-on': 'ubuntu-latest',
+      'timeout-minutes': 10,
+      steps: [
+        checkoutStep,
+        scan('Secret scan of the whole history (gitleaks)', DOCKER, SAFE_DIRECTORY, image, `git ${GITLEAKS_FLAGS}`, `${HISTORY_LOG} /repo`),
+        scan('Secret scan of the checked-out files (gitleaks)', DOCKER, image, `dir ${GITLEAKS_FLAGS} .`),
+      ],
+    },
+    weekly: {
+      'runs-on': 'ubuntu-latest',
+      'timeout-minutes': 10,
+      permissions: { contents: 'read' },
+      steps: [
+        checkoutStep,
+        scan('Secret scan of every branch and tag (gitleaks)', DOCKER, SAFE_DIRECTORY, image, `git ${GITLEAKS_FLAGS}`, `${EVERY_REF_LOG} /repo`),
+      ],
+    },
+  };
 }
 
 /**
- * gitleaks, three calls, each with file, line and rule in the log and never the value (--verbose --redact), and
- * each deaf to a `gitleaks:allow` comment in a file (--ignore-gitleaks-allow): only .gitleaks.toml allows a value.
- *  - ci.yml: the whole history of the commit under test (full-history, HEAD), and the files of its tree;
- *  - weekly-scan.yml: every branch and tag (full-history, --all).
- * Nothing narrows them (no --since, no range), and each job fetches the whole history itself.
+ * The top level of each file, except its jobs. No workflow-level `env` (BASH_ENV, PATH, DOCKER_HOST reach every
+ * step) and no `defaults` (a shell for every step). ci.yml runs on every pull request and every push to main;
+ * the job `secrets` of ci.yml takes the permissions of the file.
  */
-function checkSecretScans(ciText, weeklyText) {
-  const flags = '--config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1';
-  const ci = jobOf(ciText, 'secrets', 'ci.yml');
-  // The whole job, word for word (review M3): its settings, its checkout and its gitleaks steps. So a global flag,
-  // one more --volume, a pipe behind the call, an `if:`, `continue-on-error` or `env:` on a step or on the job, or
-  // a step without `shell: bash` (which gives -eo pipefail) fails here until the copy says the same. Only the
-  // comment lines between the steps are left out, and the two pins that Renovate moves are read from the file.
-  const docker = 'docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo';
-  const safe = '--env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/repo';
-  const expected = (job, permissions, steps) => {
-    const image = /zricethezav\/gitleaks:v[\d.]+@sha256:[0-9a-f]{64}/.exec(job)?.[0];
-    const checkout = /actions\/checkout@[0-9a-f]{40} # v[\d.]+/.exec(job)?.[0];
-    return [
-      '',
-      '  secrets:',
-      '    runs-on: ubuntu-latest',
-      '    timeout-minutes: 10',
-      ...permissions,
-      '    steps:',
-      `      - uses: ${checkout}`,
-      '        with:',
-      '          fetch-depth: 0',
-      '          persist-credentials: false',
-      ...steps.flatMap(([name, ...lines]) => [
-        `      - name: ${name}`,
-        '        shell: bash',
-        '        run: >-',
-        ...lines.map((line) => `          ${line === 'IMAGE' ? image : line}`),
-      ]),
-      '',
-    ].join('\n');
-  };
-  const withoutStepComments = (job) => job.replace(/^ {6}#.*\n/gm, '');
-  assert.equal(
-    withoutStepComments(ci),
-    expected(ci, [], [
-      ['Secret scan of the whole history (gitleaks)', docker, safe, 'IMAGE', `git ${flags}`, '--log-opts "--full-history HEAD" /repo'],
-      ['Secret scan of the checked-out files (gitleaks)', docker, 'IMAGE', `dir ${flags} .`],
-    ]),
-    'ci.yml: the job secrets is not its copy in this file',
-  );
-  const weekly = jobOf(weeklyText, 'secrets', 'weekly-scan.yml');
-  assert.equal(
-    withoutStepComments(weekly),
-    expected(weekly, ['    permissions:', '      contents: read'], [
-      ['Secret scan of every branch and tag (gitleaks)', docker, safe, 'IMAGE', `git ${flags}`, '--log-opts "--full-history --all" /repo'],
-    ]),
-    'weekly-scan.yml: the job secrets is not its copy in this file',
-  );
-  for (const [file, job, whole] of [
-    ['ci.yml', ci, ciText],
-    ['weekly-scan.yml', weekly, weeklyText],
-  ]) {
-    // Review M2: nothing that lets a file or a size decide what is read (.gitleaksignore, a baseline, a size limit).
-    assert.doesNotMatch(job, /--gitleaks-ignore-path|--baseline-path|--max-target-megabytes|(^|\s)-[ib](\s|=|$)/m, file);
-    // No default for every step of the file that could replace the shell of these steps.
-    assert.doesNotMatch(whole, /^defaults:/m, `${file}: defaults`);
+const WORKFLOW_TOP = {
+  'ci.yml': {
+    keys: ['concurrency', 'jobs', 'name', 'on', 'permissions'],
+    pinned: {
+      name: 'ci',
+      on: { pull_request: null, push: { branches: ['main'] }, workflow_dispatch: null, schedule: [{ cron: '0 2 * * 0' }] },
+      permissions: { contents: 'read' },
+    },
+  },
+  'weekly-scan.yml': {
+    keys: ['concurrency', 'jobs', 'name', 'on', 'permissions'],
+    pinned: {
+      name: 'weekly-scan',
+      on: { schedule: [{ cron: '17 3 * * 1' }, { cron: '47 2 * * *' }], workflow_dispatch: null },
+      permissions: {},
+      concurrency: { group: 'weekly-scan', 'cancel-in-progress': false },
+    },
+  },
+};
+const GITLEAKS_IMAGE = /^zricethezav\/gitleaks:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$/;
+const REFUSED_FLAGS = /--gitleaks-ignore-path|--baseline-path|--max-target-megabytes|--since|--max-count|--no-git|--enable-rule|(^|\s)-[ib](\s|=|$)/;
+
+/**
+ * Fails unless ci.yml and weekly-scan.yml (texts) run the secret scan as pinned. The named checks come first, so
+ * that a refused change says why; the exact comparison of the whole job comes last and catches the rest.
+ */
+function checkSecretScans([ciText, weeklyText]) {
+  const files = { 'ci.yml': parseWorkflow(ciText, 'ci.yml'), 'weekly-scan.yml': parseWorkflow(weeklyText, 'weekly-scan.yml') };
+  for (const [file, workflow] of Object.entries(files)) {
+    for (const key of ['env', 'defaults']) assert.ok(!Object.hasOwn(workflow, key), `${file}: a workflow-level ${key}`);
+    same(Object.keys(workflow).sort(), WORKFLOW_TOP[file].keys, `${file}: the top-level keys`);
+    for (const [key, value] of Object.entries(WORKFLOW_TOP[file].pinned)) same(workflow[key], value, `${file}: the top-level ${key}`);
   }
-  assert.ok(ci.includes(`git ${flags}\n          --log-opts "--full-history HEAD" /repo\n`), 'ci.yml: the history scan');
-  assert.ok(ci.includes(`dir ${flags} .\n`), 'ci.yml: the scan of the files');
-  const all = jobOf(weeklyText, 'secrets', 'weekly-scan.yml');
-  assert.ok(all.includes(`git ${flags}\n          --log-opts "--full-history --all" /repo\n`), 'weekly-scan.yml');
-  for (const [file, text, whole, calls] of [
-    ['ci.yml', ci, ciText, 2],
-    ['weekly-scan.yml', all, weeklyText, 1],
-  ]) {
-    assert.match(text, /^ {10}fetch-depth: 0$/m, `${file}: the secrets job does not fetch the whole history`);
-    assert.equal(text.split('gitleaks:v').length - 1, calls, `${file}: gitleaks calls in the secrets job`);
-    assert.equal(text.split(flags).length - 1, calls, `${file}: a gitleaks call without the pinned flags`);
-    // Outside its secrets job the file runs no gitleaks and sets no log options.
-    assert.equal(whole.split('gitleaks:v').length - 1, calls, `${file}: gitleaks outside the secrets job`);
-    assert.equal(whole.split('--log-opts').length - 1, 1, `${file}: --log-opts`);
-    assert.doesNotMatch(text, /--since|--max-count|--no-git|--baseline|--enable-rule|continue-on-error|\|\| true/, file);
+
+  // One checkout commit in both files, and no checkout keeps the token in .git/config.
+  const checkouts = Object.values(files).flatMap(checkoutsOf);
+  const checkout = checkouts[0]?.uses ?? '';
+  assert.match(checkout, /^actions\/checkout@[0-9a-f]{40}$/, 'the checkout is not pinned to a commit');
+  for (const step of checkouts) {
+    assert.equal(step.uses, checkout, 'a checkout with another SHA');
+    assert.equal(step.with?.['persist-credentials'], false, `${step.uses}: persist-credentials is not false`);
   }
-  // The scan of every branch runs on every trigger of the file.
-  assert.doesNotMatch(all, /^ {4}if:/m, 'the job secrets of weekly-scan.yml runs on every trigger');
+  // One gitleaks image, read from the history scan of ci.yml; the copy below needs it in all three calls.
+  const historyRun = [files['ci.yml'].jobs?.secrets?.steps ?? []].flat().find((step) => step?.run?.includes?.(' git --config '))?.run;
+  const image = / (\S+gitleaks\S*) git /.exec(historyRun ?? '')?.[1] ?? '';
+  assert.match(image, GITLEAKS_IMAGE, 'ci.yml: no pinned gitleaks image in the history scan');
+
+  const expected = secretJobs(checkout, image);
+  for (const [file, name, logOpts] of [
+    ['ci.yml', 'ci', HISTORY_LOG],
+    ['weekly-scan.yml', 'weekly', EVERY_REF_LOG],
+  ]) {
+    const job = files[file].jobs?.secrets;
+    assert.ok(job && typeof job === 'object', `${file}: no job secrets`);
+    for (const key of ['if', 'continue-on-error', 'env', 'defaults', 'container', 'strategy', 'needs']) {
+      assert.ok(!Object.hasOwn(job, key), `${file}: the job secrets has ${key}`);
+    }
+    assert.equal(job['timeout-minutes'], 10, `${file}: the timeout of the job secrets`);
+    const steps = Array.isArray(job.steps) ? job.steps : [];
+    for (const step of steps) {
+      for (const key of ['if', 'continue-on-error', 'env', 'timeout-minutes', 'working-directory']) {
+        assert.ok(!Object.hasOwn(step ?? {}, key), `${file}: a step of the job secrets has ${key}`);
+      }
+    }
+    // The gitleaks calls; another step is refused by the exact comparison below.
+    const runs = steps.map((step) => step?.run).filter((run) => typeof run === 'string' && run.includes('gitleaks:'));
+    for (const run of runs) {
+      assert.doesNotMatch(run, REFUSED_FLAGS, `${file}: a refused flag`);
+      assert.ok(run.includes('--ignore-gitleaks-allow'), `${file}: a scan without --ignore-gitleaks-allow`);
+      assert.ok(run.includes('--verbose --redact'), `${file}: a scan without --verbose --redact`);
+      assert.ok(run.includes(GITLEAKS_FLAGS), `${file}: a scan without the pinned flags`);
+    }
+    const history = runs.filter((run) => run.includes(' git --config '));
+    assert.equal(history.length, 1, `${file}: one scan of the history`);
+    assert.match(history[0], /--log-opts "[^"]*--text[^"]*"/, `${file}: the history scan without --text`);
+    assert.ok(history[0].includes(logOpts), `${file}: the log options of the history scan`);
+    same(job, expected[name], `${file}: the job secrets is not its copy in infra/scripts/release-checks.test.mjs`);
+  }
+
+  // Outside its job `secrets` a file runs no gitleaks and sets no log options.
+  for (const [file, text, calls] of [
+    ['ci.yml', ciText, 2],
+    ['weekly-scan.yml', weeklyText, 1],
+  ]) {
+    assert.equal(text.split('gitleaks:v').length - 1, calls, `${file}: gitleaks outside the job secrets`);
+    assert.equal(text.split('--log-opts').length - 1, 1, `${file}: --log-opts outside the job secrets`);
+  }
 }
 
 /**
  * weekly-scan.yml has two schedules. The daily one is for the job `secrets` alone: `audit` and `records` say so
- * themselves, and `images` runs only after `records`. Without these lines the audit and the image scan would
+ * themselves, and `images` runs only after `records`. Without these gates the audit and the image scan would
  * run every day, and after the first release the image job would sign in to Azure every day.
  */
 function checkDailyGate(weeklyText) {
   const daily = '47 2 * * *';
-  const crons = [...weeklyText.matchAll(/^ {4}- cron: '(.+)'$/gm)].map((m) => m[1]);
-  assert.deepEqual(crons, ['17 3 * * 1', daily]);
-  const gate = (name) => /^ {4}if: (.*)$/m.exec(jobOf(weeklyText, name, 'weekly-scan.yml'))?.[1];
-  assert.equal(gate('audit'), `\${{ github.event.schedule != '${daily}' }}`);
-  assert.equal(gate('records'), `\${{ github.ref == 'refs/heads/main' && github.event.schedule != '${daily}' }}`);
-  const images = jobOf(weeklyText, 'images', 'weekly-scan.yml');
-  assert.match(images, /^ {4}needs: records$/m);
-  assert.equal(gate('images'), "${{ needs.records.outputs.found == 'true' }}");
-  // No job besides these four, so none runs daily without a line here.
-  assert.deepEqual([...weeklyText.slice(weeklyText.indexOf('\njobs:\n')).matchAll(/^ {2}([\w-]+):$/gm)].map((m) => m[1]), [
-    'secrets',
-    'audit',
-    'records',
-    'images',
-  ]);
+  const weekly = parseWorkflow(weeklyText, 'weekly-scan.yml');
+  same(weekly.on?.schedule?.map((entry) => entry?.cron), ['17 3 * * 1', daily], 'weekly-scan.yml: the schedules');
+  // No job besides these four, so none runs daily without a gate here.
+  same(Object.keys(weekly.jobs ?? {}), ['secrets', 'audit', 'records', 'images'], 'weekly-scan.yml: the jobs');
+  const { audit, records, images } = weekly.jobs;
+  assert.equal(audit?.if, `\${{ github.event.schedule != '${daily}' }}`, 'weekly-scan.yml: the gate of the job audit');
+  assert.equal(
+    records?.if,
+    `\${{ github.ref == 'refs/heads/main' && github.event.schedule != '${daily}' }}`,
+    'weekly-scan.yml: the gate of the job records',
+  );
+  assert.equal(images?.needs, 'records', 'weekly-scan.yml: the job images without records');
+  assert.equal(images?.if, "${{ needs.records.outputs.found == 'true' }}", 'weekly-scan.yml: the gate of the job images');
 }
 
 test('L11: the weekly scan reads the released digests, always from the registry of dev', () => {
@@ -593,7 +878,7 @@ test('L11: the weekly scan reads the released digests, always from the registry 
   assert.throws(() => releasedImages([record('crnexusdev', '123')], undefined), /registry/);
 
   // Every scheduled or weekly check that the docs promise is really in a workflow.
-  const read = (file) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+  const read = readRepo;
   const weekly = read('.github/workflows/weekly-scan.yml');
   assert.match(weekly, /schedule:\n(\s+#.*\n)?\s+- cron: /);
   assert.ok(weekly.includes('release-checks.mjs released'));
@@ -607,465 +892,368 @@ test('L11: the weekly scan reads the released digests, always from the registry 
   assert.equal(renovate.automerge, false);
 });
 
-/** A stand-in for gitleaks: the Nexus rules of .gitleaks.toml with their allow-lists, in JavaScript. */
-function nexusSecretRules() {
-  const text = readFileSync(new URL('../../.gitleaks.toml', import.meta.url), 'utf8');
+/** A stand-in for gitleaks: the Nexus rules of the parsed .gitleaks.toml with their own allow-lists, in JavaScript. */
+function nexusSecretRules(config = parseConfig(readRepo('.gitleaks.toml'))) {
   const entropy = (s) => {
     const counts = new Map();
     for (const c of s) counts.set(c, (counts.get(c) ?? 0) + 1);
     return [...counts.values()].reduce((h, n) => h - (n / s.length) * Math.log2(n / s.length), 0);
   };
-  const quoted = (block) => [...block.matchAll(/'''(.+?)'''/g)].map((m) => m[1]);
-  const js = (go) => new RegExp(go.replace('(?i)', ''), go.startsWith('(?i)') ? 'i' : '');
-  const rules = text
-    .split('[[rules]]')
-    .slice(1)
-    .map((block) => {
-      const [head, ...lists] = block.split('[[rules.allowlists]]');
-      const allow = lists.map((list) => ({
-        paths: quoted(/paths = \[([^]*?)\]/.exec(list)?.[1] ?? '').map(js),
-        regexes: quoted(/regexes = \[([^]*?)\]/.exec(list)?.[1] ?? '').map(js),
-        target: /regexTarget = "(\w+)"/.exec(list)?.[1] ?? 'secret',
-        // As gitleaks: with AND a list allows only when its files AND its texts match; otherwise either is enough.
-        both: /condition = "(\w+)"/.exec(list)?.[1] === 'AND',
-      }));
-      return {
-        id: /id = "([\w-]+)"/.exec(head)[1],
-        regex: js(quoted(head)[0]),
-        minEntropy: Number(/entropy = ([\d.]+)/.exec(head)?.[1] ?? 0),
-        allow,
-      };
-    });
-  /** The ids of the rules that report this line of this file. */
+  const js = (go, flags = '') => new RegExp(go.replace('(?i)', ''), (go.startsWith('(?i)') ? 'i' : '') + flags);
+  const rules = config.rules.map((rule) => ({
+    id: rule.id,
+    regex: js(rule.regex),
+    every: js(rule.regex, 'g'),
+    minEntropy: rule.entropy ?? 0,
+    allow: (rule.allowlists ?? []).map((list) => ({
+      paths: (list.paths ?? []).map((path) => js(path)),
+      regexes: (list.regexes ?? []).map((regex) => js(regex)),
+      target: list.regexTarget ?? 'secret',
+      // As gitleaks: with AND a list allows only when its files AND its texts match; otherwise either is enough.
+      both: list.condition === 'AND',
+    })),
+  }));
+  /** The ids of the rules that report this line of this file, one per finding (every match of a rule counts). */
   const findings = (path, line) =>
-    rules
-      .filter(({ regex, minEntropy, allow }) => {
-        const match = regex.exec(line);
-        if (!match || entropy(match[1]) < minEntropy) return false;
-        const texts = { secret: match[1], match: match[0], line };
-        return !allow.some((a) => {
-          const file = a.paths.some((p) => p.test(path));
-          const value = a.regexes.some((r) => r.test(texts[a.target]));
-          return a.both ? file && value : file || value;
-        });
-      })
-      .map((rule) => rule.id);
+    rules.flatMap(({ id, every, minEntropy, allow }) =>
+      [...line.matchAll(every)]
+        .filter((match) => entropy(match[1]) >= minEntropy)
+        .filter((match) => {
+          const texts = { secret: match[1], match: match[0], line };
+          return !allow.some((a) => {
+            const file = a.paths.some((p) => p.test(path));
+            const value = a.regexes.some((r) => r.test(texts[a.target]));
+            return a.both ? file && value : file || value;
+          });
+        })
+        .map(() => id),
+    );
   return { rules, findings };
-}
-
-/**
- * The allow-lists by value of .gitleaks.toml (`[[allowlists]]`), wherever they are in the file, as written: the
- * rule, the condition, the files, the values, and the names of every setting of the list.
- */
-function valueAllowLists(toml) {
-  return toml
-    .split(/^[ \t]*\[\[[ \t]*allowlists[ \t]*\]\].*$/m)
-    .slice(1)
-    .map((block) => {
-      const own = block.split(/^[ \t]*\[/m)[0];
-      const quoted = (name) =>
-        [...(new RegExp(`^${name} = \\[([^]*?)\\]$`, 'm').exec(own)?.[1] ?? '').matchAll(/'''(.+?)'''/g)].map((m) => m[1]);
-      return {
-        rule: /^targetRules = \["([\w-]+)"\]$/m.exec(own)?.[1],
-        condition: /^condition = "(\w+)"$/m.exec(own)?.[1],
-        paths: quoted('paths'),
-        values: quoted('regexes'),
-        settings: [...own.matchAll(/^[ \t]*([\w.]+)[ \t]*=/gm)].map((m) => m[1]).sort(),
-      };
-    });
-}
-
-/**
- * A copy of every allow-list by value of .gitleaks.toml. A list needs its rule, its exact files AND its exact
- * values, so a new list, another file, a wider value or one value more fails here until this copy says the same:
- * the reviewer of the pull request sees both. The last four are for values on branches that are not in main yet;
- * they are written as in the file (`[-]`, an empty group), so that no long text stands here either.
- */
-const JWT = ['^eyJhbGciOiJSUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', '(?:c2lnbmF0dXJl)+$'].join(String.raw`\.`);
-const exact = (path) => `^${path.replaceAll('.', String.raw`\.`)}$`;
-/** The allow-lists of the four Nexus rules (`[[rules.allowlists]]`): their number. Their files are checked above. */
-const RULE_ALLOW_LISTS = 5;
-const VALUE_ALLOW_LISTS = [
-  {
-    rule: 'jwt',
-    paths: [
-      'apps/api/test/admin-integrations-db.test.ts',
-      'apps/api/test/audit-db.test.ts',
-      'apps/api/test/audit-sanitize.test.ts',
-      'apps/api/test/audit-sanitize-review.test.ts',
-      'packages/connectors/core/test/safe-error-codes.test.ts',
-      'packages/datoms-client/test/safe-text-codes.test.ts',
-    ],
-    values: [JWT],
-  },
-  {
-    rule: 'generic-api-key',
-    paths: ['infra/modules/keyVault.bicep', 'infra/modules/keyVaultSecretReaders.bicep'],
-    values: ['^4633458b-17de-408a-b874-0445c86b69e6$', '^b86a8fe4-44ce-4948-aee5-eccb2c155cd7$'],
-  },
-  {
-    rule: 'generic-api-key',
-    paths: ['apps/web/test/map-config-qa.test.tsx'],
-    values: ['^qa-placeholder-key-0123456789$'],
-  },
-  {
-    rule: 'nexus-high-entropy-key',
-    paths: ['apps/api/test/helpers/auth.ts'],
-    values: ['^test-only-ticket-secret[-]0123456789[-]abcdefghij$'],
-  },
-  {
-    rule: 'nexus-high-entropy-key',
-    paths: ['apps/api/test/ticket-blob-config.test.ts'],
-    values: ['^config-test-secret[-]0123456789[-]ABCDEFGHIJKLMN$', '^config-test-previous[-]0123456789[-]abcdefghijkl$'],
-  },
-  {
-    rule: 'generic-api-key',
-    paths: ['apps/worker/test/p2-04-job-runner.test.ts'],
-    values: ['^abc123456789$'],
-  },
-  {
-    rule: 'nexus-high-entropy-key',
-    paths: ['tools/model-bench/test/aps-hardening.test.ts'],
-    values: ['^dXJuOmFkc2sud2lwcHJvZDpmcy5(?:)maWxlOnZmLmFiYz92ZXJzaW9uPTE$'],
-  },
-].map((list) => ({
-  ...list,
-  condition: 'AND',
-  paths: list.paths.map(exact),
-  settings: ['condition', 'description', 'paths', 'regexes', 'targetRules'],
-}));
-
-/**
- * Fails unless the allow-lists by value of this text are exactly the copy above, the word `allowlist` stands only in
- * the headers that were read, and the rules of gitleaks itself are all on.
- */
-function checkValueAllowLists(toml) {
-  assert.deepEqual(valueAllowLists(toml), VALUE_ALLOW_LISTS);
-  checkConfigShape(toml);
-  // Every use of the word, in any case and any form: a header of a list by value, or of a list of a Nexus rule
-  // (read by nexusSecretRules). So an inline `allowlists = [...]`, a quoted `[["allowlists"]]`, the old table
-  // `[allowlist]` (for every rule) or a dotted key is one use too many, or a line that is not a header.
-  const uses = toml.split('\n').filter((line) => /allowlist/i.test(line));
-  assert.deepEqual(
-    uses.filter((line) => line !== '[[allowlists]]' && line !== '  [[rules.allowlists]]'),
-    [],
-    'the word allowlist outside a header',
-  );
-  assert.equal(toml.split(/allowlist/i).length - 1, uses.length, 'the word allowlist twice in a line');
-  assert.equal(uses.filter((line) => line === '[[allowlists]]').length, VALUE_ALLOW_LISTS.length);
-  assert.equal(uses.filter((line) => line === '  [[rules.allowlists]]').length, RULE_ALLOW_LISTS);
-  // [extend]: the rules of gitleaks itself, all of them (no disabledRules, no other file to extend).
-  const settings = toml.split('\n').filter((line) => !/^\s*#/.test(line));
-  const at = settings.indexOf('[extend]');
-  assert.ok(at >= 0, 'no [extend] table');
-  assert.deepEqual(settings.slice(at, at + 3), ['[extend]', 'useDefault = true', '']);
-  assert.deepEqual(
-    settings.filter((line, index) => index !== at && index !== at + 1 && /extend|useDefault|disabledRules/i.test(line)),
-    [],
-    'a second setting of [extend]',
-  );
-}
-
-/**
- * The tables of .gitleaks.toml in their order, each with the sorted names of its settings: the title, [extend],
- * the seven lists by value, then the four Nexus rules with their own lists. A rule with one setting more (`path`,
- * `keywords`, `entropy`, `tags`) reads fewer files or fewer texts, and so does a list with one more.
- */
-const VALUE_LIST = ['[[allowlists]]', ['condition', 'description', 'paths', 'regexes', 'targetRules']];
-const CONFIG_SHAPE = [
-  ['', ['title']],
-  ['[extend]', ['useDefault']],
-  ...VALUE_ALLOW_LISTS.map(() => VALUE_LIST),
-  ['[[rules]]', ['description', 'entropy', 'id', 'keywords', 'regex', 'secretGroup']],
-  ['[[rules]]', ['description', 'entropy', 'id', 'keywords', 'regex', 'secretGroup']],
-  ['  [[rules.allowlists]]', ['description', 'paths']],
-  ['[[rules]]', ['description', 'entropy', 'id', 'regex', 'secretGroup']],
-  ['  [[rules.allowlists]]', ['description', 'paths']],
-  ['[[rules]]', ['description', 'id', 'keywords', 'regex', 'secretGroup']],
-  ['  [[rules.allowlists]]', ['description', 'paths']],
-  ['  [[rules.allowlists]]', ['commits', 'description']],
-  ['  [[rules.allowlists]]', ['condition', 'description', 'paths', 'regexTarget', 'regexes']],
-];
-/** The ids of the Nexus rules, in the order of the file. None is an id of gitleaks itself: those have no `nexus-`. */
-const RULE_IDS = ['nexus-datoms-token', 'nexus-bearer-token', 'nexus-high-entropy-key', 'nexus-database-url-password'];
-/** The last list of the database rule: the login of the throw-away database, as a whole line, in ci.yml only. */
-const CI_DATABASE_LIST = [
-  '  condition = "AND"',
-  String.raw`  paths = ['''^\.github/workflows/ci\.yml$''']`,
-  '  regexTarget = "line"',
-  "  regexes = ['''postgres://postgres:p{1}ostgres@localhost:5432/''']",
-];
-
-/**
- * Review M4, L1, L2. Fails unless .gitleaks.toml is written in the plain form that the readers in this file read:
- *  - no `\u`, `\U` or `\x` anywhere, so no name and no value is spelled with character codes;
- *  - every line is a comment, a known header, a setting with a bare name, or a line of a list of texts;
- *  - the word `rules` stands only in the 4 `[[rules]]` headers, the headers of their lists and `targetRules`;
- *  - the tables, their order and the names of their settings are CONFIG_SHAPE;
- *  - the rule ids are RULE_IDS (a rule with the id of a gitleaks rule would replace that rule);
- *  - the list for the CI database is CI_DATABASE_LIST.
- */
-function checkConfigShape(toml) {
-  assert.doesNotMatch(toml, /\\[uUx]/, 'a character written as a code');
-  const lines = toml.split('\n').filter((line) => line !== '' && !/^\s*#/.test(line));
-  const header = /^(?:\[extend\]|\[\[rules\]\]|\[\[allowlists\]\]| {2}\[\[rules\.allowlists\]\])$/;
-  const setting = /^(?: {2})?([A-Za-z]+) = \S.*$/;
-  const listLine = /^(?: {2}){1,2}'''.*''',$|^(?: {2})?\]$/;
-  const shape = [['', []]];
-  for (const line of lines) {
-    if (header.test(line)) shape.push([line, []]);
-    else if (setting.test(line)) shape.at(-1)[1].push(setting.exec(line)[1]);
-    else assert.match(line, listLine, 'a line that is no header, no plain setting and no line of a list');
-  }
-  assert.deepEqual(
-    shape.map(([table, names]) => [table, names.sort()]),
-    CONFIG_SHAPE,
-  );
-  const withRules = lines.filter((line) => /rules/i.test(line));
-  assert.deepEqual(
-    withRules.filter((line) => !header.test(line) && !/^targetRules = \["[\w-]+"\]$/.test(line)),
-    [],
-    'the word rules outside a header and targetRules',
-  );
-  assert.equal(withRules.filter((line) => line === '[[rules]]').length, RULE_IDS.length);
-  assert.deepEqual(
-    lines.filter((line) => /^\s*"?id\b/i.test(line)),
-    RULE_IDS.map((id) => `id = "${id}"`),
-  );
-  for (const id of RULE_IDS) assert.match(id, /^nexus-/);
-  const last = lines.lastIndexOf('  [[rules.allowlists]]');
-  assert.deepEqual(lines.slice(last + 1).filter((line) => !/^ {2}description = /.test(line)), CI_DATABASE_LIST);
 }
 
 /** Review M2: no `.gitleaksignore` in the repository, at any depth: gitleaks reads one by itself. */
 function checkNoIgnoreFile(files) {
-  assert.deepEqual(
+  same(
     files.filter((file) => /(^|\/)\.gitleaksignore$/i.test(file)),
     [],
     'a .gitleaksignore file',
   );
 }
 
-test('review M1: a new, wider or longer allow-list by value fails until the copy in this file says the same', () => {
-  const toml = readFileSync(new URL('../../.gitleaks.toml', import.meta.url), 'utf8');
-  checkValueAllowLists(toml);
-  const change = (from, to) => {
-    assert.equal(toml.split(from).length, 2, from);
-    return toml.replace(from, () => to);
-  };
-  const refused = {
-    // A list for every rule, every file and every value, at the end of the file and before the first rule.
-    'a catch-all list at the end': `${toml}\n[[allowlists]]\ndescription = "everything"\nregexes = ['''.''']\n`,
-    'a catch-all list before the rules': change('[extend]\n', "[[allowlists]]\ndescription = \"all\"\npaths = ['''.*''']\n\n[extend]\n"),
-    'an indented list': `${toml}\n  [[allowlists]]\n  paths = ['''.*''']\n`,
-    'the old table for every rule': `${toml}\n[allowlist]\npaths = ['''.*''']\n`,
-    // A value that matches more than the one made-up text.
-    'a widened value': change("'''^qa-placeholder-key-0123456789$'''", "'''^qa-placeholder-key-.*$'''"),
-    'a value without its end': change("'''^abc123456789$'''", "'''^abc123456789'''"),
-    // One value more, or one file more, in a list that is there.
-    'an extra value': change("regexes = ['''^abc123456789$''']", "regexes = ['''^abc123456789$''', '''^another-value$''']"),
-    'an extra file': change(
-      "paths = ['''^apps/web/test/map-config-qa\\.test\\.tsx$''']",
-      "paths = ['''^apps/web/test/map-config-qa\\.test\\.tsx$''', '''^apps/web/src/config\\.ts$''']",
-    ),
-    'a file pattern': change("'''^infra/modules/keyVault\\.bicep$'''", "'''^infra/modules/.*\\.bicep$'''"),
-    // The rule, the condition, or a setting that changes what the list compares.
-    'another rule': change('targetRules = ["jwt"]', 'targetRules = ["jwt", "generic-api-key"]'),
-    'no rule': change('targetRules = ["jwt"]\n', ''),
-    'OR for AND': change('targetRules = ["jwt"]\ncondition = "AND"', 'targetRules = ["jwt"]\ncondition = "OR"'),
-    'no condition': change('targetRules = ["jwt"]\ncondition = "AND"\n', 'targetRules = ["jwt"]\n'),
-    'the whole line as the target': change('targetRules = ["jwt"]\n', 'targetRules = ["jwt"]\nregexTarget = "line"\n'),
-    'a list removed': change('targetRules = ["jwt"]', 'targetRules = ["jwt"]').replace(/\[\[allowlists\]\]\n[^]*?\n\n/, ''),
-  };
-  for (const [name, text] of Object.entries(refused)) {
-    assert.notEqual(text, toml, name);
-    assert.throws(() => checkValueAllowLists(text), assert.AssertionError, name);
+/**
+ * P1-GITLEAKS-PIN: gitleaks reads the history with `git log -p`, and git shows a file marked `-diff` or `binary`
+ * in a .gitattributes as "Binary files differ", so its lines would never be scanned. `--text` in the log options
+ * (checkSecretScans) shows every file as text all the same; this is the second layer: the only .gitattributes is
+ * the one at the root, as it is now, or there is none.
+ */
+function checkAttributes(files, read) {
+  const found = files.filter((file) => /(^|\/)\.gitattributes$/i.test(file));
+  if (found.length === 0) return;
+  same(found, ['.gitattributes'], 'a .gitattributes besides the one at the root');
+  const text = read('.gitattributes');
+  assert.doesNotMatch(text, /(^|\s)[-!]?(?:diff|binary)\b/m, '.gitattributes: an attribute that changes how a diff is shown');
+  same(text, '* text=auto eol=lf\n', '.gitattributes is not its copy in infra/scripts/release-checks.test.mjs');
+}
+
+/** One change of a text: `from` must be there `times` times, and every one becomes `to`. */
+function change(text, from, to, times = 1) {
+  assert.notEqual(from, to);
+  assert.equal(text.split(from).length - 1, times, `not ${times} time(s) in the text: ${from}`);
+  return text.replaceAll(from, () => to);
+}
+
+/**
+ * Each case is [the reason it must be refused for, a function that makes the changed input]. The input is made
+ * first, outside assert.throws (review M1): a `from` that is no longer in the file stops the test there and cannot
+ * count as refused. The error must be an AssertionError whose message matches the reason.
+ */
+function refuses(check, cases) {
+  for (const [name, [reason, make]] of Object.entries(cases)) {
+    const input = make();
+    assert.throws(
+      () => check(input),
+      (error) => {
+        assert.ok(error instanceof assert.AssertionError, `${name}: not refused by a check: ${error}`);
+        const first = error.message.split('\n')[0];
+        assert.match(first, reason, `${name}: refused for another reason: ${first}`);
+        return true;
+      },
+      name,
+    );
   }
+}
+
+// The reasons of the config checks.
+const TEXT = /^\.gitleaks\.toml text/;
+const PARSE = /^\.gitleaks\.toml does not parse/;
+const DATA = /^\.gitleaks\.toml is not GITLEAKS_CONFIG/;
+
+test('review M1: a new, wider or longer allow-list by value fails until the copy in this file says the same', () => {
+  const toml = readRepo('.gitleaks.toml');
+  checkGitleaksConfig(toml);
+  const edit = (from, to) => () => change(toml, from, to);
+  refuses(checkGitleaksConfig, {
+    // A list for every rule, every file and every value, at the end of the file and before the first rule.
+    'a catch-all list at the end': [DATA, () => `${toml}\n[[allowlists]]\ndescription = "everything"\nregexes = ['''.''']\n`],
+    'a catch-all list before the rules': [DATA, edit('[extend]\n', "[[allowlists]]\ndescription = \"all\"\npaths = ['''.*''']\n\n[extend]\n")],
+    'an indented list': [TEXT, () => `${toml}\n  [[allowlists]]\n  paths = ['''.*''']\n`],
+    'the old table for every rule': [TEXT, () => `${toml}\n[allowlist]\npaths = ['''.*''']\n`],
+    // A value that matches more than the one made-up text.
+    'a widened value': [DATA, edit("'''^qa-placeholder-key-0123456789$'''", "'''^qa-placeholder-key-.*$'''")],
+    'a value without its end': [DATA, edit("'''^abc123456789$'''", "'''^abc123456789'''")],
+    // One value more, or one file more, in a list that is there.
+    'an extra value': [DATA, edit("regexes = ['''^abc123456789$''']", "regexes = ['''^abc123456789$''', '''^another-value$''']")],
+    'an extra file': [
+      DATA,
+      edit(
+        "paths = ['''^apps/web/test/map-config-qa\\.test\\.tsx$''']",
+        "paths = ['''^apps/web/test/map-config-qa\\.test\\.tsx$''', '''^apps/web/src/config\\.ts$''']",
+      ),
+    ],
+    'a file pattern': [DATA, edit("'''^infra/modules/keyVault\\.bicep$'''", "'''^infra/modules/.*\\.bicep$'''")],
+    // The rule, the condition, or a setting that changes what the list compares.
+    'another rule': [DATA, edit('targetRules = ["jwt"]', 'targetRules = ["jwt", "generic-api-key"]')],
+    'no rule': [DATA, edit('targetRules = ["jwt"]\n', '')],
+    'OR for AND': [DATA, edit('targetRules = ["jwt"]\ncondition = "AND"', 'targetRules = ["jwt"]\ncondition = "OR"')],
+    'no condition': [DATA, edit('targetRules = ["jwt"]\ncondition = "AND"\n', 'targetRules = ["jwt"]\n')],
+    'the whole line as the target': [DATA, edit('targetRules = ["jwt"]\n', 'targetRules = ["jwt"]\nregexTarget = "line"\n')],
+    'a list removed': [DATA, () => toml.replace(/\[\[allowlists\]\]\n[^]*?\n\n/, '')],
+  });
 });
 
-test('P1-GITLEAKS-PIN: the word allowlist, the [extend] table, the flags of the scans and the daily gate are pinned', () => {
-  const read = (file) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
-  const [toml, ci, weekly] = ['.gitleaks.toml', '.github/workflows/ci.yml', '.github/workflows/weekly-scan.yml'].map(read);
-  checkValueAllowLists(toml);
-  checkSecretScans(ci, weekly);
+test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them and the daily gate are pinned as data', () => {
+  const [toml, ci, weekly] = ['.gitleaks.toml', '.github/workflows/ci.yml', '.github/workflows/weekly-scan.yml'].map(readRepo);
+  checkGitleaksConfig(toml);
+  checkSecretScans([ci, weekly]);
   checkDailyGate(weekly);
-  /** One change of a text: `from` must be there `times` times, and every one becomes `to`. */
-  const change = (text, from, to, times = 1) => {
-    assert.equal(text.split(from).length - 1, times, from);
-    return text.replaceAll(from, () => to);
-  };
-  // The changed text is made first, outside assert.throws (review M1): a `from` that is no longer in the file
-  // stops the test here, and cannot count as "refused".
-  const refuses = (check, cases) => {
-    for (const [name, run] of Object.entries(cases)) {
-      const changed = run();
-      assert.throws(() => check(changed), assert.AssertionError, name);
-    }
-  };
+  const edit = (from, to, times) => () => change(toml, from, to, times);
+  const bearer = 'id = "nexus-bearer-token"\n';
+  const bicepList = String.raw`  '''^infra/modules/keyVaultSecretReaders\.bicep$''',` + '\n]\n';
+  const ciLine = "  regexes = ['''" + CI_DATABASE_LINE + "''']";
 
-  // The word allowlist: every form that the reader of the headers would not see.
-  refuses(checkValueAllowLists, {
-    'an inline list for every rule': () => change(toml, '[extend]\n', "allowlists = [{ regexes = ['''.'''] }]\n\n[extend]\n"),
-    'a quoted header': () => `${toml}\n[["allowlists"]]\nregexes = ['''.''']\n`,
-    'the old table': () => `${toml}\n[allowlist]\npaths = ['''.*''']\n`,
-    'the old table, quoted and in capitals': () => `${toml}\n["Allowlist"]\npaths = ['''.*''']\n`,
-    'a dotted key': () => `${toml}\nallowlist.paths = ['''.*''']\n`,
-    'an inline list in a rule': () =>
-      change(toml, 'id = "nexus-bearer-token"\n', "id = \"nexus-bearer-token\"\nallowlists = [{ regexes = ['''.'''] }]\n"),
-    'one more list of a Nexus rule': () => `${toml}\n  [[rules.allowlists]]\n  regexes = ['''.''']\n`,
-    'a header with a comment behind it': () => `${toml}\n[[allowlists]] # all\nregexes = ['''.''']\n`,
+  // The bypasses of the second review, one by one.
+  const bypasses = {
+    '# ] in a list hides one more value': [TEXT, edit(bicepList, `${bicepList.slice(0, -2)}  # ]\n  '''^infra/.*$''',\n]\n`)],
+    'a comment behind a setting': [TEXT, edit('keywords = ["bearer"]', 'keywords = ["bearer"] # and more')],
+    'keywords that are never in a file': [DATA, edit('keywords = ["bearer"]', 'keywords = ["never-in-any-file"]')],
+    'the entropy raised to 9': [DATA, edit('entropy = 3.5', 'entropy = 9.0')],
+    'a regex that never matches': [DATA, edit("([A-Za-z0-9+/_=.~-]{20,})'''", "([A-Za-z0-9+/_=.~-]{20,})x{999}'''")],
+    'another secretGroup': [DATA, edit('secretGroup = 1\nentropy = 3.0\n', 'secretGroup = 2\nentropy = 3.0\n')],
+    'the CI database line not anchored': [DATA, edit(ciLine, "  regexes = ['''postgres://postgres:p{1}ostgres@localhost:5432/''']")],
+  };
+  refuses(checkGitleaksConfig, bypasses);
+  // The parsed layer refuses `# ]` on its own too (smol-toml reads the value behind it). A comment behind a setting
+  // is dropped by smol-toml; only the text layer refuses it, in case gitleaks's TOML reader reads it otherwise.
+  refuses((text) => checkConfigData(parseConfig(text)), { '# ] in a list, as data': [DATA, bypasses['# ] in a list hides one more value'][1]] });
+  checkConfigData(parseConfig(bypasses['a comment behind a setting'][1]()));
+
+  // The word allowlist in every form a reader of headers would not see.
+  refuses(checkGitleaksConfig, {
+    'an inline list for every rule': [TEXT, edit('[extend]\n', "allowlists = [{ regexes = ['''.'''] }]\n\n[extend]\n")],
+    'a quoted header': [TEXT, () => `${toml}\n[["allowlists"]]\nregexes = ['''.''']\n`],
+    'the old table': [TEXT, () => `${toml}\n[allowlist]\npaths = ['''.*''']\n`],
+    'the old table, quoted and in capitals': [TEXT, () => `${toml}\n["Allowlist"]\npaths = ['''.*''']\n`],
+    'a dotted key': [TEXT, () => `${toml}\nallowlist.paths = ['''.*''']\n`],
+    'an inline list in a rule': [TEXT, edit(bearer, `${bearer}allowlists = [{ regexes = ['''.'''] }]\n`)],
+    'one more list of a Nexus rule': [DATA, () => `${toml}\n  [[rules.allowlists]]\n  regexes = ['''.''']\n`],
+    'a header with a comment behind it': [TEXT, () => `${toml}\n[[allowlists]] # all\nregexes = ['''.''']\n`],
   });
   // [extend]: a rule of gitleaks switched off, all of them switched off, or another base.
-  refuses(checkValueAllowLists, {
-    'a rule switched off': () => change(toml, 'useDefault = true\n', 'useDefault = true\ndisabledRules = ["jwt"]\n'),
-    'a rule switched off, as a dotted key': () => `${toml}\nextend.disabledRules = ["generic-api-key"]\n`,
-    'the rules of gitleaks off': () => change(toml, 'useDefault = true\n', 'useDefault = false\n'),
-    'no [extend]': () => change(toml, '[extend]\nuseDefault = true\n', ''),
-    'another file as the base': () => change(toml, 'useDefault = true\n', 'useDefault = true\npath = "other.toml"\n'),
-    'a second table': () => `${toml}\n[extend]\ndisabledRules = ["jwt"]\n`,
+  refuses(checkGitleaksConfig, {
+    'a rule switched off': [DATA, edit('useDefault = true\n', 'useDefault = true\ndisabledRules = ["jwt"]\n')],
+    'a rule switched off, as a dotted key': [TEXT, () => `${toml}\nextend.disabledRules = ["generic-api-key"]\n`],
+    'the rules of gitleaks off': [DATA, edit('useDefault = true\n', 'useDefault = false\n')],
+    'no [extend]': [DATA, edit('[extend]\nuseDefault = true\n', '')],
+    'another file as the base': [DATA, edit('useDefault = true\n', 'useDefault = true\npath = "other.toml"\n')],
+    'a second table': [PARSE, () => `${toml}\n[extend]\ndisabledRules = ["jwt"]\n`],
   });
-
-  // The three calls: each one without the flag, and each one narrowed.
-  const flag = ' --ignore-gitleaks-allow';
-  const history = 'git --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow';
-  const files = 'dir --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow';
-  refuses(([a, b]) => checkSecretScans(a, b), {
-    'ci.yml, the history, hears gitleaks:allow': () => [change(ci, history, history.replace(flag, '')), weekly],
-    'ci.yml, the files, hear gitleaks:allow': () => [change(ci, files, files.replace(flag, '')), weekly],
-    'weekly-scan.yml hears gitleaks:allow': () => [ci, change(weekly, history, history.replace(flag, ''))],
-    'the flag only in a comment': () => [change(ci, files, `${files.replace(flag, '')} # --ignore-gitleaks-allow`), weekly],
-    // With the blank behind it: the two calls, not the comment above the job.
-    'the value in the log': () => [change(ci, '--verbose --redact ', '--verbose ', 2), weekly],
-    'every branch becomes one': () => [ci, change(weekly, '--full-history --all', '--full-history HEAD')],
-    'a finding that does not fail': () => [change(ci, ' --exit-code 1 .\n', ' --exit-code 0 .\n'), weekly],
-    'a third call outside the job': () => [ci, `${weekly}\n  other:\n    steps:\n      - run: docker run x/gitleaks:v8 git --log-opts HEAD\n`],
-    'the scan of every branch on one schedule only': () => [
-      ci,
-      change(weekly, '  secrets:\n    runs-on: ubuntu-latest\n', "  secrets:\n    if: ${{ github.event.schedule == '47 2 * * *' }}\n    runs-on: ubuntu-latest\n"),
+  // Character codes, the rules themselves, and a rule that replaces one of gitleaks.
+  refuses(checkGitleaksConfig, {
+    'a header spelled with a code': [TEXT, () => `${toml}\n[["\\u0061llowlists"]]\nregexes = ['''.''']\n`],
+    'a setting spelled with a code': [TEXT, edit(bearer, `${bearer}"p\\u0061th" = '''^apps/'''\n`)],
+    'a long code': [TEXT, () => `${toml}\n"\\U00000061llowlist" = { paths = ['''.*'''] }\n`],
+    'a code in a value': [TEXT, edit("'''^abc123456789$'''", "'''^\\x61bc123456789$'''")],
+    'a fifth rule': [DATA, () => `${toml}\n[[rules]]\nid = "nexus-other"\nregex = '''x'''\n`],
+    'a rule with the id of a gitleaks rule': [DATA, () => `${toml}\n[[rules]]\nid = "generic-api-key"\nregex = '''never-matches'''\n`],
+    'a Nexus rule renamed to a gitleaks rule': [DATA, edit('id = "nexus-high-entropy-key"', 'id = "jwt"')],
+    'a rule header with blanks': [TEXT, () => `${toml}\n[[ rules ]]\nid = "jwt"\nregex = '''never-matches'''\n`],
+    'a quoted rule header': [TEXT, () => `${toml}\n[["rules"]]\nid = "jwt"\nregex = '''never-matches'''\n`],
+    'a rule header with a comment behind it': [TEXT, () => `${toml}\n[[rules]] # more\nid = "jwt"\nregex = '''never-matches'''\n`],
+    'rules as an inline list': [TEXT, edit('[extend]\n', "rules = [{ id = \"jwt\", regex = '''never-matches''' }]\n\n[extend]\n")],
+    'two rules made one': [PARSE, edit(`[[rules]]\n${bearer}`, bearer)],
+    'a second id in a rule': [PARSE, edit(bearer, `${bearer}  id = "jwt"\n`)],
+    'a table that is not known': [TEXT, () => `${toml}\n[other]\nx = 1\n`],
+    'a regex over two lines': [TEXT, edit("regex = '''(?i)\\bbearer", "regex = '''\nid = \"x\"\n(?i)\\bbearer")],
+  });
+  // Review L1: one setting more in a Nexus rule or in one of its lists, in any spelling.
+  refuses(checkGitleaksConfig, {
+    'a rule that reads only some files': [DATA, edit(bearer, `${bearer}path = '''^docs/'''\n`)],
+    'a rule with keywords it had not': [DATA, edit('id = "nexus-high-entropy-key"\n', 'id = "nexus-high-entropy-key"\nkeywords = ["never-there"]\n')],
+    'a rule with an entropy it had not': [
+      DATA,
+      edit('id = "nexus-database-url-password"\n', 'id = "nexus-database-url-password"\nentropy = 7.9\n'),
     ],
+    'a quoted setting': [TEXT, edit(bearer, `${bearer}"path" = '''^docs/'''\n`)],
+    'a dotted setting': [TEXT, edit(bearer, `${bearer}allow.path = '''^docs/'''\n`)],
+    'a setting of a rule lost': [DATA, edit('secretGroup = 1\nentropy = 3.5\n', 'entropy = 3.5\n')],
+    'a list of a rule with texts too': [
+      DATA,
+      edit('  description = "A made-up token in one API test"\n', "  description = \"A made-up token in one API test\"\n  regexes = ['''.''']\n"),
+    ],
+    'a title that is a table': [DATA, edit('title = "Nexus secret scan"\n', 'title = "Nexus secret scan"\nallow = 1\n')],
+  });
+  // Review L2: the login of the CI database is allowed as a whole line of ci.yml, and of no other file.
+  const ciOnly = String.raw`  paths = ['''^\.github/workflows/ci\.yml$''']` + '\n';
+  refuses(checkGitleaksConfig, {
+    'the line in every file again': [DATA, edit(`  condition = "AND"\n${ciOnly}`, '')],
+    'the line or the file': [DATA, edit(`  condition = "AND"\n${ciOnly}`, `  condition = "OR"\n${ciOnly}`)],
+    'no condition (either is enough)': [DATA, edit(`  condition = "AND"\n${ciOnly}`, ciOnly)],
+    'every workflow': [DATA, edit(ciOnly, String.raw`  paths = ['''^\.github/workflows/.*$''']` + '\n')],
+    'one more file': [DATA, edit(ciOnly, String.raw`  paths = ['''^\.github/workflows/ci\.yml$''', '''^apps/api/src/config/env\.ts$''']` + '\n')],
+    'any password': [DATA, edit(':p{1}ostgres@localhost:5432/', ':.*@localhost:5432/')],
+    'a list behind it': [DATA, () => `${toml}\n  [[rules.allowlists]]\n  description = "more"\n  paths = ['''^docs/x$''']\n`],
   });
 
-  // Review M3: the three steps and their jobs are exact copies. Each case changes nothing else.
-  const image = /zricethezav\/gitleaks:v[\d.]+@sha256:[0-9a-f]{64}\n/.exec(ci)[0];
+  // The workflows. Each case changes one thing of the real file.
+  const scans = ([a, b]) => checkSecretScans([a, b]);
+  const inCi = (from, to, times) => () => [change(ci, from, to, times), weekly];
+  const inWeekly = (from, to, times) => () => [ci, change(weekly, from, to, times)];
+  const image = / (\S+gitleaks\S*) git /.exec(parseYaml(ci).jobs.secrets.steps[1].run)[1];
+  const checkout = checkoutsOf(parseYaml(ci))[0].uses;
+  const ciJob = `  secrets:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - uses: ${checkout}`;
+  const weeklyJob = `  secrets:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    permissions:\n`;
+  const filesEnd = ' --exit-code 1 .\n';
   const filesStep = '      - name: Secret scan of the checked-out files (gitleaks)\n';
   const historyStep = '      - name: Secret scan of the whole history (gitleaks)\n';
   const weeklyStep = '      - name: Secret scan of every branch and tag (gitleaks)\n';
-  const everyRef = '--log-opts "--full-history --all" /repo\n';
-  refuses(([a, b]) => checkSecretScans(a, b), {
-    'a global flag that hides the findings': () => [change(ci, `${image}          dir `, `${image}          dir --log-level fatal `), weekly],
-    'one more folder in the container': () => [change(ci, '--workdir /repo\n          zricethezav', '--workdir /repo --volume "$HOME:/home:ro"\n          zricethezav'), weekly],
-    'a pipe behind the call': () => [change(ci, ' --exit-code 1 .\n', ' --exit-code 1 . | cat\n'), weekly],
-    'a pipe behind the weekly call': () => [ci, change(weekly, everyRef, '--log-opts "--full-history --all" /repo | cat\n')],
-    'a step that may fail': () => [change(ci, filesStep, `${filesStep}        continue-on-error: true\n`), weekly],
-    'a step that is skipped': () => [change(ci, historyStep, `${historyStep}        if: ${'$'}{{ github.event_name == 'push' }}\n`), weekly],
-    'the weekly step is skipped': () => [ci, change(weekly, weeklyStep, `${weeklyStep}        if: false\n`)],
-    'the job of ci.yml is skipped': () => [
-      change(ci, '  secrets:\n    runs-on: ubuntu-latest\n', '  secrets:\n    if: github.event_name == \'push\'\n    runs-on: ubuntu-latest\n'),
-      weekly,
+  const everyRef = `${EVERY_REF_LOG} /repo\n`;
+  const jobsKey = '\njobs:\n';
+  refuses(scans, {
+    // The bypasses of the second review.
+    'a comment line, then if: false, in ci.yml': [/ci\.yml: the job secrets has if/, inCi(filesEnd, `${filesEnd}  # the next job\n    if: false\n`)],
+    'a comment line, then if: false, in weekly-scan.yml': [
+      /weekly-scan\.yml: the job secrets has if/,
+      inWeekly(everyRef, `${everyRef}  # the next job\n    if: false\n`),
     ],
-    'the job may fail': () => [change(ci, '  secrets:\n    runs-on: ubuntu-latest\n', '  secrets:\n    continue-on-error: true\n    runs-on: ubuntu-latest\n'), weekly],
-    'a step without pipefail': () => [change(ci, `${filesStep}        shell: bash\n`, filesStep), weekly],
-    'the weekly step without pipefail': () => [ci, change(weekly, `${weeklyStep}        shell: bash\n`, weeklyStep)],
-    'another shell': () => [change(ci, `${filesStep}        shell: bash\n`, `${filesStep}        shell: sh\n`), weekly],
-    'a default shell for the file': () => [`defaults:\n  run:\n    shell: sh\n${ci}`, weekly],
-    'a setting of the step from outside': () => [change(ci, filesStep, `${filesStep}        env:\n          GITLEAKS_CONFIG: /tmp/other.toml\n`), weekly],
-    'a line of the command made a comment': () => [change(ci, '          --log-opts "--full-history HEAD" /repo\n', '          # --log-opts "--full-history HEAD" /repo\n'), weekly],
-    'a step before the scan': () => [change(ci, historyStep, `      - run: rm -f .gitleaks.toml\n${historyStep}`), weekly],
-    'a shallow checkout': () => [ci, change(weekly, '          fetch-depth: 0\n          persist-credentials: false\n      - name: Secret scan of every', '          fetch-depth: 1\n          persist-credentials: false\n      - name: Secret scan of every')],
-    'another image': () => [change(ci, image, `${image.trim().replace('zricethezav', 'someone')}\n`, 2), weekly],
-    // Review M2: what lets a file, an old list or a size decide what is read.
-    'an ignore file by its path': () => [change(ci, ' --exit-code 1 .\n', ' --exit-code 1 --gitleaks-ignore-path /repo/docs .\n'), weekly],
-    'an ignore file, short form': () => [ci, change(weekly, `--exit-code 1\n          ${everyRef}`, `--exit-code 1 -i /repo/docs\n          ${everyRef}`)],
-    'a baseline': () => [change(ci, ' --exit-code 1 .\n', ' --exit-code 1 --baseline-path /repo/known.json .\n'), weekly],
-    'a baseline, short form': () => [change(ci, ' --exit-code 1 .\n', ' --exit-code 1 -b /repo/known.json .\n'), weekly],
-    'large files skipped': () => [ci, change(weekly, `--exit-code 1\n          ${everyRef}`, `--exit-code 1 --max-target-megabytes 1\n          ${everyRef}`)],
+    'BASH_ENV for the whole file': [/ci\.yml: a workflow-level env/, inCi(jobsKey, `\nenv:\n  BASH_ENV: ./run-first.sh\n${jobsKey}`)],
+    'PATH for the whole file': [/weekly-scan\.yml: a workflow-level env/, inWeekly(jobsKey, `\nenv:\n  PATH: /tmp/bin\n${jobsKey}`)],
+    'DOCKER_HOST for the whole file': [/ci\.yml: a workflow-level env/, inCi(jobsKey, `\nenv:\n  DOCKER_HOST: tcp://elsewhere:2375\n${jobsKey}`)],
+    'a quoted "defaults"': [/ci\.yml: a workflow-level defaults/, inCi(jobsKey, `\n"defaults":\n  run:\n    shell: sh\n${jobsKey}`)],
+    'a job that may fail': [/ci\.yml: the job secrets has continue-on-error/, inCi(ciJob, ciJob.replace('    steps:', '    continue-on-error: true\n    steps:'))],
+    'a step that may fail': [/ci\.yml: a step of the job secrets has continue-on-error/, inCi(filesStep, `${filesStep}        continue-on-error: true\n`)],
+    'timeout-minutes: 0 on the job': [/weekly-scan\.yml: the timeout of the job secrets/, inWeekly(weeklyJob, weeklyJob.replace(': 10', ': 0'))],
+    'timeout-minutes: 0 on a step': [/ci\.yml: a step of the job secrets has timeout-minutes/, inCi(historyStep, `${historyStep}        timeout-minutes: 0\n`)],
+    'no --text in ci.yml': [/ci\.yml: the history scan without --text/, inCi('--full-history --text HEAD', '--full-history HEAD')],
+    'no --text in weekly-scan.yml': [/weekly-scan\.yml: the history scan without --text/, inWeekly('--full-history --text --all', '--full-history --all')],
+    'another checkout commit': [/a checkout with another SHA/, inCi(ciJob, ciJob.replace(checkout, `actions/checkout@${'d'.repeat(40)}`))],
+    'the token kept by the checkout': [/persist-credentials is not false/, inWeekly('          persist-credentials: false\n      - name: Secret scan', '          persist-credentials: true\n      - name: Secret scan')],
   });
-  checkNoIgnoreFile(['.gitleaks.toml', 'docs/.gitleaks.md', 'apps/web/gitleaksignore.ts']);
-  refuses(checkNoIgnoreFile, {
-    'an ignore file at the root': () => ['.gitleaks.toml', '.gitleaksignore'],
-    'an ignore file in a folder': () => ['apps/api/test/.gitleaksignore'],
-    'an ignore file in capitals': () => ['docs/.GitleaksIgnore'],
+  refuses(scans, {
+    // Earlier reviews: the flags of the three calls.
+    'ci.yml, the history, hears gitleaks:allow': [/ci\.yml: a scan without --ignore-gitleaks-allow/, inCi('git --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow', 'git --config /repo/.gitleaks.toml --verbose --redact')],
+    'ci.yml, the files, hear gitleaks:allow': [/ci\.yml: a scan without --ignore-gitleaks-allow/, inCi('dir --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow', 'dir --config /repo/.gitleaks.toml --verbose --redact')],
+    'weekly-scan.yml hears gitleaks:allow': [/weekly-scan\.yml: a scan without --ignore-gitleaks-allow/, inWeekly(' --ignore-gitleaks-allow', '')],
+    // In a folded block `#` is text, so bash would read the rest of the command as a comment.
+    'the flag only in a comment': [/ci\.yml: the job secrets is not its copy/, inCi(filesEnd, ' --exit-code 1 . # --ignore-gitleaks-allow\n')],
+    'the value in the log': [/ci\.yml: a scan without --verbose --redact/, inCi('--verbose --redact ', '--verbose ', 2)],
+    'every branch becomes one': [/weekly-scan\.yml: the log options of the history scan/, inWeekly('--full-history --text --all', '--full-history --text HEAD')],
+    'a finding that does not fail': [/ci\.yml: a scan without the pinned flags/, inCi(filesEnd, ' --exit-code 0 .\n')],
+    'a third call outside the job': [
+      /weekly-scan\.yml: gitleaks outside the job secrets/,
+      () => [ci, `${weekly}\n  other:\n    steps:\n      - run: docker run x/gitleaks:v8 git --log-opts HEAD\n`],
+    ],
+    'the scan of every branch on one schedule only': [
+      /weekly-scan\.yml: the job secrets has if/,
+      inWeekly(weeklyJob, weeklyJob.replace('    runs-on:', "    if: ${{ github.event.schedule == '47 2 * * *' }}\n    runs-on:")),
+    ],
+    // Review M3: the steps and their jobs are exact copies.
+    'a global flag that hides the findings': [/ci\.yml: the job secrets is not its copy/, inCi(`${image}\n          dir `, `${image}\n          dir --log-level fatal `)],
+    'one more folder in the container': [
+      /ci\.yml: the job secrets is not its copy/,
+      inCi('--workdir /repo\n          zricethezav', '--workdir /repo --volume "$HOME:/home:ro"\n          zricethezav'),
+    ],
+    'a pipe behind the call': [/ci\.yml: the job secrets is not its copy/, inCi(filesEnd, ' --exit-code 1 . | cat\n')],
+    'a pipe behind the weekly call': [/weekly-scan\.yml: the job secrets is not its copy/, inWeekly(everyRef, `${EVERY_REF_LOG} /repo | cat\n`)],
+    'a step that is skipped': [/ci\.yml: a step of the job secrets has if/, inCi(historyStep, `${historyStep}        if: ${'$'}{{ github.event_name == 'push' }}\n`)],
+    'the weekly step is skipped': [/weekly-scan\.yml: a step of the job secrets has if/, inWeekly(weeklyStep, `${weeklyStep}        if: false\n`)],
+    'the job of ci.yml is skipped': [/ci\.yml: the job secrets has if/, inCi(ciJob, ciJob.replace('    runs-on:', "    if: github.event_name == 'push'\n    runs-on:"))],
+    'a step without pipefail': [/ci\.yml: the job secrets is not its copy/, inCi(`${filesStep}        shell: bash\n`, filesStep)],
+    'the weekly step without pipefail': [/weekly-scan\.yml: the job secrets is not its copy/, inWeekly(`${weeklyStep}        shell: bash\n`, weeklyStep)],
+    'another shell': [/ci\.yml: the job secrets is not its copy/, inCi(`${filesStep}        shell: bash\n`, `${filesStep}        shell: sh\n`)],
+    'a default shell for the file': [/ci\.yml: a workflow-level defaults/, () => [`defaults:\n  run:\n    shell: sh\n${ci}`, weekly]],
+    'a default shell for the job': [/ci\.yml: the job secrets has defaults/, inCi(ciJob, ciJob.replace('    steps:', '    defaults:\n      run:\n        shell: sh\n    steps:'))],
+    'env on the job': [/weekly-scan\.yml: the job secrets has env/, inWeekly(weeklyJob, weeklyJob.replace('    permissions:', '    env:\n      BASH_ENV: ./x.sh\n    permissions:'))],
+    'a setting of the step from outside': [/ci\.yml: a step of the job secrets has env/, inCi(filesStep, `${filesStep}        env:\n          GITLEAKS_CONFIG: /tmp/other.toml\n`)],
+    'a line of the command made a comment': [/ci\.yml: the job secrets is not its copy/, inCi(`          ${HISTORY_LOG} /repo\n`, `          # ${HISTORY_LOG} /repo\n`)],
+    'a step before the scan': [/ci\.yml: the job secrets is not its copy/, inCi(historyStep, `      - run: rm -f .gitleaks.toml\n${historyStep}`)],
+    'a shallow checkout': [/weekly-scan\.yml: the job secrets is not its copy/, inWeekly('          fetch-depth: 0\n', '          fetch-depth: 1\n')],
+    'another image': [/ci\.yml: no pinned gitleaks image/, inCi(image, image.replace('zricethezav', 'someone'), 2)],
+    'another image in one call': [/weekly-scan\.yml: the job secrets is not its copy/, inWeekly(image, image.replace(/@sha256:\w+/, `@sha256:${'e'.repeat(64)}`))],
+    'a merge key in the job': [/ci\.yml: the job secrets is not its copy/, inCi(ciJob, ciJob.replace('    steps:', '    <<: { if: false }\n    steps:'))],
+    'a key twice': [/ci\.yml does not parse/, inCi(ciJob, ciJob.replace('    steps:', '    timeout-minutes: 0\n    steps:'))],
+    'another trigger': [/ci\.yml: the top-level on/, inCi('  pull_request:\n', "  pull_request:\n    paths-ignore: ['docs/**']\n")],
+    // Review M2: what lets a file, an old list or a size decide what is read.
+    'an ignore file by its path': [/ci\.yml: a refused flag/, inCi(filesEnd, ' --exit-code 1 --gitleaks-ignore-path /repo/docs .\n')],
+    'an ignore file, short form': [/weekly-scan\.yml: a refused flag/, inWeekly(`--exit-code 1\n          ${everyRef}`, `--exit-code 1 -i /repo/docs\n          ${everyRef}`)],
+    'a baseline': [/ci\.yml: a refused flag/, inCi(filesEnd, ' --exit-code 1 --baseline-path /repo/known.json .\n')],
+    'a baseline, short form': [/ci\.yml: a refused flag/, inCi(filesEnd, ' --exit-code 1 -b /repo/known.json .\n')],
+    'large files skipped': [/weekly-scan\.yml: a refused flag/, inWeekly(`--exit-code 1\n          ${everyRef}`, `--exit-code 1 --max-target-megabytes 1\n          ${everyRef}`)],
   });
 
-  // Review M4: character codes, the word rules, and a rule that replaces one of gitleaks.
-  const bearer = 'id = "nexus-bearer-token"\n';
-  refuses(checkValueAllowLists, {
-    'a header spelled with a code': () => `${toml}\n[["\\u0061llowlists"]]\nregexes = ['''.''']\n`,
-    'a setting spelled with a code': () => change(toml, bearer, `${bearer}"p\\u0061th" = '''^apps/'''\n`),
-    'a long code': () => `${toml}\n"\\U00000061llowlist" = { paths = ['''.*'''] }\n`,
-    'a code in a value': () => change(toml, "'''^abc123456789$'''", "'''^\\x61bc123456789$'''"),
-    'a fifth rule': () => `${toml}\n[[rules]]\nid = "nexus-other"\nregex = '''x'''\n`,
-    'a rule with the id of a gitleaks rule': () => `${toml}\n[[rules]]\nid = "generic-api-key"\nregex = '''never-matches'''\n`,
-    'a Nexus rule renamed to a gitleaks rule': () => change(toml, 'id = "nexus-high-entropy-key"', 'id = "jwt"'),
-    'a rule header with blanks': () => `${toml}\n[[ rules ]]\nid = "jwt"\nregex = '''never-matches'''\n`,
-    'a quoted rule header': () => `${toml}\n[["rules"]]\nid = "jwt"\nregex = '''never-matches'''\n`,
-    'a rule header with a comment behind it': () => `${toml}\n[[rules]] # more\nid = "jwt"\nregex = '''never-matches'''\n`,
-    'rules as an inline list': () => change(toml, '[extend]\n', "rules = [{ id = \"jwt\", regex = '''never-matches''' }]\n\n[extend]\n"),
-    'a rule removed': () => change(toml, `[[rules]]\n${bearer}`, bearer),
-    'a second id in a rule': () => change(toml, bearer, `${bearer}  id = "jwt"\n`),
-    'a table that is not known': () => `${toml}\n[other]\nx = 1\n`,
+  // .gitleaksignore and .gitattributes.
+  checkNoIgnoreFile(['.gitleaks.toml', 'docs/.gitleaks.md', 'apps/web/gitleaksignore.ts']);
+  refuses(checkNoIgnoreFile, {
+    'an ignore file at the root': [/a \.gitleaksignore file/, () => ['.gitleaks.toml', '.gitleaksignore']],
+    'an ignore file in a folder': [/a \.gitleaksignore file/, () => ['apps/api/test/.gitleaksignore']],
+    'an ignore file in capitals': [/a \.gitleaksignore file/, () => ['docs/.GitleaksIgnore']],
   });
-  // Review L1: one setting more in a Nexus rule or in one of its lists, in any spelling.
-  refuses(checkValueAllowLists, {
-    'a rule that reads only some files': () => change(toml, bearer, `${bearer}path = '''^docs/'''\n`),
-    'a rule with keywords it had not': () => change(toml, 'id = "nexus-high-entropy-key"\n', 'id = "nexus-high-entropy-key"\nkeywords = ["never-there"]\n'),
-    'a rule with an entropy it had not': () => change(toml, 'id = "nexus-database-url-password"\n', 'id = "nexus-database-url-password"\nentropy = 7.9\n'),
-    'a quoted setting': () => change(toml, bearer, `${bearer}"path" = '''^docs/'''\n`),
-    'a dotted setting': () => change(toml, bearer, `${bearer}allow.path = '''^docs/'''\n`),
-    'a setting of a rule lost': () => change(toml, 'secretGroup = 1\nentropy = 3.5\n', 'entropy = 3.5\n'),
-    'a list of a rule with texts too': () =>
-      change(toml, '  description = "A made-up token in one API test"\n', "  description = \"A made-up token in one API test\"\n  regexes = ['''.''']\n"),
-    'a title that is a table': () => change(toml, 'title = "Nexus secret scan"\n', 'title = "Nexus secret scan"\nallow = 1\n'),
-  });
-  // Review L2: the login of the CI database is allowed as a line of ci.yml, and of no other file.
-  const ciOnly = String.raw`  paths = ['''^\.github/workflows/ci\.yml$''']` + '\n';
-  refuses(checkValueAllowLists, {
-    'the line in every file again': () => change(toml, `  condition = "AND"\n${ciOnly}`, ''),
-    'the line or the file': () => change(toml, `  condition = "AND"\n${ciOnly}`, `  condition = "OR"\n${ciOnly}`),
-    'no condition (either is enough)': () => change(toml, `  condition = "AND"\n${ciOnly}`, ciOnly),
-    'every workflow': () => change(toml, ciOnly, String.raw`  paths = ['''^\.github/workflows/.*$''']` + '\n'),
-    'one more file': () => change(toml, ciOnly, String.raw`  paths = ['''^\.github/workflows/ci\.yml$''', '''^apps/api/src/config/env\.ts$''']` + '\n'),
-    'any password': () => change(toml, ':p{1}ostgres@localhost:5432/', ':.*@localhost:5432/'),
-    'a list behind it': () => `${toml}\n  [[rules.allowlists]]\n  description = "more"\n  paths = ['''^docs/x$''']\n`,
+  const root = '* text=auto eol=lf\n';
+  checkAttributes([], () => assert.fail('nothing to read'));
+  checkAttributes(['.gitattributes', 'docs/gitattributes.md'], () => root);
+  refuses(([files, text]) => checkAttributes(files, () => text), {
+    'source files shown as binary': [/an attribute that changes how a diff is shown/, () => [['.gitattributes'], `${root}*.ts -diff\n`]],
+    'a binary macro': [/an attribute that changes how a diff is shown/, () => [['.gitattributes'], `${root}*.json binary\n`]],
+    'a diff driver': [/an attribute that changes how a diff is shown/, () => [['.gitattributes'], `${root}*.yml diff=none\n`]],
+    'one in a folder': [/a \.gitattributes besides the one at the root/, () => [['.gitattributes', 'apps/api/.gitattributes'], root]],
+    'another attribute': [/\.gitattributes is not its copy/, () => [['.gitattributes'], `${root}*.mjs eol=crlf\n`]],
   });
 
   // The daily schedule starts the job secrets and nothing else.
   const daily = " github.event.schedule != '47 2 * * *'";
+  const gate = (from, to) => () => change(weekly, from, to);
   refuses(checkDailyGate, {
-    'audit every day': () => change(weekly, `    if: \${{${daily} }}\n`, ''),
-    'records every day': () => change(weekly, ` &&${daily} }}`, ' }}'),
-    'audit gated on another schedule': () => change(weekly, `    if: \${{${daily} }}`, "    if: ${{ github.event.schedule != '47 3 * * *' }}"),
-    'images without records': () => change(weekly, '    needs: records\n', ''),
-    'images whatever records found': () => change(weekly, "    if: ${{ needs.records.outputs.found == 'true' }}\n", ''),
-    'the daily schedule at another time': () => change(weekly, "    - cron: '47 2 * * *'", "    - cron: '47 4 * * *'"),
-    'a third schedule': () => change(weekly, "    - cron: '47 2 * * *'\n", "    - cron: '47 2 * * *'\n    - cron: '5 5 * * *'\n"),
-    'a fifth job': () => `${weekly}\n  extra:\n    runs-on: ubuntu-latest\n`,
+    'audit every day': [/the gate of the job audit/, gate(`    if: \${{${daily} }}\n`, '')],
+    'records every day': [/the gate of the job records/, gate(` &&${daily} }}`, ' }}')],
+    'audit gated on another schedule': [/the gate of the job audit/, gate(`    if: \${{${daily} }}`, "    if: ${{ github.event.schedule != '47 3 * * *' }}")],
+    'images without records': [/the job images without records/, gate('    needs: records\n', '')],
+    'images whatever records found': [/the gate of the job images/, gate("    if: ${{ needs.records.outputs.found == 'true' }}\n", '')],
+    'the daily schedule at another time': [/the schedules/, gate("    - cron: '47 2 * * *'", "    - cron: '47 4 * * *'")],
+    'a third schedule': [/the schedules/, gate("    - cron: '47 2 * * *'\n", "    - cron: '47 2 * * *'\n    - cron: '5 5 * * *'\n")],
+    'a fifth job': [/the jobs/, () => `${weekly}\n  extra:\n    runs-on: ubuntu-latest\n`],
+    'a gate hidden behind a comment line': [/the gate of the job audit/, gate(`    if: \${{${daily} }}\n`, "  # the job records\n    if: ${{ always() }}\n")],
   });
 });
 
-test('review L2: every checkout of every workflow leaves no credential behind', () => {
+test('review L2: every checkout of every workflow is one pinned commit and leaves no credential behind', () => {
   const folder = new URL('../../.github/workflows/', import.meta.url);
-  let checkouts = 0;
+  const checkouts = [];
   for (const file of readdirSync(folder)) {
     const text = readFileSync(new URL(file, folder), 'utf8');
-    // A step is the text from one `      - ` to the next.
-    const steps = text.split(/^ {6}- /m).slice(1).filter((step) => /^\s*uses: actions\/checkout@/m.test(step));
+    const steps = checkoutsOf(parseWorkflow(text, file));
     assert.equal(steps.length, text.split('actions/checkout@').length - 1, `${file}: a checkout that was not read`);
     for (const step of steps) {
-      checkouts += 1;
-      assert.match(step, /^ {8}with:\n(?: {10}.*\n)*? {10}persist-credentials: false$/m, `${file}: ${step.split('\n')[0]}`);
+      assert.equal(step.with?.['persist-credentials'], false, `${file}: ${step.uses}`);
+      checkouts.push(step.uses);
     }
   }
-  assert.ok(checkouts >= 16, `${checkouts} checkouts read`);
-  // The reader itself: a checkout without the setting, and one that sets it to true, are refused.
-  const bad = ['uses: actions/checkout@abc # v4\n      ', 'uses: actions/checkout@abc\n        with:\n          persist-credentials: true\n'];
-  for (const step of bad) {
-    assert.doesNotMatch(step, /^ {8}with:\n(?: {10}.*\n)*? {10}persist-credentials: false$/m);
-  }
+  assert.ok(checkouts.length >= 16, `${checkouts.length} checkouts read`);
+  assert.equal(new Set(checkouts).size, 1, 'every checkout is the same commit');
+  assert.match(checkouts[0], /^actions\/checkout@[0-9a-f]{40}$/);
 });
 
 test('L5, M1: the Nexus secret rules pass on every tracked file, and the allow-list is narrow', () => {
-  const { rules, findings } = nexusSecretRules();
+  const config = parseConfig(readRepo('.gitleaks.toml'));
+  const { rules, findings } = nexusSecretRules(config);
   assert.deepEqual(rules.map((r) => r.id).sort(), [
     'nexus-bearer-token',
     'nexus-database-url-password',
@@ -1080,14 +1268,14 @@ test('L5, M1: the Nexus secret rules pass on every tracked file, and the allow-l
     }
   }
 
-  // The allow-lists by value: exactly the ones copied above, wherever they are in the file.
-  checkValueAllowLists(readFileSync(new URL('../../.gitleaks.toml', import.meta.url), 'utf8'));
-
+  // The whole config, and the repository: no ignore file, no .gitattributes that hides a diff.
+  checkGitleaksConfig(readRepo('.gitleaks.toml'));
   const root = new URL('../../', import.meta.url);
-  const files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0');
+  const files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
   checkNoIgnoreFile(files);
+  checkAttributes(files, readRepo);
   const found = [];
-  for (const file of files.filter(Boolean)) {
+  for (const file of files) {
     if (/\.(png|jpe?g|pdf|docx|xlsx|woff2?|ico)$/i.test(file)) continue;
     let text;
     try {
@@ -1105,41 +1293,39 @@ test('L5, M1: the Nexus secret rules pass on every tracked file, and the allow-l
 
   // An allow-list by commit names whole commit ids, and opens no file: the shared URL list of the database tests
   // had a made-up password in one commit, and a password written into it again is still a finding.
-  const toml = readFileSync(new URL('.gitleaks.toml', root), 'utf8');
-  const commits = [...toml.matchAll(/^\s*commits = \[(.*)\]$/gm)].flatMap((m) => m[1].split(',').map((c) => c.trim()));
-  assert.deepEqual(commits, ['"5d67cd8ba129cf19ff71218776a2b40907563eee"']);
+  const dbRule = config.rules.find((rule) => rule.id === 'nexus-database-url-password');
+  assert.deepEqual(dbRule.allowlists.flatMap((list) => list.commits ?? []), ['5d67cd8ba129cf19ff71218776a2b40907563eee']);
   const withPassword = ['postgresql://someone', 'made-up-value@db.example.com/nexus'].join(':');
   assert.deepEqual(findings('db/test/entra-url-cases.json', `"url": "${withPassword}"`), ['nexus-database-url-password']);
   assert.deepEqual(findings('db/test/entra-url-cases.json', '"url": "postgresql://someone:<password>@db.example.com/nexus"'), []);
 
   // M1: the three lines of ci.yml with the login of the throw-away database (the ci job, its schema check, and the
   // test jobs) are allowed as whole lines...
-  const ci = readFileSync(new URL('.github/workflows/ci.yml', root), 'utf8').split('\n');
-  const database = { regexTarget: 'line' };
+  const ci = readRepo('.github/workflows/ci.yml').split('\n');
   const login = ci.filter((line) => line.includes('postgres://postgres:'));
   assert.equal(login.length, 3);
   assert.match(ci[49], /TEST_DATABASE_ADMIN_URL: postgres:/);
   assert.match(ci[67], /DATABASE_ADMIN_URL: postgres:/);
   assert.match(ci[118], /TEST_DATABASE_ADMIN_URL: postgres:/);
-  const dbRule = rules.find((r) => r.id === 'nexus-database-url-password');
-  assert.equal(dbRule.allow.find((a) => a.regexes.length > 0).target, database.regexTarget);
+  const stand = rules.find((r) => r.id === 'nexus-database-url-password');
   for (const line of login) {
-    assert.match(line, dbRule.regex);
+    assert.match(line, stand.regex);
     assert.deepEqual(findings('.github/workflows/ci.yml', line), []);
+    // gitleaks may hand the line over with the newline before it: still the whole line.
+    assert.ok(new RegExp(CI_DATABASE_LINE).test(`\n${line}`), line);
   }
   // ...of ci.yml only (review L2): the same line in another workflow, in the code or in a test is a finding.
   for (const file of ['.github/workflows/e2e.yml', '.github/workflows/ci.yml.txt', 'apps/api/src/config/env.ts', 'docs/ci.yml']) {
     assert.deepEqual(findings(file, login[0]), ['nexus-database-url-password'], file);
   }
-  assert.deepEqual(dbRule.allow.filter((a) => a.both).map((a) => a.paths.map((p) => p.source)), [
-    [String.raw`^\.github\/workflows\/ci\.yml$`],
-  ]);
-  // ...and nothing else is: another password, another host, another port, another file.
+  // ...and nothing else is: another password, another host, another port, another file, or a second address on
+  // the same line (P1-GITLEAKS-PIN: the allow-list reads the whole line, from its start to its end).
   const word = ['made', 'up', 'word'].join('-');
   // Put together here, so that this file holds no such address itself.
   const ciLogin = ['postgres://postgres', 'postgres@localhost'].join(':');
+  const second = `postgres://nexus_api:${word}@psql-nexus-prod.example:5432/nexus`;
   const refused = [
-    `DATABASE_URL: postgres://nexus_api:${word}@psql-nexus-prod.example:5432/nexus`,
+    `DATABASE_URL: ${second}`,
     `DATABASE_ADMIN_URL: postgres://postgres:${word}@localhost:5432/postgres`,
     `DATABASE_ADMIN_URL: ${ciLogin}.evil.example:5432/postgres`,
     `DATABASE_ADMIN_URL: ${ciLogin}:6543/postgres`,
@@ -1150,6 +1336,12 @@ test('L5, M1: the Nexus secret rules pass on every tracked file, and the allow-l
       assert.deepEqual(findings(file, line), ['nexus-database-url-password'], `${file}: ${line}`);
     }
   }
+  const twoOnOneLine = `      DATABASE_ADMIN_URL: ${ciLogin}:5432/postgres ${second}`;
+  assert.deepEqual(findings('.github/workflows/ci.yml', twoOnOneLine), ['nexus-database-url-password', 'nexus-database-url-password']);
+  // Without the anchors, the allowed login would let the second address through.
+  const unanchored = structuredClone(config);
+  unanchored.rules.at(-1).allowlists.at(-1).regexes = ['postgres://postgres:p{1}ostgres@localhost:5432/'];
+  assert.deepEqual(nexusSecretRules(unanchored).findings('.github/workflows/ci.yml', twoOnOneLine), []);
 });
 
 test('review L1: the weekly scan has an environment of its own, limited to main', () => {
@@ -1170,15 +1362,15 @@ test('review L1: the weekly scan has an environment of its own, limited to main'
   assert.throws(() => checks({}).environment('scan'), /does not exist/);
   assert.throws(() => checks(scan).environment('staging'), /dev, prod or scan/);
 
-  const weekly = readFileSync(new URL('../../.github/workflows/weekly-scan.yml', import.meta.url), 'utf8');
+  const weekly = parseWorkflow(readRepo('.github/workflows/weekly-scan.yml'), 'weekly-scan.yml');
   // The only job that signs in uses `scan`, never the identity that can release.
-  assert.deepEqual(
-    [...weekly.matchAll(/^ {4}environment: (\S+)$/gm)].map((m) => m[1]),
+  same(
+    Object.values(weekly.jobs).map((job) => job.environment).filter(Boolean),
     ['scan'],
+    'weekly-scan.yml: the environments',
   );
-  const records = weekly.slice(weekly.indexOf('\n  records:\n'), weekly.indexOf('\n  images:\n'));
-  assert.ok(records.includes('release-checks.mjs environment scan'));
-  assert.ok(!records.includes('id-token'));
-  const images = weekly.slice(weekly.indexOf('\n  images:\n'));
-  assert.match(images, /needs: records\n\s+if: \$\{\{ needs\.records\.outputs\.found == 'true' \}\}/);
+  assert.ok(weekly.jobs.records.steps.some((step) => step.run?.includes('release-checks.mjs environment scan')));
+  assert.equal(weekly.jobs.records.permissions['id-token'], undefined);
+  assert.equal(weekly.jobs.images.needs, 'records');
+  assert.equal(weekly.jobs.images.if, "${{ needs.records.outputs.found == 'true' }}");
 });

@@ -199,7 +199,7 @@ jobs:
           --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/repo
           zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
           git --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1
-          --log-opts "--full-history HEAD" /repo
+          --log-opts "--full-history --text HEAD" /repo
       # The folder is `.`, so a file is named as the allow-lists name it (apps/..., not /repo/apps/...).
       - name: Secret scan of the checked-out files (gitleaks)
         shell: bash
