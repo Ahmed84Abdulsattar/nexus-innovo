@@ -484,10 +484,12 @@ function same(actual, expected, label) {
  * character. yaml reads U+2028 or a lone CR inside a comment as part of the comment, while GitHub's reader and
  * libyaml end the line there, so a key behind it (`if: false`) would be seen by GitHub and not by this test. None
  * of them is in the files: .gitattributes keeps every file LF (`eol=lf`, pinned by checkAttributes), so a CRLF
- * file is refused too, on purpose. A tab is allowed.
+ * file is refused too, on purpose. A tab is allowed. U+FFFD (what reading as UTF-8 makes of a byte that is not
+ * UTF-8, such as a lone 0x85 that a Latin-1 reader would take as NEL) and U+FEFF (a byte order mark) are refused
+ * as well (fourth review N1).
  */
 // eslint-disable-next-line no-control-regex -- control characters are what this check looks for
-const CONTROL = /[\r\u0085\u2028\u2029\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+const CONTROL = /[\r\u0085\u2028\u2029\ufeff\ufffd\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 function checkPlainCharacters(text, file) {
   assert.doesNotMatch(text, CONTROL, `${file}: a control character or line separator`);
 }
@@ -1079,7 +1081,7 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
   refuses(checkGitleaksConfig, bypasses);
   // Third review M1: a line break that yaml or smol-toml may read in another way than gitleaks or GitHub.
   const CTRL = /: a control character or line separator$/;
-  const breaks = { CR: '\r', NEL: '\u0085', 'U+2028': '\u2028', 'U+2029': '\u2029', VT: '\v', FF: '\f', NUL: '\0', US: '\x1f', DEL: '\x7f' };
+  const breaks = { CR: '\r', NEL: '\u0085', 'U+2028': '\u2028', 'U+2029': '\u2029', VT: '\v', FF: '\f', NUL: '\0', US: '\x1f', DEL: '\x7f', 'U+FFFD': '\ufffd', BOM: '\ufeff' };
   refuses(
     checkGitleaksConfig,
     Object.fromEntries(
