@@ -32,6 +32,9 @@ const HOLE_CCW = [
   [55.14, 25.14],
 ];
 const HOLE_CW = [...HOLE_CCW].reverse();
+// The same square, half a degree to the east.
+const FAR = CCW.map(([x, y]) => [(x as number) + 0.5, y as number]);
+const FAR_CW = [...FAR].reverse();
 
 const reasonOf = (value: unknown): ZoneBoundaryRefusal | 'stored' => {
   const result = cleanZoneBoundary(value);
@@ -42,7 +45,7 @@ describe('cleanZoneBoundary', () => {
   it('keeps a clean Polygon and a clean MultiPolygon as they are', () => {
     const polygon = { type: 'Polygon', coordinates: [CCW, HOLE_CW] };
     expect(cleanZoneBoundary(polygon)).toEqual({ ok: true, boundary: polygon });
-    const multi = { type: 'MultiPolygon', coordinates: [[CCW, HOLE_CW], [CCW]] };
+    const multi = { type: 'MultiPolygon', coordinates: [[CCW, HOLE_CW], [FAR]] };
     expect(cleanZoneBoundary(multi)).toEqual({ ok: true, boundary: multi });
   });
 
@@ -52,10 +55,10 @@ describe('cleanZoneBoundary', () => {
       boundary: { type: 'Polygon', coordinates: [CCW, HOLE_CW] },
     });
     expect(
-      cleanZoneBoundary({ type: 'MultiPolygon', coordinates: [[CW], [CCW, HOLE_CCW]] }),
+      cleanZoneBoundary({ type: 'MultiPolygon', coordinates: [[FAR_CW], [CCW, HOLE_CCW]] }),
     ).toEqual({
       ok: true,
-      boundary: { type: 'MultiPolygon', coordinates: [[CCW], [CCW, HOLE_CW]] },
+      boundary: { type: 'MultiPolygon', coordinates: [[FAR], [CCW, HOLE_CW]] },
     });
   });
 
@@ -112,7 +115,67 @@ describe('cleanZoneBoundary', () => {
     return [...ring, ring[0] as number[]];
   };
 
+  const round7 = (n: number): number => Math.round(n * 1e7) / 1e7;
+  const shift = (ring: number[][], dx: number): number[][] =>
+    ring.map(([x, y]) => [round7((x as number) + dx), y as number]);
+
+  it('keeps polygons that touch along a side, a polygon in a hole of another, and a hole that touches its outer ring', () => {
+    // Two squares that share the side at 55.2.
+    expect(reasonOf({ type: 'MultiPolygon', coordinates: [[CCW], [shift(CCW, 0.1)]] })).toBe(
+      'stored',
+    );
+    // A small square inside the hole of the large one.
+    const inHole = [
+      [55.145, 25.145],
+      [55.155, 25.145],
+      [55.155, 25.155],
+      [55.145, 25.155],
+      [55.145, 25.145],
+    ];
+    expect(reasonOf({ type: 'MultiPolygon', coordinates: [[CCW, HOLE_CW], [inHole]] })).toBe(
+      'stored',
+    );
+    // A triangle hole with one corner on the outer ring.
+    const touching = [
+      [55.1, 25.15],
+      [55.15, 25.14],
+      [55.15, 25.16],
+      [55.1, 25.15],
+    ];
+    expect(reasonOf({ type: 'Polygon', coordinates: [CCW, touching] })).toBe('stored');
+  });
+
   const REFUSED: [what: string, value: unknown, reason: ZoneBoundaryRefusal][] = [
+    [
+      'a hole outside its outer ring',
+      { type: 'Polygon', coordinates: [CCW, shift(HOLE_CW, 0.2)] },
+      'hole_outside',
+    ],
+    [
+      'a hole that crosses its outer ring',
+      { type: 'Polygon', coordinates: [CCW, shift(HOLE_CW, 0.05)] },
+      'hole_outside',
+    ],
+    [
+      'a hole that is the whole outer ring',
+      { type: 'Polygon', coordinates: [CCW, CW] },
+      'hole_outside',
+    ],
+    [
+      'two polygons that cross',
+      { type: 'MultiPolygon', coordinates: [[CCW], [shift(CCW, 0.05)]] },
+      'polygons_overlap',
+    ],
+    [
+      'a polygon inside another',
+      { type: 'MultiPolygon', coordinates: [[CCW], [HOLE_CCW]] },
+      'polygons_overlap',
+    ],
+    [
+      'the same polygon twice',
+      { type: 'MultiPolygon', coordinates: [[CCW], [CCW]] },
+      'polygons_overlap',
+    ],
     ['null', null, 'not_an_object'],
     ['a text', 'Polygon', 'not_an_object'],
     ['an array', [CCW], 'not_an_object'],

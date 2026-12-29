@@ -49,11 +49,16 @@ export class BimZoneStore {
   }
 
   /**
-   * Every live building model of this source with a current (`ready`) version, in a live project. The model is
-   * keyed by the source's file (`bim.model.external_id` = `bim.source_item.external_id`, P2-50), and the file is
-   * read through live catalogue rows only.
+   * Every live model of this source with a current (`ready`) version, in a live project, and how many of them
+   * have no live building yet (those have no levels, so they are skipped and counted).
+   *
+   * THE KEYS ARE P2-50'S, and this is the one place that knows them:
+   * - `bim.model` is keyed by (`source_system`, `external_id`): the source project's own source system (for
+   *   example `autodesk_forma`, not `bim`) and the `external_id` of the file (`bim.source_item`);
+   * - `bim.model.building_id` is NULL until the model has a `ready` version;
+   * - the file is read through live catalogue rows only.
    */
-  async currentModels(): Promise<CurrentModel[]> {
+  async currentModels(): Promise<{ models: CurrentModel[]; noBuilding: number }> {
     const rows = await this.tx((trx) =>
       trx
         .selectFrom('bim.model as m')
@@ -63,7 +68,7 @@ export class BimZoneStore {
         .innerJoin('bim.source_project as sp', (join) =>
           join
             .onRef('sp.project_id', '=', 'm.project_id')
-            .on('sp.source_system', '=', this.sourceSystem)
+            .onRef('sp.source_system', '=', 'm.source_system')
             .on('sp.retired_at', 'is', null),
         )
         .innerJoin('bim.source_item as si', (join) =>
@@ -73,10 +78,13 @@ export class BimZoneStore {
             .on('si.retired_at', 'is', null),
         )
         .innerJoin('core.project as pr', 'pr.id', 'm.project_id')
+        .leftJoin('core.building as b', (join) =>
+          join.onRef('b.id', '=', 'm.building_id').on('b.retired_at', 'is', null),
+        )
         .select([
           'm.id as model_id',
           'm.project_id',
-          'm.building_id',
+          'b.id as building_id',
           'm.external_id',
           'v.source_version_id',
           'sp.external_id as project_external_id',
@@ -85,19 +93,25 @@ export class BimZoneStore {
           'pr.latitude',
           'pr.longitude',
         ])
+        .where('m.source_system', '=', this.sourceSystem)
         .where('m.retired_at', 'is', null)
-        .where('m.building_id', 'is not', null)
         .where('pr.retired_at', 'is', null)
         .orderBy('m.id')
         .execute(),
     );
-    return rows.map((r): CurrentModel => {
+    const models: CurrentModel[] = [];
+    let noBuilding = 0;
+    for (const r of rows) {
+      if (r.building_id === null) {
+        noBuilding += 1;
+        continue;
+      }
       const longitude = r.longitude === null ? Number.NaN : Number(r.longitude);
       const latitude = r.latitude === null ? Number.NaN : Number(r.latitude);
-      return {
+      models.push({
         modelId: r.model_id,
         projectId: r.project_id,
-        buildingId: r.building_id as string,
+        buildingId: r.building_id,
         sourceItemExternalId: r.external_id,
         sourceVersionId: r.source_version_id,
         project: {
@@ -108,8 +122,9 @@ export class BimZoneStore {
         ...(Number.isFinite(longitude) && Number.isFinite(latitude)
           ? { projectPoint: { longitude, latitude } }
           : {}),
-      };
-    });
+      });
+    }
+    return { models, noBuilding };
   }
 
   /** Stored data, not trusted input: anything that is not text to text is dropped. */

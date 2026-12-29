@@ -121,6 +121,39 @@ A camera carries `externalId`, `name`, `siteExternalId?`, `sourceState?` (as rep
 - **`completedFolders` says which folders were read to the end**, page by page, like `completedDays` of a daily fact page. It lists a folder when the items directly in it (not what lies below them) have all been yielded, **among the file types the walk asked for** (`fileTypes`): all its folders and all its files of those types. It says nothing about files of other types. A walk that is cut by `maxDepth`, by the run's time limit or by an error is not `complete`, but the folders it lists are finished: what is missing from one of them may be counted as missed, among those file types only (every file, when the walk named none). A folder that is not listed changes nothing. A walk that ends with an error hands over its held-back page first, so nothing finished is lost.
 - **`maxDepth` counts levels below the start.** The items directly below the start are level 1 (in a walk of the whole project: the top folders). A folder on level `maxDepth` is listed and not opened. It is a **whole number, 1 or more**; absent means no limit. Any other value (0, a negative number, a fraction) is refused with a `RangeError` before the source is called, and the contract test checks it.
 
+### 1.4 `ModelZoneReader`: the rooms of one model version (P2-51)
+
+A model source that can list rooms and areas implements `readZones(version)` next to `ModelSourceConnector` (`packages/connectors/core/src/model-zone-reader.ts`). Read-only, and no person is carried.
+
+- **The answer** is `{ found: true, zones, invalidRows }` or `{ found: false, reason }`. A model with no rooms is `found: true` with an empty list. `found: false` means the source has no room list for this version; nothing is changed then.
+- **A zone** has `externalId` (the room's own id inside the model, stable over versions and renames), `name`, and when the model gives them `number`, `kind`, `levelGuid` (the level's id inside the model) and `boundary` (GeoJSON in WGS 84). Nothing is worked out.
+- **No source implements it today.** The Autodesk connector's `readRooms` makes no request, because the data it may read has no room field (Q506). The spike P2-41a decides whether rooms and their outlines can be read.
+
+**The zone sync (`apps/worker/src/jobs/bim-zone-sync/`)** is a step of `bim-source-sync` (`afterVersions`). It is not wired until a reader and the keys exist (Q527). One run:
+
+1. It retires the zones whose level or building is retired (one statement, no outside call).
+2. For every live model of the source with a current (`ready`) version that it has not read yet, it reads the rooms once, inside `run.call`, so the connector's request budget and the run's time apply. A model with no live building yet is skipped and counted.
+3. It writes that model's zones in one transaction and remembers the version in `integration.cursor` (job `bim-zone-sync`). So a version is read once, whatever the number of users or runs.
+
+The rules of a write:
+
+| Case | What happens |
+| --- | --- |
+| The key | `source_system = 'bim'`, `external_id = '<file external id>:<room id>'`, like a level of the model. |
+| Name, kind | As the model gives them. The room number is kept in `bim_ref.number` (`core.zone` has no number column, Q641). |
+| The level | Found by `core.level.model_level_guid` among the live levels of the model's building. A room on a level Nexus does not know, or with no level reference, makes no zone; one log line counts them. |
+| A room that is gone | `retired_at` is set. The row is never deleted. Only after a list that is whole: when the source or the plan dropped a row, nothing is retired. |
+| A room that is back | The same row, `retired_at = NULL`. |
+| A row that did not change | Not written. |
+| The outline | Stored only when `cleanZoneBoundary` (`@nexus/shared`) accepts it: a `Polygon` or `MultiPolygon` with only `type` and `coordinates`, closed rings, the ring direction of RFC 7946, 7 decimals, no ring that crosses itself or has no area, no hole outside its outer ring, no overlapping polygons, at most 2,000 points and 64 KB. The ring direction is put right and a height is dropped; everything else is refused, never repaired. The database checks the shape and the size again (`zone_boundary_chk`). |
+| Too far | An outline whose middle is more than 5,000 m from the project's point is not stored. A project with no point is not checked. One log line a run counts them (Q643). |
+| No outline | The zone is still made, with `boundary` null, and is listed on its floor. |
+| A read that fails | That model stays as it is and is asked again at the next run; the others go on. A budget refusal or the end of the run's time cuts the step. |
+
+The log lines (`nexus.bim_zone.not_shown`, `nexus.bim_zone.read_failed`) carry the model id, a fixed reason and a count. Never a name, and never a message of the source.
+
+**Retiring a level (Q538).** The writer that retires a level calls `retireZonesOfLevels(trx, levelIds, at)` in the same transaction (the model sync, P2-50). Step 1 above is the net below it.
+
 ## 2. Where the code differs from the sketch in `05` section 11.1
 
 ADR 0020 names the interfaces and their methods; the code uses exactly those names. `05` section 11.1 had a sketch of the types "to be fixed in task P2-04". The final types differ from the sketch in these points (the sketch in `05` now shows the final form):

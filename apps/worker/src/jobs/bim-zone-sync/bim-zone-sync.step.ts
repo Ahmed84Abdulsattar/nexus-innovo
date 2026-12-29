@@ -40,8 +40,8 @@ const READ_TIMEOUT_MS = 60_000;
 
 export interface ZoneSyncLogLine {
   event: 'nexus.bim_zone.not_shown' | 'nexus.bim_zone.read_failed';
-  /** `bim.model.id`. Never a name. */
-  modelId: string;
+  /** `bim.model.id`. Never a name. Absent on a line that counts over the whole run. */
+  modelId?: string;
   /** A fixed code. */
   reason: string;
   count?: number;
@@ -73,7 +73,12 @@ export class BimZoneSyncStep implements BimSourceSyncStep {
 
     result.written += await store.retireOrphans(context.startedAt);
 
-    const models = await store.currentModels();
+    const { models, noBuilding } = await store.currentModels();
+    // A model with no building yet has no levels: skipped, and counted once per run.
+    if (noBuilding > 0)
+      log({ event: 'nexus.bim_zone.not_shown', reason: 'no_building', count: noBuilding });
+    /** Outlines not stored because they are too far from their project, over the whole run. */
+    let tooFar = 0;
     const cursor = await store.loadCursor();
     const before = JSON.stringify(cursor);
     // A model that is gone is forgotten; if it comes back, its version is read again.
@@ -148,9 +153,18 @@ export class BimZoneSyncStep implements BimSourceSyncStep {
         });
         result.written += await store.apply(plan, model.projectId, context.startedAt);
         this.report(model.modelId, plan, read.invalidRows, log);
+        tooFar += plan.counts.boundaryRefused.too_far_from_project ?? 0;
         cursor[model.modelId] = model.sourceVersionId;
       }
     } finally {
+      // Once per run: a model with a default location would put every room far away.
+      if (tooFar > 0) {
+        log({
+          event: 'nexus.bim_zone.not_shown',
+          reason: 'boundary_too_far_from_project',
+          count: tooFar,
+        });
+      }
       // What was read is remembered even when the step is cut. Never after the run was cancelled.
       if (JSON.stringify(cursor) !== before && (!run.signal.aborted || run.timedOut)) {
         await new BimZoneStore(context.db, context.sourceSystem).saveCursor(
@@ -178,7 +192,8 @@ export class BimZoneSyncStep implements BimSourceSyncStep {
     line('invalid_rows', counts.invalid + invalidRows);
     line('other_project', counts.otherProject);
     for (const [reason, count] of Object.entries(counts.boundaryRefused)) {
-      line(`boundary_${reason}`, count);
+      // The distance is counted over the whole run, in one line.
+      if (reason !== 'too_far_from_project') line(`boundary_${reason}`, count);
     }
     if (counts.retireSkipped) line('retire_skipped', 1);
   }

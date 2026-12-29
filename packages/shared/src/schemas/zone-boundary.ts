@@ -17,8 +17,9 @@ import {
  * - a height (a third number of a position) is dropped, and a number is cut to 7 decimals (about a centimetre).
  *
  * Everything else is refused: another geometry type, another member (`crs`, `bbox`: the first would say the numbers
- * are not WGS 84), a ring that is not closed, has fewer than 4 positions, has no area or crosses itself, a number
- * outside the ranges of longitude and latitude, and a boundary over the limits.
+ * are not WGS 84), a ring that is not closed, has fewer than 4 positions, has no area or crosses itself, a hole
+ * that is not inside its outer ring, polygons that overlap, a number outside the ranges of longitude and latitude,
+ * and a boundary over the limits.
  *
  * Pure: no database, no clock. The worker calls it; the database then checks the shape and the size
  * (`zone_boundary_chk`, migration 0034).
@@ -42,6 +43,8 @@ export const ZONE_BOUNDARY_REFUSALS = [
   'ring_not_closed',
   'ring_no_area',
   'ring_crosses_itself',
+  'hole_outside',
+  'polygons_overlap',
   'too_many_points',
   'too_many_parts',
   'too_large',
@@ -174,10 +177,114 @@ function ringOf(value: unknown, outer: boolean, count: { points: number }): Zone
   return area > 0 === outer ? ring : ring.reverse();
 }
 
+/** Do two sides cross at one point inside both? Touching at a corner or along a stretch is not a crossing. */
+function sidesCross(
+  p1: ZonePosition,
+  p2: ZonePosition,
+  p3: ZonePosition,
+  p4: ZonePosition,
+): boolean {
+  const d1 = cross(p3, p4, p1);
+  const d2 = cross(p3, p4, p2);
+  const d3 = cross(p1, p2, p3);
+  const d4 = cross(p1, p2, p4);
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+}
+
+function ringsCross(a: ZoneRing, b: ZoneRing): boolean {
+  for (let i = 0; i < a.length - 1; i++) {
+    for (let j = 0; j < b.length - 1; j++) {
+      if (
+        sidesCross(
+          a[i] as ZonePosition,
+          a[i + 1] as ZonePosition,
+          b[j] as ZonePosition,
+          b[j + 1] as ZonePosition,
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Where a point is against a closed ring. */
+function placeOf(point: ZonePosition, ring: ZoneRing): 'inside' | 'on' | 'outside' {
+  let inside = false;
+  for (let i = 0; i < ring.length - 1; i++) {
+    const a = ring[i] as ZonePosition;
+    const b = ring[i + 1] as ZonePosition;
+    if (cross(a, b, point) === 0 && within(a[0], b[0], point[0]) && within(a[1], b[1], point[1])) {
+      return 'on';
+    }
+    if (a[1] > point[1] !== b[1] > point[1]) {
+      const x = a[0] + ((point[1] - a[1]) * (b[0] - a[0])) / (b[1] - a[1]);
+      if (x > point[0]) inside = !inside;
+    }
+  }
+  return inside ? 'inside' : 'outside';
+}
+
+/** Is the ring `inner` inside the ring `outer`? It may touch it; it may not cross it or lie outside it. */
+function ringInside(inner: ZoneRing, outer: ZoneRing): boolean {
+  if (ringsCross(inner, outer)) return false;
+  let touchesOnly = true;
+  for (const point of inner.slice(0, -1)) {
+    const place = placeOf(point, outer);
+    if (place === 'outside') return false;
+    if (place === 'inside') touchesOnly = false;
+  }
+  // Every corner on the outer ring: the two rings are the same outline, so the hole leaves nothing.
+  return !touchesOnly;
+}
+
+/** The corners of a ring and the middle of each of its sides. */
+function samplesOf(ring: ZoneRing): ZonePosition[] {
+  const samples: ZonePosition[] = [];
+  for (let i = 0; i < ring.length - 1; i++) {
+    const a = ring[i] as ZonePosition;
+    const b = ring[i + 1] as ZonePosition;
+    samples.push(a, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+  }
+  return samples;
+}
+
+/**
+ * Do two polygons share an area? Touching along a side or at a corner is not an overlap, and a polygon that lies
+ * in a hole of the other is apart from it. Found by: two outer sides that cross; the same outline twice; or a
+ * corner or the middle of a side of one that is inside the other (and not in one of its holes).
+ */
+function polygonsOverlap(a: ZoneRing[], b: ZoneRing[]): boolean {
+  const outerA = a[0] as ZoneRing;
+  const outerB = b[0] as ZoneRing;
+  if (ringsCross(outerA, outerB) || sameOutline(outerA, outerB)) return true;
+  const reaches = (ring: ZoneRing, into: ZoneRing[]): boolean =>
+    samplesOf(ring).some(
+      (point) =>
+        placeOf(point, into[0] as ZoneRing) === 'inside' &&
+        !into.slice(1).some((hole) => placeOf(point, hole) !== 'outside'),
+    );
+  return reaches(outerA, b) || reaches(outerB, a);
+}
+
+/** Every corner of each ring lies on the other: the two rings draw the same outline. */
+function sameOutline(a: ZoneRing, b: ZoneRing): boolean {
+  return (
+    a.slice(0, -1).every((point) => placeOf(point, b) === 'on') &&
+    b.slice(0, -1).every((point) => placeOf(point, a) === 'on')
+  );
+}
+
 function polygonOf(value: unknown, count: { points: number }): ZoneRing[] {
   if (!Array.isArray(value) || value.length === 0) throw new Refused('bad_coordinates');
   if (value.length > FOOTPRINT_MAX_HOLES + 1) throw new Refused('too_many_parts');
-  return value.map((ring, index) => ringOf(ring, index === 0, count));
+  const rings = value.map((ring, index) => ringOf(ring, index === 0, count));
+  const outer = rings[0] as ZoneRing;
+  for (const hole of rings.slice(1)) {
+    if (!ringInside(hole, outer)) throw new Refused('hole_outside');
+  }
+  return rings;
 }
 
 /**
@@ -205,6 +312,14 @@ export function cleanZoneBoundary(value: unknown): ZoneBoundaryResult {
         type: 'MultiPolygon',
         coordinates: coordinates.map((polygon) => polygonOf(polygon, count)),
       };
+      const polygons = boundary.coordinates;
+      for (let i = 0; i < polygons.length; i++) {
+        for (let j = i + 1; j < polygons.length; j++) {
+          if (polygonsOverlap(polygons[i] as ZoneRing[], polygons[j] as ZoneRing[])) {
+            throw new Refused('polygons_overlap');
+          }
+        }
+      }
     }
     // As PostgreSQL writes jsonb as text (a space after each comma and colon), which is what the CHECK measures.
     const stored = JSON.stringify(boundary).replace(/,/g, ', ').replace(/:/g, ': ');
