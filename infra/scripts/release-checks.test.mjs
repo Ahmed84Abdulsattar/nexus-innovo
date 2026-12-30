@@ -594,6 +594,16 @@ const GITLEAKS_CONFIG = {
       ['apps/worker/test/p2-04-job-runner.test.ts'],
       ['^abc123456789$'],
     ),
+    // P2-SEC-b: one commit of this branch wrote a made-up _authToken value in a test of this file; the file has
+    // since built it at run time. That commit, this file and that value only.
+    {
+      description: 'A made-up _authToken value in one commit of infra/scripts/release-checks.test.mjs (P2-SEC-b), since built at run time',
+      targetRules: ['generic-api-key'],
+      condition: 'AND',
+      commits: ['4cfb053781f397948524f90027eacfe93783c78b'],
+      paths: [exact('infra/scripts/release-checks.test.mjs')],
+      regexes: ['^abc123def456$'],
+    },
     valueList(
       'A made-up Autodesk model id (base64 of urn:adsk.wipprod:fs.file:vf.abc?version=1) in one test of the model bench (P2-60); an id, not a key',
       'nexus-high-entropy-key',
@@ -1941,7 +1951,7 @@ test('P2-SEC-b: the lockfile scan reads every pnpm-lock.yaml and nothing else, a
     same(findings(lock, `    awsKey: ${['AKIA', upper].join('')}`), ['nexus-lockfile-aws-access-key'], lock);
     same(findings(lock, `    tarball: https://bucket.example/x.tgz?${['X-Amz-Signature', hex].join('=')}`), ['nexus-lockfile-aws-signature'], lock);
     same(findings(lock, `    npmToken: ${npm}`).sort(), ['nexus-high-entropy-key', 'nexus-lockfile-npm-token'], lock);
-    same(findings(lock, `    //registry.example/:${['_authToken', 'abc123def456'].join('=')}`), ['nexus-lockfile-auth-token'], lock);
+    same(findings(lock, `    //registry.example/:${['_authToken', 'abc123'.repeat(2)].join('=')}`), ['nexus-lockfile-auth-token'], lock);
     same(findings(lock, `    "_authToken": "${['$', '{NPM_TOKEN}'].join('')}"`), ['nexus-lockfile-auth-token'], lock);
     // The same names without a value, or a text that only looks alike, are no finding.
     for (const line of ['    _authToken:', `    ${['_authToken', 'abc123'].join('=')}`, `    awsKey: ${['AKIA', upper.slice(0, 15)].join('')}`, `    ${['npm', 'short'].join('_')}`]) {
