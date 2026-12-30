@@ -12,6 +12,7 @@ import {
   buildingListSchema,
   integrationHealthSchema,
   integrationRunPageSchema,
+  integrationSourceListSchema,
   modelAccessApsSchema,
   modelListSchema,
   projectOverviewSchema,
@@ -464,7 +465,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       ]);
     });
 
-    it('P2-26: the run list answers the same run as health, with the same details', async () => {
+    it('P2-26: the run list and the source list answer the same run as health, with the same details', async () => {
       const health = integrationHealthSchema.parse(
         (await t.get('/v1/admin/integrations/health?sourceSystem=autodesk_forma', 'admin')).json(),
       );
@@ -477,8 +478,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(run).toMatchObject({ id: last.id, job: 'bim_source_sync', status: 'ok' });
       expect(run!.details!.notShown).toEqual(last.details!.notShown);
       expect(run!.details!.notShownCount).toBe(last.details!.notShownCount);
+      // The source list (P2-50c) names the model source with the same newest run, as stored.
+      const sources = await t.get('/v1/admin/integrations/sources', 'admin');
+      expect(sources.statusCode, sources.body).toBe(200);
+      const forma = integrationSourceListSchema
+        .parse(sources.json())
+        .items.find((i) => i.sourceSystem === SOURCE);
+      expect(forma).toMatchObject({
+        enabled: true,
+        jobs: ['bim_source_sync'],
+        lastRun: { job: 'bim_source_sync', status: 'ok', startedAt: last.startedAt },
+      });
       // A non-admin never reads them (admin-wide, Q115).
       for (const user of ['leadership', 'project_manager', 'site_user', 'viewer']) {
+        expect((await t.get('/v1/admin/integrations/sources', user)).statusCode, user).toBe(403);
         expect(
           (await t.get('/v1/admin/integrations/runs?job=bim_source_sync', user)).statusCode,
           user,
@@ -491,12 +504,25 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       }
     });
 
-    it('P2-26: the sync makes no source link of the project: the model source is linked by its code only (Q490)', async () => {
-      // Behaviour of p2-main at P2-26 (P2-50c is changing this area): the admin's source links list no row the sync
-      // made, and the code link lives in bim.source_project.
+    it('P2-26: the sync makes no source link of the project, and none can be made by hand (Q490, Q723)', async () => {
+      // The admin's source links list no row the sync made, and the code link lives in bim.source_project. Since
+      // P2-50c nobody can make one by hand either (Q723): the model source holds models, not sites.
       const res = await t.get(`/v1/admin/projects/${projectId}/sources`, 'admin');
       expect(res.statusCode, res.body).toBe(200);
       expect(adminProjectSourcesSchema.parse(res.json()).items).toEqual([]);
+      const byHand = await t.app.inject({
+        method: 'POST',
+        url: `/v1/admin/projects/${projectId}/sources`,
+        headers: { authorization: `Bearer ${t.tokens['admin']}` },
+        payload: { sourceSystem: SOURCE, externalId: 'p2-26-by-hand' },
+      });
+      expect(byHand.statusCode, byHand.body).toBe(422);
+      expect(byHand.json<{ code: string }>().code).toBe('source_system_not_linkable');
+      expect(
+        adminProjectSourcesSchema.parse(
+          (await t.get(`/v1/admin/projects/${projectId}/sources`, 'admin')).json(),
+        ).items,
+      ).toEqual([]);
       expect(
         await rows(
           `SELECT job_number, project_id FROM bim.source_project

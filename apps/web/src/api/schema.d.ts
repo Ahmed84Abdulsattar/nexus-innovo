@@ -406,6 +406,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/integrations/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The source systems Nexus knows, for the health screen (admin). */
+        get: operations["listIntegrationSources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/integrations/runs": {
         parameters: {
             query?: never;
@@ -1661,6 +1678,7 @@ export interface components {
             /** Format: date-time */
             generatedAt: string;
             sourceSystem: string;
+            enabled: boolean;
             jobs: {
                 /** @enum {string} */
                 job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync";
@@ -1692,11 +1710,11 @@ export interface components {
                         })[];
                         notShown?: {
                             /** @enum {string} */
-                            kind: "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
+                            kind: "source_hub" | "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
                             projectId: string | null;
                             name: string | null;
                             /** @enum {string} */
-                            reason: "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point";
+                            reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point";
                             count?: number;
                         }[];
                         notShownCount?: number;
@@ -1740,11 +1758,11 @@ export interface components {
                     startedAt: string;
                     notShown?: {
                         /** @enum {string} */
-                        kind: "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
+                        kind: "source_hub" | "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
                         projectId: string | null;
                         name: string | null;
                         /** @enum {string} */
-                        reason: "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point";
+                        reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point";
                         count?: number;
                     }[];
                     notShownCount: number;
@@ -1782,6 +1800,22 @@ export interface components {
                 open: number;
             }[];
         };
+        IntegrationSourceListDto_Output: {
+            items: {
+                sourceSystem: string;
+                sourceName: string;
+                enabled: boolean;
+                jobs: ("catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync")[];
+                lastRun: {
+                    /** @enum {string} */
+                    job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync";
+                    /** @enum {string} */
+                    status: "running" | "ok" | "partial" | "failed" | "skipped";
+                    /** Format: date-time */
+                    startedAt: string;
+                } | null;
+            }[];
+        };
         IntegrationRunPageDto_Output: {
             items: {
                 id: string;
@@ -1811,11 +1845,11 @@ export interface components {
                     })[];
                     notShown?: {
                         /** @enum {string} */
-                        kind: "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
+                        kind: "source_hub" | "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
                         projectId: string | null;
                         name: string | null;
                         /** @enum {string} */
-                        reason: "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point";
+                        reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point";
                         count?: number;
                     }[];
                     notShownCount?: number;
@@ -4358,6 +4392,44 @@ export interface operations {
             };
         };
     };
+    listIntegrationSources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The source systems, by code. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationSourceListDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     AdminIntegrationsController_runs: {
         parameters: {
             query: {
@@ -4787,7 +4859,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unknown or disabled source system. A request that fails validation has no `code` and lists `errors`. */
+            /** @description Unknown or disabled source system, or a source of models that has no sites. A request that fails validation has no `code` and lists `errors`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -4798,7 +4870,7 @@ export interface operations {
                          * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
                          * @enum {string}
                          */
-                        code?: "source_system_unavailable";
+                        code?: "source_system_unavailable" | "source_system_not_linkable";
                     };
                 };
             };
@@ -5328,7 +5400,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Not a site item, or a disabled source system. A request that fails validation has no `code` and lists `errors`. */
+            /** @description Not a site item, a disabled source system, or a source of models that has no sites. A request that fails validation has no `code` and lists `errors`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -5339,7 +5411,7 @@ export interface operations {
                          * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
                          * @enum {string}
                          */
-                        code?: "link_todo_not_site" | "source_system_unavailable";
+                        code?: "link_todo_not_site" | "source_system_unavailable" | "source_system_not_linkable";
                     };
                 };
             };

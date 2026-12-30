@@ -157,6 +157,7 @@ function show(
   const health: IntegrationHealth = {
     generatedAt: NOW,
     sourceSystem: 'datoms',
+    enabled: true,
     jobs,
     budget,
     linkTodos: [],

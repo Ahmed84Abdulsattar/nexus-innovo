@@ -107,6 +107,7 @@ function show(lastRun: IntegrationRun | null, codes24h: string[] = []) {
   const health: IntegrationHealth = {
     generatedAt: NOW,
     sourceSystem: 'datoms',
+    enabled: true,
     jobs,
     budget: { windows: [], configuredShare: null, lastCallAt: null, latestRateLimit: null },
     linkTodos: [],

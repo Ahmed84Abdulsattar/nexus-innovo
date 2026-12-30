@@ -124,6 +124,7 @@ function healthy(over: Partial<IntegrationHealth> = {}): IntegrationHealth {
   return {
     generatedAt: NOW,
     sourceSystem: 'datoms',
+    enabled: true,
     jobs: [
       emptyJob('catalogue_sync'),
       emptyJob('asset_state'),

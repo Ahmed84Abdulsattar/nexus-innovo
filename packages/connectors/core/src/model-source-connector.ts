@@ -28,6 +28,22 @@ export interface SourceModelProject {
   jobNumber?: string;
 }
 
+/** Why a hub of the source was not read at all. */
+export type SourceModelHubNotReadReason =
+  /** The hub reports a region the connector does not know: it is never read with a guessed region. */
+  'region_unknown';
+
+/**
+ * A hub (account) the connector left out of the project list, so none of its projects is listed (P2-50c, Q692). Said,
+ * never dropped in silence: the worker shows it in integration health.
+ */
+export interface SourceModelHubNotRead {
+  externalId: string;
+  /** As reported; absent when the source sends none. */
+  name?: string;
+  reason: SourceModelHubNotReadReason;
+}
+
 /** One page of the project list. */
 export interface SourceModelProjectPage {
   projects: SourceModelProject[];
@@ -35,13 +51,18 @@ export interface SourceModelProjectPage {
   last: boolean;
   /**
    * True only on the last page, and only when every hub and every page was read and no row was invalid. A project
-   * is retired only after a complete list.
+   * is retired only after a complete list. A list with a hub that was not read (`hubsNotRead`) is never complete.
    */
   complete: boolean;
-  /** Rows dropped as invalid on this page (count only). */
+  /** Rows dropped as invalid on this page (count only). A hub that was not read is not an invalid row. */
   invalidRows: number;
   /** HTTP requests this page took, retries included. */
   attempts: number;
+  /**
+   * ONLY ON THE LAST PAGE, and only when there is one: the hubs the connector did not read (P2-50c). Absent means
+   * every hub of the hub list was read.
+   */
+  hubsNotRead?: SourceModelHubNotRead[];
 }
 
 /** `folder` or `file` (`bim.source_item.kind`). */

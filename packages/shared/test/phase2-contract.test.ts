@@ -445,12 +445,25 @@ describe('modules: the live fields, the modules list and the overview', () => {
     expect(shared.integrationHealthQuerySchema.parse({})).toEqual({ sourceSystem: 'datoms' });
     strictCase(shared.integrationHealthQuerySchema, { sourceSystem: 'materials_sheet' });
     refuses(shared.integrationHealthQuerySchema, { sourceSystem: 'x'.repeat(61) });
-    const source = { sourceSystem: 'datoms', sourceName: 'A source', enabled: true };
+    // The source list (P2-50c, Q691): the health jobs of each source and its newest run, with the stored status.
+    const source = {
+      sourceSystem: 'datoms',
+      sourceName: 'A source',
+      enabled: true,
+      jobs: ['live_poll'],
+      lastRun: null,
+    };
     answerCase(shared.integrationSourceSchema, source);
     answerCase(shared.integrationSourceListSchema, {
-      items: [{ ...source, lastRunAt: AT, lastRunOk: null }],
+      items: [{ ...source, lastRun: { job: 'live_poll', status: 'partial', startedAt: AT } }],
     });
     refuses(shared.integrationSourceSchema, { sourceSystem: 'datoms', sourceName: 'A source' });
+    refuses(shared.integrationSourceSchema, without(source, 'jobs'));
+    refuses(shared.integrationSourceSchema, { ...source, lastRunOk: true, lastRun: undefined });
+    refuses(shared.integrationSourceSchema, {
+      ...source,
+      lastRun: { job: 'live_poll', status: 'good', startedAt: AT },
+    });
   });
 
   it('integration health: what a sync could not show, and why (ADR 0026)', () => {
@@ -1537,6 +1550,7 @@ describe('coverage of the YAML', () => {
   const EXAMPLE_SCHEMAS: Record<string, z.ZodType> = {
     'GET /v1/config 200': shared.configResponseSchema,
     'GET /v1/admin/integrations/health 200': healthNotShownExampleSchema,
+    'GET /v1/admin/integrations/sources 200': shared.integrationSourceListSchema,
     'GET /v1/projects 200': shared.projectLivePageSchema,
     'GET /v1/projects/{projectId} 200': shared.projectLiveDetailSchema,
     'GET /v1/projects/{projectId}/modules 200': shared.projectModulesSchema,

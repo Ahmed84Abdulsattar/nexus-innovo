@@ -82,8 +82,8 @@ export class AdminLinkTodosController {
     'The item is not open or has no suggestion, the suggested project was retired, the exact-name match changed, or the site id was linked meanwhile.',
   )
   @ApiUnprocessableCodes(
-    ['link_todo_not_site', 'source_system_unavailable'],
-    'Not a site item, or a disabled source system.',
+    ['link_todo_not_site', 'source_system_unavailable', 'source_system_not_linkable'],
+    'Not a site item, a disabled source system, or a source of models that has no sites.',
   )
   async confirm(
     @CurrentAuth() auth: CurrentAuthValue,
