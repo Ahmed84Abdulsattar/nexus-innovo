@@ -1642,11 +1642,11 @@ export interface components {
             sourceSystem: string;
             jobs: {
                 /** @enum {string} */
-                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync";
+                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync";
                 lastRun: {
                     id: string;
                     /** @enum {string} */
-                    job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync";
+                    job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync";
                     /** @enum {string} */
                     status: "running" | "ok" | "partial" | "failed" | "skipped";
                     /** Format: date-time */
@@ -1663,9 +1663,25 @@ export interface components {
                     } | null;
                     /** @enum {string} */
                     detailsState: "ok" | "none" | "unreadable" | "too_large";
-                    details: {
+                    details: ({
+                        warnings?: ({
+                            code: string;
+                        } & {
+                            [key: string]: unknown;
+                        })[];
+                        notShown?: {
+                            /** @enum {string} */
+                            kind: "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
+                            projectId: string | null;
+                            name: string | null;
+                            /** @enum {string} */
+                            reason: "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level";
+                        }[];
+                        notShownCount?: number;
+                        notShownTruncated?: boolean;
+                    } & {
                         [key: string]: unknown;
-                    } | null;
+                    }) | null;
                 } | null;
                 lastSuccessAt: string | null;
                 lastCompletedAt: string | null;
@@ -1696,6 +1712,21 @@ export interface components {
                     /** Format: date-time */
                     lastSeenAt: string;
                 }[];
+                notShownRun: {
+                    id: string;
+                    /** Format: date-time */
+                    startedAt: string;
+                    notShown?: {
+                        /** @enum {string} */
+                        kind: "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
+                        projectId: string | null;
+                        name: string | null;
+                        /** @enum {string} */
+                        reason: "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level";
+                    }[];
+                    notShownCount: number;
+                    notShownTruncated: boolean;
+                } | null;
             }[];
             budget: {
                 windows: {
@@ -1721,7 +1752,7 @@ export interface components {
                     remaining: number | null;
                     reset: number | null;
                 } | null;
-            };
+            } | null;
             linkTodos: {
                 /** @enum {string} */
                 entityType: "site" | "asset" | "asset_type" | "status_value";
@@ -1732,7 +1763,7 @@ export interface components {
             items: {
                 id: string;
                 /** @enum {string} */
-                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync";
+                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync";
                 /** @enum {string} */
                 status: "running" | "ok" | "partial" | "failed" | "skipped";
                 /** Format: date-time */
@@ -1749,9 +1780,25 @@ export interface components {
                 } | null;
                 /** @enum {string} */
                 detailsState: "ok" | "none" | "unreadable" | "too_large";
-                details: {
+                details: ({
+                    warnings?: ({
+                        code: string;
+                    } & {
+                        [key: string]: unknown;
+                    })[];
+                    notShown?: {
+                        /** @enum {string} */
+                        kind: "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
+                        projectId: string | null;
+                        name: string | null;
+                        /** @enum {string} */
+                        reason: "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level";
+                    }[];
+                    notShownCount?: number;
+                    notShownTruncated?: boolean;
+                } & {
                     [key: string]: unknown;
-                } | null;
+                }) | null;
             }[];
             nextCursor: string | null;
         };
@@ -4217,7 +4264,9 @@ export interface operations {
     };
     AdminIntegrationsController_health: {
         parameters: {
-            query?: never;
+            query?: {
+                sourceSystem?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -4251,12 +4300,21 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     AdminIntegrationsController_runs: {
         parameters: {
             query: {
-                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync";
+                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync";
                 status?: "running" | "ok" | "partial" | "failed" | "skipped";
                 from?: string;
                 to?: string;

@@ -201,8 +201,12 @@ GRANT UPDATE (name, site_type_id, site_type_name, latitude, longitude, last_seen
 -- is the only writer (one set-based statement per run). The API only reads (migration worker_only, ADR 0026): it
 -- feeds no module itself any more, so its INSERT and UPDATE are revoked and the trigger project_module_api_guard is
 -- gone. Nobody has DELETE. The REVOKE also takes back the older column grants on a database that has them.
+-- The worker's grant is the columns its two steps write (migration 0036, P2-50b; module-freshness.step.ts and
+-- bim-model-sync/model-sync-step.ts): never connected_at, and never the key or feed_kind of a row after the insert.
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON core.project_module FROM nexus_api, nexus_worker;
-GRANT INSERT, UPDATE ON core.project_module TO nexus_worker;
+GRANT INSERT (project_id, module_key, source_system, feed_kind, poll_interval_seconds, last_data_at, last_checked_at)
+  ON core.project_module TO nexus_worker;
+GRANT UPDATE (poll_interval_seconds, last_data_at, last_checked_at, retired_at) ON core.project_module TO nexus_worker;
 GRANT INSERT, UPDATE ON ALL TABLES IN SCHEMA telemetry TO nexus_worker;
 REVOKE INSERT, UPDATE ON telemetry.status_map FROM nexus_worker;       -- display mapping is managed by admins (API)
 -- events.event: events never change (ADR 0015 section 3.3, migration 0015). The worker inserts an event once and may

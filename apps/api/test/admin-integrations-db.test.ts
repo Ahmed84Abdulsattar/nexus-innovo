@@ -234,17 +234,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect(j.warnings24h).toEqual([]);
           expect([j.runs24h, j.failed24h, j.partial24h, j.skipped24h]).toEqual([0, 0, 0, 0]);
         }
-        expect(h.budget.lastCallAt).toBeNull();
-        expect(h.budget.latestRateLimit).toBeNull();
-        expect(h.budget.windows.map((w) => w.window)).toEqual(['1h', '24h', '30d']);
-        expect(h.budget.windows.every((w) => w.calls === 0 && w.credits === 0)).toBe(true);
+        expect(h.budget!.lastCallAt).toBeNull();
+        expect(h.budget!.latestRateLimit).toBeNull();
+        expect(h.budget!.windows.map((w) => w.window)).toEqual(['1h', '24h', '30d']);
+        expect(h.budget!.windows.every((w) => w.calls === 0 && w.credits === 0)).toBe(true);
         expect(h.linkTodos).toEqual([
           { entityType: 'site', open: 0 },
           { entityType: 'asset', open: 0 },
           { entityType: 'asset_type', open: 0 },
           { entityType: 'status_value', open: 0 },
         ]);
-        expect(h.budget.configuredShare).not.toBeUndefined();
+        expect(h.budget!.configuredShare).not.toBeUndefined();
       });
     });
 
@@ -392,7 +392,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       });
 
       it('sums calls and credits per window from api_call', async () => {
-        const b = (await health()).budget;
+        const b = (await health()).budget!;
         const w = Object.fromEntries(b.windows.map((x) => [x.window, x]));
         expect(w['1h']).toMatchObject({
           calls: 4,
@@ -433,7 +433,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
       it('returns null rate-limit fields the call did not carry', async () => {
         await call('1 minute', 'assets.list', 200, 0, { mode: 'assets' });
-        const rl = (await health()).budget.latestRateLimit;
+        const rl = (await health()).budget!.latestRateLimit;
         expect(rl).toMatchObject({
           endpoint: 'assets.list',
           unit: null,
@@ -453,7 +453,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       });
 
       it('works through the nexus_api role (grants)', async () => {
-        const h = await new PostgresAdminIntegrationsRepository(apiDb).health();
+        const h = (await new PostgresAdminIntegrationsRepository(apiDb).health('datoms'))!;
         expect(integrationHealthSchema.safeParse(h).success).toBe(true);
         expect(job(h, 'live_poll').runs24h).toBe(5);
       });
@@ -602,7 +602,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         it('shares one read between concurrent callers', async () => {
           const repo = app.get<PostgresAdminIntegrationsRepository>(ADMIN_INTEGRATIONS_REPOSITORY);
           repo.ttlMs = 0;
-          const [a, b] = await Promise.all([repo.health(), repo.health()]);
+          const [a, b] = await Promise.all([repo.health('datoms'), repo.health('datoms')]);
           expect(b).toBe(a);
         });
 

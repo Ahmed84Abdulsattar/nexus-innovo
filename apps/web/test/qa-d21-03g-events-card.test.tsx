@@ -80,6 +80,7 @@ const job = (name: JobHealth['job'], over: Partial<JobHealth> = {}): JobHealth =
   lag: null,
   rollup: null,
   warnings24h: [],
+  notShownRun: null,
   ...over,
 });
 
@@ -417,7 +418,7 @@ describe('budget panel with sites calls in the answer (column: D21-06h)', () => 
 
   it('D21-06h: "—", never 0, when the answer has no sites count (an older API)', async () => {
     const h = health();
-    for (const w of h.budget.windows) delete w.siteCalls;
+    for (const w of h.budget!.windows) delete w.siteCalls;
     show(h);
     const panel = await section('DATOMS call budget');
     const list = within(panel).getByRole('list', { name: 'Calls and credits per window' });

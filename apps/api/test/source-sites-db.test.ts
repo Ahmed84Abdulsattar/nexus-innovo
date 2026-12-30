@@ -965,7 +965,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
 
     it('siteCalls counts the sites.list rows the worker recorded, per window, and bulkCalls leaves them out', async () => {
       const w = Object.fromEntries(
-        (await healthOf('admin')).budget.windows.map((x) => [x.window, x]),
+        (await healthOf('admin')).budget!.windows.map((x) => [x.window, x]),
       );
       expect(w['1h']).toMatchObject({
         calls: 5,

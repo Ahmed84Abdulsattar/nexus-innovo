@@ -319,7 +319,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           Charlie: [],
           Delta: ['no_model'],
         });
-        // No plan link table yet (P2-28): every plan is null, and plan and planMissing are never both set.
+        // No source version of Alpha's current version was read (the fixture has no catalogue rows) and no link was
+        // made: every plan is null, and plan and planMissing are never both set. The plans the worker links are read
+        // in p2-50-sync-then-read-db.test.ts (P2-50b).
         for (const level of items.flatMap((b) => b.levels)) {
           expect(level.plan).toBeNull();
           expect(level.planMissing).not.toBeNull();
@@ -1060,9 +1062,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect((await t.get(url)).statusCode).toBe(200);
           return siteLayoutStatements(query.mock.calls).length;
         };
-        // Buildings: one statement for the buildings and one for all their levels. Models: one.
+        // Buildings: one statement for the buildings, one for all their levels and one for all their plan links
+        // (P2-50b). Models: one.
         for (const [route, statements] of [
-          ['buildings', 2],
+          ['buildings', 3],
           ['models', 1],
         ] as const) {
           expect(await count(`/v1/projects/${few}/${route}`), route).toBe(statements);

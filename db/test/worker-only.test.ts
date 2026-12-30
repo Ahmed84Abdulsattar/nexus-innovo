@@ -316,7 +316,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('worker_only (PostgreSQL)', 
                                                             AND NOT tgisinternal) AS triggers,
                   has_column_privilege('nexus_api', 'core.project_module', 'last_data_at', 'INSERT') AS api_insert,
                   has_column_privilege('nexus_api', 'core.project_module', 'last_data_at', 'UPDATE') AS api_update,
-                  has_table_privilege('nexus_worker', 'core.project_module', 'INSERT') AS worker_insert,
+                  -- A column grant since 0036 (P2-50b): the worker still writes the module rows.
+                  has_column_privilege('nexus_worker', 'core.project_module', 'last_data_at', 'INSERT') AS worker_insert,
                   pg_get_functiondef('core.spatial_source_guard()'::regprocedure) LIKE '%was not found or is not a model building%' AS new_message,
                   pg_get_functiondef('bim.model_version_guard()'::regprocedure) LIKE '%keeps the failure reason it had%' AS keeps_reason`,
         )

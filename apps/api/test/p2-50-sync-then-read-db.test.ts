@@ -1,7 +1,7 @@
 import { AutodeskShapedTree, SyntheticModelSourceConnector } from '@nexus/connectors-core/testing';
 import { createDatabase, type Database } from '@nexus/db';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
-import { buildingListSchema, modelListSchema } from '@nexus/shared';
+import { buildingListSchema, integrationHealthSchema, modelListSchema } from '@nexus/shared';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
@@ -11,6 +11,9 @@ import { createDbApp, type DbApp } from './helpers/db-app.js';
  * P2-39's levels and plans, the model sync) run inside `bim-source-sync` against the synthetic tree of the test kit,
  * as the role `nexus_worker`; then the viewer read routes of P2-09 answer from what they wrote. Nothing names a real
  * project: every name and code is made up.
+ *
+ * P2-50b (Q616): the routes read what the worker wrote, the level's guid and its plan link, and integration health
+ * shows the run's `notShown[]` for the model source.
  */
 const SOURCE = 'autodesk_forma';
 const CODE = 'JOB-P2-50-READ';
@@ -147,11 +150,55 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         { guid: 'lvl-b1', plan: false },
         { guid: 'lvl-00', plan: true },
       ]);
-      // ...and the API does not read them yet (P2-50b, Q616): the route answers what it can, never a guess.
+      // ...and the API answers them as stored (P2-50b, Q616). The version was read to the end, so the floor with no
+      // tie says so; the other has the sheet the model ties to it, of the current version.
+      const version = await admin.query<{ id: string }>(
+        `SELECT v.id FROM bim.model_version v WHERE v.model_id = $1 AND v.status = 'ready'`,
+        [model.rows[0]!.id],
+      );
       expect(building!.levels.map((l) => [l.modelLevelGuid, l.plan, l.planMissing])).toEqual([
-        [null, null, 'not_read_yet'],
-        [null, null, 'not_read_yet'],
+        ['lvl-b1', null, 'no_2d_view_for_level'],
+        [
+          'lvl-00',
+          {
+            modelId: model.rows[0]!.id,
+            versionId: version.rows[0]!.id,
+            viewableGuid: 'sheet-a100',
+            name: 'A-100',
+            role: '2d',
+            kind: 'sheet',
+          },
+          null,
+        ],
       ]);
+    });
+
+    it('integration health of the model source shows the run and what it could not show (P2-50b)', async () => {
+      const res = await t.get('/v1/admin/integrations/health?sourceSystem=autodesk_forma', 'admin');
+      expect(res.statusCode, res.body).toBe(200);
+      const health = integrationHealthSchema.parse(res.json());
+      expect(health.sourceSystem).toBe(SOURCE);
+      expect(health.jobs.map((j) => j.job)).toEqual(['bim_source_sync']);
+      const run = health.jobs[0]!.lastRun;
+      expect(run).toMatchObject({ job: 'bim_source_sync', status: 'ok', detailsState: 'ok' });
+      // The floor with no 2D view, by its own name, in the Nexus project.
+      expect(run!.details!.notShown).toContainEqual({
+        kind: 'floor_plan',
+        projectId,
+        name: 'B1',
+        reason: 'no_view_for_level',
+      });
+      expect(run!.details!.notShownCount).toBe(run!.details!.notShown!.length);
+      expect(run!.details!.notShownTruncated).toBe(false);
+      // The DATOMS answer does not list it, and a code core.source_system does not have is refused.
+      const datoms = integrationHealthSchema.parse(
+        (await t.get('/v1/admin/integrations/health', 'admin')).json(),
+      );
+      expect(datoms.jobs.map((j) => j.job)).not.toContain('bim_source_sync');
+      expect(
+        (await t.get('/v1/admin/integrations/health?sourceSystem=no_such_source', 'admin'))
+          .statusCode,
+      ).toBe(422);
     });
 
     it('GET /models lists the synced model with its current version, delivered by the source viewer', async () => {

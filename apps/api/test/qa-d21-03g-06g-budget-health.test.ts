@@ -51,7 +51,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       return integrationHealthSchema.parse(res.json());
     };
     const windows = async (): Promise<Record<string, BudgetWindow>> =>
-      Object.fromEntries((await health()).budget.windows.map((w) => [w.window, w]));
+      Object.fromEntries((await health()).budget!.windows.map((w) => [w.window, w]));
     const insertCalls = (o: {
       ages: string[];
       endpoints: Split[];
@@ -95,7 +95,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       });
 
       it('no calls: every count is 0 and nothing is invented for the newest call', async () => {
-        const b = (await health()).budget;
+        const b = (await health()).budget!;
         expect(b.windows).toHaveLength(3);
         for (const w of b.windows) {
           expect(w).toEqual({
