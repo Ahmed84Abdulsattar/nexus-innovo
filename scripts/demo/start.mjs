@@ -26,9 +26,8 @@ import {
   assertDatabaseMode,
   assertNothingRecordedRuns,
   buildPackages,
-  confirmLiveDatoms,
+  liveDatomsGate,
   demoSwitches,
-  livePollingDatabases,
   runTypeScript,
   childEnvs,
   clearState,
@@ -77,7 +76,7 @@ async function main() {
         'powershell -ExecutionPolicy Bypass -File scripts/pg-local.ps1 start (or docker compose up -d)',
     ]);
   }
-  if (config.liveDatoms) await confirmLiveDatoms(config, { others: await livePollingDatabases(config) });
+  if (config.liveDatoms) await liveDatomsGate(config);
 
   const envs = childEnvs(config);
   if (!skipBuild) buildPackages(envs);

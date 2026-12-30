@@ -51,7 +51,7 @@ export const PROTECTED_DATABASES = ['nexus', 'nexus_preview'];
 const DEMO_DATABASE_PATTERN = /^nexus_demo(?:_[a-z0-9]{1,32})?$/;
 /** The real-content database (P2-25-PREP, Q830): `nexus_demo_real`, or with a suffix. Never the synthetic one's name. */
 export const DEFAULT_REAL_DATABASE = 'nexus_demo_real';
-const REAL_DATABASE_PATTERN = /^nexus_demo_real(?:_[a-z0-9]{1,27})?$/;
+const REAL_DATABASE_PATTERN = /^nexus_demo_real(?:_[a-z0-9]{1,32})?$/;
 
 /**
  * The reason a demo database name does not fit the mode, or undefined: real content only in `nexus_demo_real…`,
@@ -77,8 +77,8 @@ export function databaseNameRefusal(name) {
   if (PROTECTED_DATABASES.includes(name.toLowerCase())) {
     return `"${name}" is the ${name.toLowerCase() === 'nexus' ? 'development' : 'preview'} database; the demo uses its own database (${DEFAULT_DATABASE}) and never touches ${PROTECTED_DATABASES.join(' or ')}`;
   }
-  if (!DEMO_DATABASE_PATTERN.test(name)) {
-    return `"${name}" is not a demo database name: it must be ${DEFAULT_DATABASE} or ${DEFAULT_DATABASE}_<letters and digits>`;
+  if (!DEMO_DATABASE_PATTERN.test(name) && !REAL_DATABASE_PATTERN.test(name)) {
+    return `"${name}" is not a demo database name: it must be ${DEFAULT_DATABASE} or ${DEFAULT_DATABASE}_<letters and digits>, or ${DEFAULT_REAL_DATABASE} or ${DEFAULT_REAL_DATABASE}_<letters and digits> with --real`;
   }
   return undefined;
 }
@@ -292,7 +292,7 @@ export function demoSwitches(argv = process.argv.slice(2)) {
  * `real` (P2-25-PREP, Q830): the real-content mode. Its own database (`nexus_demo_real`), no synthetic content, and
  * the Autodesk service account, taken from `.env.demo` ONLY: the same names in the terminal are still refused, and
  * without `real` they are refused in the file too. `liveDatoms` (Q833): DATOMS_LIVE=true, the key and the
- * organisation from `.env.demo` only. The secrets are kept on a property that is not enumerable, so printing or
+ * organisation from `.env.demo` only, and only with `real`. The secrets are kept on a property that is not enumerable, so printing or
  * serialising the config shows none of them. `requireKeys` false (demo:reset --real, demo:check --real): the
  * account may be missing; then `secrets.autodesk` is undefined.
  */
@@ -303,6 +303,12 @@ export function loadDemoConfig({
   liveDatoms = false,
   requireKeys = true,
 } = {}) {
+  // Live DATOMS goes into the real-content database only, never next to synthetic content (P2-25-PREP review M2).
+  if (liveDatoms && !real) {
+    throw new DemoRefusal([
+      '--live-datoms needs --real: live DATOMS goes into the real-content database only (Q833); use pnpm demo:start --real --live-datoms',
+    ]);
+  }
   const fileText = demoFileText ?? (existsSync(DEMO_ENV_FILE) ? readFileSync(DEMO_ENV_FILE, 'utf8') : '');
   const { values: file, refused } = parseDemoFile(fileText, { real, liveDatoms });
   // The demo settings of the file are checked with the terminal's names (a name not on its list is refused once,
@@ -1108,17 +1114,31 @@ export function databaseMarkRefusal(config, mark) {
   return `the database ${config.database} was made for ${mark === null ? 'an unknown content' : mark.replace('nexus-demo:', '') + ' content'}, not ${want.replace('nexus-demo:', '')} content; nothing was changed (pnpm demo:reset${config.mode === 'real' ? ' --real' : ''} makes it new)`;
 }
 
-/** Refuses when the existing demo database was made for the other mode (its mark). */
-export async function assertDatabaseMode(config) {
-  const mark = await withMaintenance(config, async (c) => {
+/** The mark of the demo database: its text, null when it has none, undefined when there is no such database. */
+export function readDatabaseMark(config) {
+  return withMaintenance(config, async (c) => {
     const r = await c.query(
       `SELECT shobj_description(oid, 'pg_database') AS mark FROM pg_database WHERE datname = $1`,
       [assertDemoDatabase(config.database)],
     );
-    return r.rows[0]?.mark ?? null;
+    return r.rows.length === 0 ? undefined : (r.rows[0].mark ?? null);
   });
+}
+
+/** Refuses when the existing demo database was made for the other mode (its mark). */
+export async function assertDatabaseMode(config) {
+  const mark = (await readDatabaseMark(config)) ?? null;
   const reason = databaseMarkRefusal(config, mark);
   if (reason) throw new DemoRefusal([`DEMO_DB_NAME: ${reason}`]);
+}
+
+/**
+ * The reason demo:reset may not drop the database, or undefined. It may drop one with no mark (a crash between
+ * CREATE and COMMENT leaves one; the reset makes it new and marked), and never one marked for the other mode.
+ */
+export function resetMarkRefusal(config, mark) {
+  if (mark === undefined || mark === null || mark === databaseMark(config)) return undefined;
+  return `DEMO_DB_NAME: the database ${config.database} is marked ${mark}, not ${databaseMark(config)}; demo:reset${config.mode === 'real' ? ' --real' : ''} does not drop it`;
 }
 
 /** Drops the demo database, and only it: the name passes the guard first. */
@@ -1128,19 +1148,28 @@ export function dropDatabase(config) {
 
 // ---- Live DATOMS (P2-25-PREP, Q833) ----------------------------------------------------------------------
 
-/** A database polled DATOMS live when it has a live poll, or a DATOMS call, in this many minutes. */
+/** A database polled DATOMS live when one of its DATOMS runs of this many minutes says mode 'live'. */
 export const LIVE_POLL_RECENT_MINUTES = 15;
-const LIVE_SIGNS_SQL = [
-  `SELECT 1 FROM integration.sync_run WHERE job = 'live_poll' AND details->>'mode' = 'live'
-     AND started_at > now() - make_interval(mins => ${LIVE_POLL_RECENT_MINUTES}) LIMIT 1`,
-  `SELECT 1 FROM integration.api_call WHERE source_system = 'datoms'
-     AND at > now() - make_interval(mins => ${LIVE_POLL_RECENT_MINUTES}) LIMIT 1`,
-];
+/**
+ * The DATOMS jobs. Each writes `details.mode`, 'live' or 'fixtures' (packages/shared/src/sync-run.ts; live_poll,
+ * catalogue_sync, asset_state, events_sync). Only that mode counts (P2-25-PREP review M1): `integration.api_call`
+ * also holds the recorded answers of a worker on fixtures, so it is no sign of a live key.
+ */
+export const DATOMS_RUN_JOBS = ['live_poll', 'catalogue_sync', 'asset_state', 'events_sync'];
+export const LIVE_SIGN_SQL = `SELECT 1 FROM integration.sync_run
+  WHERE job IN (${DATOMS_RUN_JOBS.map((j) => `'${j}'`).join(', ')}) AND details->>'mode' = 'live'
+    AND started_at > now() - make_interval(mins => ${LIVE_POLL_RECENT_MINUTES}) LIMIT 1`;
+/** The live-scan sessions (review L1): read-only, and short, so a busy or locked database cannot hold the start. */
+export const LIVE_SCAN_CLIENT = {
+  connectionTimeoutMillis: 5000,
+  options: '-c default_transaction_read_only=on -c statement_timeout=5000 -c lock_timeout=2000',
+};
 
 /**
  * The other databases of the local PostgreSQL that polled DATOMS live in the last LIVE_POLL_RECENT_MINUTES minutes:
- * one polling environment per DATOMS key (Q359). Each is read in a read-only session (two SELECTs, nothing written),
- * as the local administrator. A database that cannot be read is listed too, as unknown: the start refuses either way.
+ * one polling environment per DATOMS key (Q359). Each is read in a read-only session (two SELECTs, nothing written,
+ * 5 s at most), as the local administrator. A database that cannot be read is listed too, as unknown, with its error
+ * code: the start refuses either way.
  * `listDatabases` and `query` are for the tests: () => names, and (databaseName, sql) => rowCount or a throw.
  */
 export async function livePollingDatabases(config, { listDatabases, query } = {}) {
@@ -1152,13 +1181,11 @@ export async function livePollingDatabases(config, { listDatabases, query } = {}
       const client = new pg.Client({
         connectionString: `postgres://${config.pg.adminUser}@${host}:${config.pg.port}/${encodeURIComponent(name)}`,
         application_name: 'nexus-demo-live-check',
+        ...LIVE_SCAN_CLIENT,
       });
       await client.connect();
       try {
-        await client.query('SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY');
-        const exists = await client.query(
-          `SELECT to_regclass('integration.sync_run') IS NOT NULL AND to_regclass('integration.api_call') IS NOT NULL AS ok`,
-        );
+        const exists = await client.query(`SELECT to_regclass('integration.sync_run') IS NOT NULL AS ok`);
         if (!exists.rows[0]?.ok) return 0;
         return (await client.query(sqlText)).rowCount;
       } finally {
@@ -1178,11 +1205,12 @@ export async function livePollingDatabases(config, { listDatabases, query } = {}
   const out = [];
   for (const name of names) {
     try {
-      let live = false;
-      for (const sqlText of LIVE_SIGNS_SQL) if ((await ask(name, sqlText)) > 0) live = true;
-      if (live) out.push({ name, why: `polled DATOMS live in the last ${LIVE_POLL_RECENT_MINUTES} minutes` });
-    } catch {
-      out.push({ name, why: 'could not be checked' });
+      if ((await ask(name, LIVE_SIGN_SQL)) > 0) {
+        out.push({ name, why: `polled DATOMS live in the last ${LIVE_POLL_RECENT_MINUTES} minutes` });
+      }
+    } catch (error) {
+      const code = typeof error?.code === 'string' && /^[A-Za-z0-9_]{1,32}$/.test(error.code) ? error.code : 'unknown';
+      out.push({ name, why: `could not be checked (error ${code})` });
     }
   }
   return out;
@@ -1219,6 +1247,16 @@ export async function confirmLiveDatoms(config, { others, ask, isTTY = process.s
         }
       })();
   if (typed?.trim() !== expected) throw new DemoRefusal(['--live-datoms was not confirmed; nothing was started']);
+}
+
+/**
+ * --live-datoms before anything starts, in this order: the scan of the other local databases, then the typed
+ * confirmation. A database that polls live refuses before anything is asked. `scan` and the confirmation's `ask`
+ * are for the tests.
+ */
+export async function liveDatomsGate(config, { scan = livePollingDatabases, ...confirm } = {}) {
+  const others = await scan(config);
+  await confirmLiveDatoms(config, { ...confirm, others });
 }
 
 /** Migrates and seeds the demo database, then loads the synthetic phase 2 content (once). */

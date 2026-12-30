@@ -7,7 +7,7 @@
 import { assertRuntimeDatabase, createDatabase } from '@nexus/db';
 import { formatRealRunSummary, readRealRunSummary } from './real-run-summary.js';
 
-const REAL_DATABASE = /^nexus_demo_real(?:_[a-z0-9]{1,27})?$/;
+const REAL_DATABASE = /^nexus_demo_real(?:_[a-z0-9]{1,32})?$/;
 
 async function main(): Promise<void> {
   if (process.env['APP_ENV'] !== 'local') throw new Error('APP_ENV must be local.');

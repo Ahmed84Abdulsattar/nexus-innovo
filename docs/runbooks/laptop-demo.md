@@ -184,6 +184,9 @@ The demo runs on the laptop: the API, the worker, the database and the web app k
 | `--real needs the Autodesk service account in .env.demo` | The keys are not in `.env.demo` yet (section 16.2), or a name is misspelled. Without the keys, start without `--real`. |
 | `an Autodesk setting, read only by pnpm demo:start --real` | `.env.demo` holds Autodesk lines and the start was without `--real`. Add `--real`, or comment those lines out. |
 | `was made for synthetic content, not real content` (or the other way) | That database belongs to the other mode. `pnpm demo:reset --real --yes` (or without `--real`) makes it new for this one. |
+| `--live-datoms needs --real` | Live DATOMS goes into the real-content database only: `pnpm demo:start --real --live-datoms`. |
+| `could not be checked (error …)` | The live check could not read that local database within 5 s, or may not read it. Find out what it is, or stop the server's other work, and start again. |
+| `is marked nexus-demo:synthetic, not nexus-demo:real; demo:reset --real does not drop it` | That database was made for the synthetic demo. Use another name (`DEMO_DB_NAME=nexus_demo_real_2`) or ask a developer. |
 | `polled DATOMS live in the last 15 minutes` | Another worker on this laptop polls DATOMS live with a key. Stop it, wait 15 minutes, and start again (section 16.3). |
 | `.demo/lock is in use by another program` | A virus scanner, an indexer or an editor has the lock file open. Wait a moment and run the command again. |
 | `could not verify pid` and a number (from stop, start or reset) | Windows did not answer the question "which program is this process id now". Nothing was stopped and `.demo/state.json` is kept. Run `pnpm demo:stop` again after a minute. If it says the same: Task Manager, Details, add the "Command line" column; if that process id has `nexus-demo-` in its command line, end it; then delete `.demo/state.json`. |
@@ -201,7 +204,7 @@ The demo runs on the laptop: the API, the worker, the database and the web app k
 
 - The scripts: `scripts/demo/lib.mjs` (every safety rule, tested by `scripts/demo/lib.test.mjs`; the process control on real processes by `scripts/demo/process.test.mjs`; both `pnpm demo:test`), `start.mjs`, `check.mjs`, `stop.mjs`, `reset.mjs`.
 - The content: `apps/worker/test/demo/synthetic-demo-content.ts` (the made-up tree and readers, and one run of `runBimSourceSync` with `createBimSourceSyncSteps`) and its entry point `seed-demo.ts`. It lives in a test folder, so the lint rule, the images and the test-kit scan keep it out of every app (ADR 0020 decision 15). No setting or variable of the worker can name a synthetic source.
-- Tests: `apps/api/test/p2-24-demo-content-db.test.ts` (the content, then the read routes, on a throwaway database); the CI job `demo` (`.github/workflows/ci.yml`: start, check, a second start refused, stop, nothing left running, then reset, start, check and stop again, and the canaries: a reset naming `nexus` or `nexus_preview` exits 2 and both databases are still there); the real-content refusals in the same job (`--real` without keys, `AUTODESK_*` without `--real`, `--live-datoms` beside a database that polls live, and with no terminal); `apps/worker/test/p2-25-prep-real-demo-db.test.ts` (the worker's config from the demo's `--real` names, its production steps against the Autodesk test kit's fake HTTP, the call count of section 16.1 and the kill switch); and the CI job `demo-windows` (`pnpm demo:test` on Windows, so the Windows paths of the process control run for real: pnpm through cmd.exe, `Get-CimInstance Win32_Process`, `taskkill`).
+- Tests: `apps/api/test/p2-24-demo-content-db.test.ts` (the content, then the read routes, on a throwaway database); the CI job `demo` (`.github/workflows/ci.yml`: start, check, a second start refused, stop, nothing left running, then reset, start, check and stop again, and the canaries: a reset naming `nexus` or `nexus_preview` exits 2 and both databases are still there); the real-content refusals in the same job (`--real` without keys, `AUTODESK_*` without `--real`, `--live-datoms` without `--real`), the live-DATOMS scan against fixture and live canaries, and `demo:reset --real` with its mark; `apps/worker/test/p2-25-prep-real-demo-db.test.ts` (the worker's config from the demo's `--real` names, its production steps against the Autodesk test kit's fake HTTP, the call count of section 16.1 and the kill switch); and the CI job `demo-windows` (`pnpm demo:test` on Windows, so the Windows paths of the process control run for real: pnpm through cmd.exe, `Get-CimInstance Win32_Process`, `taskkill`).
 
 ## 16. Real content (P2-25)
 
@@ -211,7 +214,9 @@ The real-content mode is ready. It waits for the keys (Q357) and for the answers
 
 ### 16.1 What `--real` does
 
-- **Its own database:** `nexus_demo_real` (or `nexus_demo_real_<letters and digits>`). The database carries a mark saying which content it was made for. `--real` never opens the synthetic `nexus_demo`, and the default mode never opens `nexus_demo_real`.
+- **Its own database:** `nexus_demo_real` (or `nexus_demo_real_<up to 32 letters and digits>`). The database carries a mark saying which content it was made for. `--real` never opens the synthetic `nexus_demo`, and the default mode never opens `nexus_demo_real`.
+  - A crash between creating the database and marking it leaves an unmarked `nexus_demo_real`, which `demo:start --real` refuses ("unknown content"). `pnpm demo:reset --real --yes` fixes it.
+  - `demo:reset --real` reads the mark before it drops anything. It drops a database with no mark or the real mark, and refuses one marked synthetic.
 - **No made-up content:** no sample projects and no synthetic models. The projects come from the DATOMS catalogue (on the recorded answers, or live with `--live-datoms`). The models come from the worker's own model sync.
 - **The Autodesk keys come from `.env.demo` only:** the five `AUTODESK_*` names (`.env.demo.example` lists them). The same names in the terminal are still refused. Without `--real`, they are refused in `.env.demo` too.
 - **Two processes get the keys:**
@@ -223,6 +228,7 @@ The real-content mode is ready. It waits for the keys (Q357) and for the answers
 ### 16.2 The day the keys arrive
 
 1. A developer puts the five `AUTODESK_*` lines into `.env.demo` on the demo laptop (never in the terminal, never in a chat or a ticket). The private key goes in double quotes, with its line breaks.
+   - While those lines are in `.env.demo`, a plain `pnpm demo:start` (synthetic content) refuses them. To rehearse on the sample data, move the lines out of `.env.demo` (comment them out, or keep them in a file outside the repository), and put them back for `--real`.
 2. `pnpm demo:stop` if a demo runs.
 3. `pnpm demo:reset --real --yes`, then `pnpm demo:start --real`.
 4. `pnpm demo:check --real`. The same 12 checks, on real content:
@@ -234,16 +240,20 @@ The real-content mode is ready. It waits for the keys (Q357) and for the answers
 
 ### 16.3 Live DATOMS (`--live-datoms`), only with Ahmed's go (Q359)
 
+- **Only with `--real`:** `pnpm demo:start --real --live-datoms`. `--live-datoms` alone is refused, so live DATOMS never goes into the synthetic database.
+- **Before the first live run:** `pnpm demo:reset --real --yes`, so the database holds no data from the recorded answers.
 - **What `.env.demo` must hold:**
   - `DATOMS_LIVE=true` (it is never read from the terminal);
   - `DATOMS_TOKEN`;
   - `DATOMS_ORG_ID`;
   - `DEMO_DATOMS_KEY_KIND`, `test` or `contract`, which says which key it is (docs/04). The start prints the kind, never the key.
-- **One polling environment per key:** the start refuses while another database on the laptop's PostgreSQL polled DATOMS live in the last 15 minutes. That includes a developer's `nexus`; each database is only read. Stop that worker first.
+- **One polling environment per key:** the start refuses while another database on the laptop's PostgreSQL polled DATOMS live in the last 15 minutes. That means a DATOMS run (`live_poll`, `catalogue_sync`, `asset_state` or `events_sync`) whose details say mode `live`; a worker on the recorded answers does not count. This includes a developer's `nexus`.
+  - Each database is only read, in a read-only session of at most 5 s.
+  - A database that cannot be read also refuses, as "could not be checked (error CODE)".
+  - Stop that worker first.
 - **Typed confirmation every time:** the start asks you to type `live <database>`, for example `live nexus_demo_real`. With no terminal it refuses.
 - **The quota:** the worker still uses at most a tenth of the shared DATOMS quota (ADR 0005).
 - **The test key:** docs/04 says it was valid until 10 November 2026, so expect the contract key.
-- **Combining the switches:** `pnpm demo:start --real --live-datoms` uses both.
 
 ### 16.4 After a real-content demo
 

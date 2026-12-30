@@ -1,4 +1,10 @@
 import { readFileSync } from 'node:fs';
+import {
+  assetStateDetailsSchema,
+  catalogueSyncDetailsSchema,
+  eventsSyncDetailsSchema,
+  livePollDetailsSchema,
+} from '@nexus/shared';
 import { createAutodeskFormaConnector } from '@nexus/connectors-autodesk-forma';
 import { createDatabase, type Database } from '@nexus/db';
 import { createTestDatabase, type TestDatabase } from '@nexus/db/testing';
@@ -67,6 +73,29 @@ describe('the demo and the worker agree on the Autodesk names (Q830)', () => {
       ).toEqual(expected);
     }
     expect(fake.calls).toHaveLength(0);
+  });
+});
+
+describe('the live-DATOMS scan of --live-datoms reads details.mode of every DATOMS job (review M1, Q833)', () => {
+  it('scripts/demo/lib.mjs DATOMS_RUN_JOBS are the DATOMS jobs, and each one writes mode live or fixtures', () => {
+    const lib = readFileSync(new URL('scripts/demo/lib.mjs', repoRoot), 'utf8');
+    const block = /export const DATOMS_RUN_JOBS = \[([^\]]*)\]/.exec(lib)?.[1] ?? '';
+    const jobs = [...block.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+    const schemas = [
+      livePollDetailsSchema,
+      catalogueSyncDetailsSchema,
+      assetStateDetailsSchema,
+      eventsSyncDetailsSchema,
+    ];
+    expect(jobs).toEqual(schemas.map((schema) => schema.shape.job.value));
+    for (const schema of schemas) {
+      const accepts = (value: string) => schema.shape.mode.safeParse(value).success;
+      expect([accepts('live'), accepts('fixtures'), accepts('recorded')]).toEqual([
+        true,
+        true,
+        false,
+      ]);
+    }
   });
 });
 

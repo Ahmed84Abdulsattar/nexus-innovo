@@ -16,6 +16,8 @@ import {
   childEnvs,
   DemoRefusal,
   dropDatabase,
+  readDatabaseMark,
+  resetMarkRefusal,
   ensureDatabase,
   exitWithRefusal,
   loadDemoConfig,
@@ -51,11 +53,14 @@ async function main() {
   const envs = childEnvs(config);
   // The content step runs the worker's code, which imports the built packages.
   if (!process.argv.includes('--skip-build')) buildPackages(envs);
+  // Only a database of this mode, or one with no mark (P2-25-PREP review): read the mark before dropping.
+  const markRefusal = resetMarkRefusal(config, await readDatabaseMark(config));
+  if (markRefusal) throw new DemoRefusal([markRefusal]);
   await dropDatabase(config);
   console.log(`[demo:reset] dropped ${config.database}`);
   await ensureDatabase(config);
   prepareDatabase(config, envs);
-  console.log(`\n[demo:reset] ${config.database} is new. Start the demo with pnpm demo:start.`);
+  console.log(`\n[demo:reset] ${config.database} is new. Start the demo with pnpm demo:start${config.mode === 'real' ? ' --real' : ''}.`);
 }
 
 main().catch((error) => exitWithRefusal(error, 'reset'));

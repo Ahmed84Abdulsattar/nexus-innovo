@@ -11,6 +11,12 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   AUTODESK_ACCOUNT_NAMES,
+  DATOMS_RUN_JOBS,
+  LIVE_SCAN_CLIENT,
+  LIVE_SIGN_SQL,
+  liveDatomsGate,
+  readDatabaseMark,
+  resetMarkRefusal,
   confirmLiveDatoms,
   databaseMarkRefusal,
   databaseModeRefusal,
@@ -710,7 +716,7 @@ const liveFile = (more = '') =>
   `DATOMS_LIVE=true\nDATOMS_TOKEN=${KEY}\nDATOMS_ORG_ID=20283\nDEMO_DATOMS_KEY_KIND=contract\n${more}`;
 
 test('--live-datoms: the switch, the key and the organisation from .env.demo only, and which key it is', () => {
-  const config = loadDemoConfig({ env: {}, demoFileText: liveFile(), liveDatoms: true });
+  const config = loadDemoConfig({ env: {}, demoFileText: liveFile(), real: true, requireKeys: false, liveDatoms: true });
   assert.equal(config.liveDatoms, true);
   assert.equal(config.datomsKeyKind, 'contract');
   const envs = childEnvs(config, {});
@@ -724,11 +730,13 @@ test('--live-datoms: the switch, the key and the organisation from .env.demo onl
   // Without the switch, the same file is refused; in the terminal, the names are refused even with it.
   assert.equal(refusalsOf(() => configOf({}, liveFile())).length, 4);
   const terminal = refusalsOf(() =>
-    loadDemoConfig({ env: { DATOMS_LIVE: 'true' }, demoFileText: liveFile(), liveDatoms: true }),
+    loadDemoConfig({ env: { DATOMS_LIVE: 'true' }, demoFileText: liveFile(), real: true, requireKeys: false, liveDatoms: true }),
   );
   assert.ok(terminal.some((l) => l.startsWith('DATOMS_LIVE:')));
   // Each part is needed.
-  const missing = refusalsOf(() => loadDemoConfig({ env: {}, demoFileText: 'DATOMS_LIVE=false', liveDatoms: true }));
+  const missing = refusalsOf(() =>
+    loadDemoConfig({ env: {}, demoFileText: 'DATOMS_LIVE=false', real: true, requireKeys: false, liveDatoms: true }),
+  );
   assert.ok(missing.some((l) => /DATOMS_LIVE=true/.test(l)));
   assert.ok(missing.some((l) => /DATOMS_TOKEN/.test(l)));
   assert.ok(missing.some((l) => /DATOMS_ORG_ID/.test(l)));
@@ -742,13 +750,15 @@ test('--live-datoms refuses while another local database polls live, or cannot b
   const asked = [];
   const query = async (name, sqlText) => {
     asked.push(name);
-    if (name === 'other') throw new Error('no access');
-    return name === 'nexus_preview' && sqlText.includes('live_poll') ? 1 : 0;
+    if (name === 'other') throw Object.assign(new Error('permission denied for database other'), { code: '42501' });
+    if (name === 'postgres') throw new Error('timeout expired');
+    return name === 'nexus_preview' && sqlText === LIVE_SIGN_SQL ? 1 : 0;
   };
   const others = await livePollingDatabases(config, { listDatabases, query });
   assert.deepEqual(others, [
     { name: 'nexus_preview', why: 'polled DATOMS live in the last 15 minutes' },
-    { name: 'other', why: 'could not be checked' },
+    { name: 'other', why: 'could not be checked (error 42501)' },
+    { name: 'postgres', why: 'could not be checked (error unknown)' },
   ]);
   await assert.rejects(confirmLiveDatoms({ ...config, datomsKeyKind: 'test' }, { others, ask: async () => '' }), (e) => {
     assert.ok(e instanceof DemoRefusal);
@@ -800,4 +810,90 @@ test('a lock file held open by another program (EPERM, EBUSY, EACCES) is a clear
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---- P2-25-PREP review fixes: M1, M2, L1, L2 and the reset mark ----
+
+test('M2: --live-datoms without --real is refused before anything else', () => {
+  const lines = refusalsOf(() => loadDemoConfig({ env: {}, demoFileText: liveFile(), liveDatoms: true }));
+  assert.deepEqual(lines, [
+    '--live-datoms needs --real: live DATOMS goes into the real-content database only (Q833); use pnpm demo:start --real --live-datoms',
+  ]);
+  assert.ok(lines.every((l) => !l.includes(KEY)));
+});
+
+test('M1: only a DATOMS run that says mode live counts, not the api_call rows of a worker on fixtures', () => {
+  assert.deepEqual(DATOMS_RUN_JOBS, ['live_poll', 'catalogue_sync', 'asset_state', 'events_sync']);
+  for (const job of DATOMS_RUN_JOBS) assert.ok(LIVE_SIGN_SQL.includes(`'${job}'`), job);
+  assert.match(LIVE_SIGN_SQL, /details->>'mode' = 'live'/);
+  assert.match(LIVE_SIGN_SQL, /started_at > now\(\) - make_interval\(mins => 15\)/);
+  assert.doesNotMatch(LIVE_SIGN_SQL, /api_call/);
+});
+
+test('L1: the live-scan sessions are read-only and short', () => {
+  assert.equal(LIVE_SCAN_CLIENT.connectionTimeoutMillis, 5000);
+  assert.equal(
+    LIVE_SCAN_CLIENT.options,
+    '-c default_transaction_read_only=on -c statement_timeout=5000 -c lock_timeout=2000',
+  );
+});
+
+test('--live-datoms order: the scan first; a database that polls live refuses before the confirmation is asked', async () => {
+  const config = { database: 'nexus_demo_real', datomsKeyKind: 'contract' };
+  const order = [];
+  const log = () => {};
+  await assert.rejects(
+    liveDatomsGate(config, {
+      scan: async () => (order.push('scan'), [{ name: 'nexus', why: 'polled DATOMS live in the last 15 minutes' }]),
+      ask: async () => (order.push('ask'), 'live nexus_demo_real'),
+      log,
+    }),
+    /database nexus polled DATOMS live/,
+  );
+  assert.deepEqual(order, ['scan'], 'nothing is asked when the scan refuses');
+  order.length = 0;
+  await liveDatomsGate(config, {
+    scan: async () => (order.push('scan'), []),
+    ask: async () => (order.push('ask'), 'live nexus_demo_real'),
+    log,
+  });
+  assert.deepEqual(order, ['scan', 'ask']);
+  // A database that could not be checked refuses too, before the question.
+  order.length = 0;
+  await assert.rejects(
+    liveDatomsGate(config, {
+      scan: async () => (order.push('scan'), [{ name: 'other', why: 'could not be checked (error 57014)' }]),
+      ask: async () => (order.push('ask'), 'live nexus_demo_real'),
+      log,
+    }),
+    /database other could not be checked \(error 57014\)/,
+  );
+  assert.deepEqual(order, ['scan']);
+});
+
+test('L2: the real-content names pass the name guard, up to a 32-character suffix', () => {
+  for (const name of ['nexus_demo_real', 'nexus_demo_real_2', `nexus_demo_real_${'a'.repeat(32)}`]) {
+    assert.equal(databaseNameRefusal(name), undefined, name);
+    assert.equal(realOf(accountFile(), { DEMO_DB_NAME: name }).database, name);
+    // Without --real the name passes the guard but not the mode: one refusal, the mode's.
+    const lines = refusalsOf(() => configOf({ DEMO_DB_NAME: name }));
+    assert.deepEqual(lines, [`DEMO_DB_NAME: "${name}" is the real-content database; without --real the demo uses nexus_demo`]);
+  }
+  assert.match(databaseNameRefusal(`nexus_demo_real_${'a'.repeat(33)}`), /not a demo database name/);
+  assert.match(databaseNameRefusal('nexus_demo_real_X'), /not a demo database name/);
+});
+
+test('demo:reset drops a database with no mark or its own mark, never one marked for the other mode', () => {
+  const real = { mode: 'real', database: 'nexus_demo_real' };
+  const synthetic = { mode: 'synthetic', database: 'nexus_demo' };
+  assert.equal(resetMarkRefusal(real, undefined), undefined, 'no database yet');
+  assert.equal(resetMarkRefusal(real, null), undefined, 'a crash between CREATE and COMMENT: the reset fixes it');
+  assert.equal(resetMarkRefusal(real, 'nexus-demo:real'), undefined);
+  assert.equal(
+    resetMarkRefusal(real, 'nexus-demo:synthetic'),
+    'DEMO_DB_NAME: the database nexus_demo_real is marked nexus-demo:synthetic, not nexus-demo:real; demo:reset --real does not drop it',
+  );
+  assert.match(resetMarkRefusal(synthetic, 'nexus-demo:real'), /demo:reset does not drop it/);
+  assert.match(resetMarkRefusal(real, 'something else'), /is marked something else/);
+  assert.equal(typeof readDatabaseMark, 'function');
 });
