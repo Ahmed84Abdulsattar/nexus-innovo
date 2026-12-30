@@ -17,6 +17,8 @@
     "mock:api:lint": "node scripts/mock-api/lint.mjs",
     "mock:api:smoke": "node scripts/mock-api/smoke.mjs",
     "mock:api:test": "node --test scripts/mock-api/lib.test.mjs",
+    "docs:links": "node scripts/check-doc-links.mjs",
+    "docs:links:test": "node --test scripts/check-doc-links.test.mjs",
     "db:migrate": "pnpm --filter @nexus/db migrate",
     "db:check": "pnpm --filter @nexus/db check",
     "db:seed": "pnpm --filter @nexus/db seed",

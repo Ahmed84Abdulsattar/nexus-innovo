@@ -1,0 +1,70 @@
+{
+  "about": "Backticked paths the docs name on purpose although they do not exist in the repository (scripts/check-doc-links.mjs, P2-DOCS). file is the doc (or * for every doc), target the exact backticked text. Remove an entry when its file appears or the mention goes.",
+  "entries": [
+    {
+      "file": "docs/07b-other-sources.md",
+      "target": "./testing",
+      "why": "a sub-path export of @nexus/connectors-core, not a path in the docs"
+    },
+    {
+      "file": "docs/11-frontend-guide.md",
+      "target": "apps/web/src/components/model-viewer/",
+      "why": "the rule for the Autodesk viewer wrapper, which is not built yet (F-3b in docs/sprints/P2.md, after the P2-41a/41b spike)"
+    },
+    {
+      "file": "docs/adr/0025-autodesk-viewer-for-models-and-drawings.md",
+      "target": "apps/web/src/components/model-viewer/aps/",
+      "why": "the decided folder of the Autodesk viewer wrapper, not built yet (F-3b in docs/sprints/P2.md)"
+    },
+    {
+      "file": "docs/12-scalability.md",
+      "target": "apps/api/dist/dev",
+      "why": "a build output that must NOT exist in the image (scripts/check-api-dist.mjs fails if it does)"
+    },
+    {
+      "file": "docs/14-testing-quality.md",
+      "target": "error-context.md",
+      "why": "a file inside the Playwright artifact of a failed CI run"
+    },
+    {
+      "file": "docs/14-testing-quality.md",
+      "target": "apps/api/test/perf/out/perf-check.md",
+      "why": "the report pnpm perf:check writes (git-ignored)"
+    },
+    {
+      "file": "docs/14-testing-quality.md",
+      "target": "out/perf-full.md",
+      "why": "the report pnpm perf:full writes into apps/api/test/perf/out/ (git-ignored)"
+    },
+    {
+      "file": "docs/runbooks/handover.md",
+      "target": ".claude/worktrees/",
+      "why": "made by Claude Code at run time (git-ignored)"
+    },
+    {
+      "file": "docs/adr/0012-project-source-identity.md",
+      "target": "db/bench/01-load-projects-assets.sql",
+      "why": "an ADR is a record of its day; the bench file of S1-01 is gone"
+    },
+    {
+      "file": "docs/adr/0018-bim-in-phase-2-and-model-delivery.md",
+      "target": "docs/runbooks/bim-conversion.md",
+      "why": "an ADR is a record of its day; the publish step was dropped by ADR 0026, so the runbook was never written"
+    },
+    {
+      "file": "docs/adr/0019-media-gateway.md",
+      "target": "apps/media-gateway",
+      "why": "the deployable this proposed ADR decides; P2-23 (after the demo) builds it"
+    },
+    {
+      "file": "docs/adr/0019-media-gateway.md",
+      "target": "infra/modules/mediaGateway.bicep",
+      "why": "the module this proposed ADR decides; P2-23 (after the demo) writes it"
+    },
+    {
+      "file": "docs/adr/0021-materials-upload-first-write-feature.md",
+      "target": "packages/connectors/materials-sheet",
+      "why": "an ADR paused by ADR 0026; the package is kept for P2-49 (P2-11)"
+    }
+  ]
+}
