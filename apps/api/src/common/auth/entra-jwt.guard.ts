@@ -9,6 +9,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import type { ProblemCode } from '@nexus/shared';
 import { errors, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import { APP_CONFIG, type AppConfig } from '../../config/env.js';
 import {
@@ -31,6 +32,14 @@ const CLOCK_TOLERANCE_SECONDS = 30;
  * which check failed. The cause goes to the debug log. Only a missing header has its own text.
  */
 export const INVALID_TOKEN_DETAIL = 'Invalid or expired token.';
+
+/**
+ * The 403 of a valid token of a guest account (`acct` = 1; P2-SEC, Q781): Nexus users are Innovo employees only, and
+ * external users are out of scope. The token is valid but the caller may not, so 403 (the web never retries it), and
+ * the code tells the web app what to say.
+ */
+export const GUEST_ACCOUNT_CODE: ProblemCode = 'guest_account_refused';
+export const GUEST_ACCOUNT_DETAIL = 'Guest accounts cannot sign in to Nexus.';
 
 /** The overage warning is written at most once per user in this time, so one user cannot flood the log. */
 export const OVERAGE_LOG_INTERVAL_MS = 5 * 60 * 1000;
@@ -78,6 +87,7 @@ export class EntraJwtGuard implements CanActivate {
     // Before any database work and before any log line a caller could cause: keyed on the validated
     // oid, and it counts deactivated users and refused (overage) tokens too.
     this.userRateLimit.check(oid);
+    this.refuseGuest(payload);
     const identity = this.identityFrom(payload, oid, request);
 
     let access;
@@ -134,6 +144,30 @@ export class EntraJwtGuard implements CanActivate {
       throw new ForbiddenException(`Token lacks the ${auth.requiredScope} scope.`);
     }
     return payload;
+  }
+
+  /**
+   * Refuses a token of a GUEST account (Q781): Nexus users are Innovo employees only, and external users are out of
+   * scope. The one reliable marker is the optional claim `acct`: "If the user is a member of the tenant, the value
+   * is `0`. If they're a guest, the value is `1`" (it reflects the account's `userType`;
+   * https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference).
+   *
+   * `idp` is NOT used, on purpose. It marks an account whose home is another tenant ("identical to the value of the
+   * Issuer claim unless the user account isn't in the same tenant as the issuer, such as guests";
+   * https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference), and cross-tenant
+   * synchronization or a multitenant organization creates such accounts as external MEMBERS by default
+   * (https://learn.microsoft.com/en-us/entra/identity/multi-tenant-organizations/cross-tenant-synchronization-overview):
+   * the staff of a group company would all be refused. The point is never to lock out a member.
+   *
+   * So: `acct` = 1 (or "1") is refused with 403; anything else, a missing `acct` included, passes. The check works
+   * only once the optional claim `acct` is added to nexus-api's access token (Ahmed's Entra setting, `08` section 2);
+   * until then it does nothing, and "assignment required" on the enterprise app stays the gate.
+   */
+  private refuseGuest(payload: JWTPayload): void {
+    const acct = payload['acct'];
+    if (acct !== 1 && acct !== '1') return;
+    this.logger.debug('Token refused: a guest account (acct = 1)');
+    throw new ForbiddenException({ message: GUEST_ACCOUNT_DETAIL, code: GUEST_ACCOUNT_CODE });
   }
 
   /** 401 with the constant text; the cause is for our debug log only. */

@@ -257,14 +257,16 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
    * Exact texts that may name the bench in another file, each once, and nothing else of that file may (P2-SYNC-MAIN):
    * - infra/scripts/release-checks.test.mjs holds a copy of every allow-list of the secret scan (.gitleaks.toml).
    *   Two of them name a file of the bench by its exact path: a test file (a made-up model id) and its lockfile
-   *   (package checksums). The ops test imports nothing from the folder and ships nowhere.
+   *   (package checksums; P2-SEC: one list of the two lockfiles). The ops test imports nothing from the folder and
+   *   ships nowhere. P2-SEC: its guard that no pull request workflow names a secret lists the bench's workflow too.
    * - weekly-scan.yml audits the bench's own lockfile every week. `pnpm audit` installs nothing and runs none of
    *   the bench's code.
    */
   const NAMED: Readonly<Record<string, readonly string[]>> = {
     'infra/scripts/release-checks.test.mjs': [
       "['tools/model-bench/test/aps-hardening.test.ts'],",
-      "exact('tools/model-bench/pnpm-lock.yaml'),",
+      "const LOCKFILES = ['pnpm-lock.yaml', 'tools/model-bench/pnpm-lock.yaml'];",
+      "const PULL_REQUEST_WORKFLOWS = ['ci.yml', 'e2e.yml', 'model-bench.yml', 'perf.yml'];",
     ],
     '.github/workflows/weekly-scan.yml': [
       'run: pnpm --dir tools/model-bench audit --audit-level=high\n',

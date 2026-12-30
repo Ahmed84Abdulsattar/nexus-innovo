@@ -23,7 +23,8 @@ import { open, stat } from 'node:fs/promises';
  * - The IFC loader is always named (`conversionMethod`), never left to Autodesk's default.
  * - Every call has a time limit. A token that Autodesk no longer accepts (401) is asked for once more.
  * - A large file is uploaded in parts, with signed addresses asked for 25 at a time.
- * - A derivative is downloaded with the signed cookies only: the token is not sent to the download host.
+ * - A derivative is downloaded with the signed cookies only: the token is not sent to the download host, and the
+ *   download host must be Autodesk's CDN (`SIGNED_DOWNLOAD_HOSTS`), over https on the default port.
  *
  * Addresses, from the APS documentation:
  * - token: https://aps.autodesk.com/en/docs/oauth/v2/reference/http/gettoken-POST/
@@ -48,6 +49,35 @@ export const PREPARE_SCOPES = ['bucket:create', 'bucket:read', 'data:read', 'dat
 export const EXPORT_SCOPES = ['data:read', 'data:write'] as const;
 
 export type ApsRegion = 'US' | 'EMEA';
+
+/**
+ * The hosts a signed-cookie download may go to (P2-SEC item 9): Autodesk's derivative CDN, the host the signed
+ * cookies are set for (`Domain=cdn.derivative.autodesk.com` in the answer of `signedcookies`). Every example of
+ * the APS documentation uses it, for both regions; whether an EMEA model is served from another host is not
+ * written down, so a real EMEA run that is refused here adds its host to this list (Q800).
+ */
+export const SIGNED_DOWNLOAD_HOSTS: readonly string[] = ['cdn.derivative.autodesk.com'];
+
+/**
+ * True when `address` is one the signed cookies may be sent to: https, a host of `SIGNED_DOWNLOAD_HOSTS` written
+ * exactly (no IP address, no other host that merely ends the same), the default port, and no user name or
+ * password in it. Exported for its test.
+ */
+export function isSignedDownloadAddress(address: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === 'https:' &&
+    url.port === '' &&
+    url.username === '' &&
+    url.password === '' &&
+    SIGNED_DOWNLOAD_HOSTS.includes(url.hostname)
+  );
+}
 
 /**
  * Which IFC loader Autodesk uses for an SVF2 conversion (`advanced.conversionMethod` of the job). Autodesk's
@@ -509,6 +539,15 @@ export class ApsClient {
     const answer = (await this.#json(step, response)) as { url?: unknown };
     if (typeof answer.url !== 'string' || !answer.url.startsWith('https://')) {
       throw new ApsError(step, null, 'Autodesk: the download address is not an https address.');
+    }
+    // The cookies go to Autodesk's CDN and nowhere else. The host is not written into the error: it is part of
+    // Autodesk's answer.
+    if (!isSignedDownloadAddress(answer.url)) {
+      throw new ApsError(
+        step,
+        null,
+        'Autodesk: the download address is not on the Autodesk CDN host.',
+      );
     }
     const file = await this.#send(
       'download',

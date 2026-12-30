@@ -317,6 +317,8 @@ jobs:
   #     branch would turn every pull request red. The job `secrets` of weekly-scan.yml reads every branch.
   #  2. the files of the checked-out tree. On a pull request that tree is the merge commit, and what a merge
   #     itself adds is in no commit's own change, so step 1 does not read it.
+  #  3. the canary (P2-SEC, Q792): the same image and flags on a folder of made-up secrets, built at run time and
+  #     never written in the repository, at the paths the narrowed allow-lists name. See the step.
   secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -340,6 +342,49 @@ jobs:
           docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo
           zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
           dir --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1 .
+      # The canary must find the planted database password (apps/api/test/config.test.ts) and the second Bearer
+      # token (apps/api/test/qa-di-03-create.test.ts), and end with 1 (leaks found); otherwise the job fails. So an
+      # allow-list that opens its whole file again, or a scan that ends with an error, is caught. Five of each, so
+      # a stop word of gitleaks inside one random value cannot hide them all. A token in a lockfile line is planted
+      # too and must NOT be found: gitleaks' own default config (taken in by `useDefault = true`) skips every
+      # pnpm-lock.yaml in its global allow-list, so the lockfile entries of .gitleaks.toml are never reached. If a
+      # gitleaks version reads lockfiles, this fails and the lockfile allow-list is checked again (Q792).
+      - name: Secret scan canary (gitleaks)
+        shell: bash
+        run: |
+          canary="$RUNNER_TEMP/gitleaks-canary"
+          log="$RUNNER_TEMP/gitleaks-canary.log"
+          mkdir -p "$canary/apps/api/test"
+          made_up() { head -c 48 /dev/urandom | base64 -w 0 | tr -d '+/='; }
+          for n in 1 2 3 4 5; do
+            printf '  /canary-%s@1.0.0:\n    resolution: {integrity: sha512-%s, tarball: https://registry.example/canary.tgz?token=%s}\n' \
+              "$n" "$(head -c 64 /dev/urandom | base64 -w 0)" "$(made_up)"
+          done > "$canary/pnpm-lock.yaml"
+          for n in 1 2 3 4 5; do
+            printf "const url%s = 'postgres://canary:%s@db.example:5432/nexus';\n" "$n" "$(made_up)"
+          done > "$canary/apps/api/test/config.test.ts"
+          for n in 1 2 3 4 5; do
+            printf "const header%s = 'Bearer %s';\n" "$n" "$(made_up)"
+          done > "$canary/apps/api/test/qa-di-03-create.test.ts"
+          status=0
+          docker run --rm --network none --volume "$PWD:/repo:ro" --volume "$canary:/scan:ro" --workdir /scan \
+            zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            dir --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1 . \
+            > "$log" 2>&1 || status=$?
+          cat "$log"
+          found() { grep -Eq "Fingerprint:[[:space:]]+(\./)?$1:$2:[0-9]+" "$log"; }
+          failed=0
+          if [ "$status" -ne 1 ]; then echo "::error::the canary scan ended with $status, not 1 (leaks found)"; failed=1; fi
+          if ! found 'apps/api/test/config\.test\.ts' nexus-database-url-password; then
+            echo "::error::the canary database password in apps/api/test/config.test.ts was not found"; failed=1
+          fi
+          if ! found 'apps/api/test/qa-di-03-create\.test\.ts' nexus-bearer-token; then
+            echo "::error::the canary Bearer token in apps/api/test/qa-di-03-create.test.ts was not found"; failed=1
+          fi
+          if grep -Eq 'Fingerprint:[[:space:]]+(\./)?pnpm-lock\.yaml:' "$log"; then
+            echo "::error::gitleaks now reads pnpm-lock.yaml: check the lockfile allow-list of .gitleaks.toml (Q792)"; failed=1
+          fi
+          exit "$failed"
 
   # Security review L11: known problems in the packages of pnpm-lock.yaml, the web bundle included (Trivy
   # sees only the images). High and critical fail. weekly-scan.yml repeats it without a commit.

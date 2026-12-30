@@ -125,7 +125,7 @@ See `docs/sprints/P2.md`, row P2-41b and its note. It needs 1.2 and 1.3.
 **Then, if a one-file token choice is proved:**
 
 1. Set `AUTODESK_VIEWER_TOKEN_CHOICE` to that choice, and restart the API.
-2. `API_MAX_REPLICAS` (P2-SEC, PR #50, its Q780; not in the code at 26858c3, so first check that P2-SEC has merged): the API refuses to start when a one-file token choice is set and `API_MAX_REPLICAS` is more than 5.
+2. `API_MAX_REPLICAS` (P2-SEC, Q780; `apps/api/src/config/env.ts`): the API refuses to start when a one-file token choice is set and `API_MAX_REPLICAS` is more than 5.
    - **On the laptop:** leave it blank (it means 1).
    - **In Azure:** a one-file choice needs the environment's `apiMaxReplicas` (Bicep) at 5 or less, and `API_MAX_REPLICAS` set to the same value. Otherwise stay on `service_account_viewables`.
    - **Prod has `apiMaxReplicas = 10`** (`infra/env/prod.bicepparam`), so a one-file choice there would stop the API. Lower it first, or keep the default.
@@ -385,7 +385,7 @@ No doc or workflow mentions them yet (Q779).
 
 - Under Actions, General, set **"Require approval for all external contributors"** (security review of p2-main).
 - Never add the labels `perf-full` or `bench-measure` to a pull request from a fork without reading it first.
-- Keep secrets out of `pull_request` workflows. P2-SEC adds a guard test for this.
+- Keep secrets out of `pull_request` workflows. P2-SEC's guard test in `infra/scripts/release-checks.test.mjs` refuses a workflow started by a pull request that names a secret (Q791).
 - **Watch the daily secret scan** in `weekly-scan.yml` (the line `cron: '47 2 * * *'`).
   - Under Actions, `weekly-scan`, there should be a scheduled run every day. None had been seen yet for 2026-12-30.
   - If it does not appear, run it by hand (`gh workflow run weekly-scan.yml`). A run by hand also runs the jobs `audit` and `records` (and `images` when there are released images), not only `secrets`. Check the next day that the schedule fired: `gh run list --workflow weekly-scan.yml --event schedule`.
@@ -453,7 +453,7 @@ Since ADR 0024, every signed-in user sees every project, so the main gate is who
 
 - Set **Assignment required? = Yes** on **both** enterprise apps, `nexus-api` and `nexus-web`, in **every** environment (`entra-app-registration.md` sections 3 and 4).
 - Assign only the Nexus groups.
-- P2-SEC (PR #50, its Q781) also makes the API refuse a guest account's token with 403 `guest_account_refused`. **For that check to work, add the optional claim `acct` to `nexus-api`'s access token, in every environment:** Entra admin center > App registrations > `nexus-api` (per environment, e.g. `nexus-api-dev`, `entra-app-registration.md` section 1) > Token configuration > Add optional claim > Access > `acct`. Without the claim the check does nothing, and "assignment required" stays the only gate.
+- Since P2-SEC (Q781) the API also refuses a guest account's token with 403 `guest_account_refused`. **For that check to work, add the optional claim `acct` to `nexus-api`'s access token, in every environment:** Entra admin center > App registrations > `nexus-api` (per environment, e.g. `nexus-api-dev`, `entra-app-registration.md` section 1) > Token configuration > Add optional claim > Access > `acct`. Without the claim the check does nothing, and "assignment required" stays the only gate.
 
 **Check:** follow `entra-app-registration.md` section 7. A user outside the groups cannot sign in (section 5 says what they see). After adding `acct`, a member's access token carries `acct` = 0, and sign-in still works.
 

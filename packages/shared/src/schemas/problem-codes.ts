@@ -67,6 +67,8 @@ export const PROBLEM_CODES = [
   // POST /data-issues: the caller sent more reports than data_issue.max_per_user_per_hour or _per_day allow (429,
   // with Retry-After). Nothing was stored.
   'data_issue_rate_limited', // 429
+  // Any signed-in route: a valid token of a guest account (`acct` = 1); Nexus is for Innovo employees only (Q781)
+  'guest_account_refused', // 403
   ...PHASE2_PROBLEM_CODES,
 ] as const;
 

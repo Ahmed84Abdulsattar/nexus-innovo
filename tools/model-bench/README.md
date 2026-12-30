@@ -41,6 +41,10 @@ The same code measures both routes (`src/lib/runner.ts`):
   these, as a second opinion.
 - **At the proxy** (`proxy.ts`): every profile goes through a local proxy that shapes the link and counts the bytes
   per host, for both routes alike. Laptop: 50 / 20 Mbit/s, 25 ms. Mid phone: 9 / 3 Mbit/s, 150 ms.
+  It connects only to this machine (any port), to Autodesk (`autodesk.com` and its subdomains) and to the
+  sample host (`media.githubusercontent.com`) on port 443, and answers 403 to anything else, saying the refused
+  host once on the console (`isAllowedProxyTarget`). A signed-cookie download (`aps:ifc-export`) goes only to
+  Autodesk's CDN host, `cdn.derivative.autodesk.com`, over https on the default port (`SIGNED_DOWNLOAD_HOSTS`).
 - **The distance to the origin** (`proxy.ts`, `link.ts`): route B's files come from this machine, so the proxy
   gives them `--origin-rtt` more round trip (default 20 ms, an estimate of Nexus in Azure UAE North until a
   round trip from a site is measured, Q550). Route A comes from Autodesk over the real internet and pays that

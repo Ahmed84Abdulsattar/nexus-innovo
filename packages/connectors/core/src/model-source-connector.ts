@@ -185,6 +185,12 @@ export interface DownloadVersionOptions extends ConnectorCallOptions {
    * bytes than this have passed.
    */
   maxBytes: number;
+  /**
+   * Optional. The longest the whole download may take, in milliseconds, from the call to the last byte (P2-SEC,
+   * Q785). Past it the request, or the stream, ends with an error. Absent: no overall limit, only the connector's
+   * own timeouts (Autodesk: no byte for `streamIdleTimeoutMs` ends the stream). The caller's `signal` ends it too.
+   */
+  deadlineMs?: number;
 }
 
 export interface ModelSourceConnector {

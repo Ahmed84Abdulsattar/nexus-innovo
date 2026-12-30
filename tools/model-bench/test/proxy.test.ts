@@ -1,10 +1,13 @@
 import { createServer, request, type Server } from 'node:http';
 import { connect } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_ORIGIN_RTT_MS,
+  isAllowedProxyTarget,
   isLocalHost,
+  parseConnectTarget,
   RateLimit,
+  SAMPLE_HOST,
   startThrottlingProxy,
   type ThrottlingProxy,
 } from '../src/lib/proxy.js';
@@ -155,6 +158,11 @@ describe('the proxy every measurement run goes through', () => {
       'cdn.derivative.autodesk.com',
       '10.0.0.1',
       'localhost.example',
+      // A name, not an address: it only starts like one (P2-SEC re-check).
+      '127.attacker.example',
+      '127.0.0.1.attacker.example',
+      '127.0.0',
+      '127',
     ])
       expect(isLocalHost(host), host).toBe(false);
   });
@@ -211,5 +219,97 @@ describe('the shared rate limit (review L3)', () => {
     const queued = performance.now();
     await limit.take(1000);
     expect(performance.now() - queued).toBeGreaterThan(300);
+  });
+});
+
+describe('where the proxy may connect (P2-SEC item 9)', () => {
+  it('allows this machine on any port, and Autodesk and the sample host on 443 only', () => {
+    expect(SAMPLE_HOST).toBe('media.githubusercontent.com');
+    const allowed: [string, number][] = [
+      ['localhost', 5173],
+      ['127.0.0.1', 8443],
+      ['[::1]', 443],
+      ['developer.api.autodesk.com', 443],
+      ['cdn.derivative.autodesk.com', 443],
+      ['Developer.API.Autodesk.com', 443],
+      ['media.githubusercontent.com', 443],
+    ];
+    for (const [host, port] of allowed) expect(isAllowedProxyTarget(host, port), host).toBe(true);
+    const refused: [string, number][] = [
+      ['developer.api.autodesk.com', 80],
+      ['developer.api.autodesk.com', 8443],
+      ['media.githubusercontent.com', 22],
+      ['autodesk.com.example.com', 443],
+      ['notautodesk.com', 443],
+      ['example.com', 443],
+      ['github.com', 443],
+      ['fake-bucket.s3.amazonaws.com', 443],
+      ['10.0.0.1', 443],
+      ['169.254.169.254', 443],
+      ['[fe80::1]', 443],
+      ['127.attacker.example', 443],
+      ['127.attacker.example', 8080],
+      ['localhost', 0],
+      ['localhost', 70_000],
+    ];
+    for (const [host, port] of refused)
+      expect(isAllowedProxyTarget(host, port), `${host}:${port}`).toBe(false);
+  });
+
+  it('reads host:port from a CONNECT line, and nothing else', () => {
+    expect(parseConnectTarget('cdn.derivative.autodesk.com:443')).toEqual({
+      host: 'cdn.derivative.autodesk.com',
+      port: 443,
+    });
+    expect(parseConnectTarget('[::1]:8443')).toEqual({ host: '[::1]', port: 8443 });
+    for (const bad of ['', 'example.com', ':443', 'a b:443', 'user@example.com:443', 'x:443:1'])
+      expect(parseConnectTarget(bad), bad).toBeNull();
+  });
+
+  it('answers 403 to a CONNECT or a plain request for another host, and opens no connection', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const guarded = await startThrottlingProxy({ downloadBps: 1e9, uploadBps: 1e9, rttMs: 0 });
+    try {
+      const { hostname, port } = new URL(guarded.url);
+      for (const target of [
+        'example.invalid:443',
+        '10.0.0.1:443',
+        'developer.api.autodesk.com:80',
+      ]) {
+        const answer = await new Promise<string>((resolve, reject) => {
+          const socket = connect(Number(port), hostname, () => {
+            socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`);
+          });
+          let received = '';
+          socket.on('data', (chunk: Buffer) => (received += chunk.toString('latin1')));
+          socket.on('close', () => resolve(received));
+          socket.on('error', reject);
+        });
+        expect(answer.startsWith('HTTP/1.1 403'), target).toBe(true);
+      }
+      const plain = await new Promise<number>((resolve, reject) => {
+        const req = request(
+          {
+            host: hostname,
+            port,
+            path: 'http://example.invalid/x',
+            headers: { host: 'example.invalid' },
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+      expect(plain).toBe(403);
+      // Nothing crossed the link, and each refused target was said once.
+      expect(guarded.usage()).toEqual({});
+      expect(warn).toHaveBeenCalledTimes(4);
+    } finally {
+      warn.mockRestore();
+      await guarded.close();
+    }
   });
 });
