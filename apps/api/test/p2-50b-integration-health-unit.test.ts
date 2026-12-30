@@ -165,6 +165,7 @@ describe('a caller without all projects (P2-50b, Q672)', () => {
     const health: IntegrationHealth = integrationHealthSchema.parse({
       generatedAt: '2026-12-29T08:00:02.000Z',
       sourceSystem: 'autodesk_forma',
+      enabled: true,
       jobs: [
         {
           job: 'bim_source_sync',

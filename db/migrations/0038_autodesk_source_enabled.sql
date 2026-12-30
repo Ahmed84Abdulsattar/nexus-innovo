@@ -1,6 +1,6 @@
 -- autodesk_source_enabled (P2-INTEG-W; Q717; docs/06 section 3 item 24).
 --
--- Number 0038 for now: numbers are set again at the merge if another branch took it. It depends on 0032 only.
+-- It depends on 0032 only.
 --
 -- core.source_system.enabled of 'autodesk_forma' becomes TRUE. This SUPERSEDES the "NOT enabled: no connector is
 -- wired yet" note of 0032: the worker is wired since P2-INTEG-W (Q706), and the real gate is the five AUTODESK_*

@@ -18,6 +18,28 @@ const orNull = <T extends z.ZodType>(schema: T) => z.union([schema, z.null()]);
  */
 export const AUTODESK_SOURCE_SYSTEM = 'autodesk_forma';
 
+/**
+ * `core.source_system.code` of the BIM model registry (migration 0028): the buildings, levels and zones that Nexus
+ * takes from a model carry it. Its rows come from a model, never from a site of a source.
+ */
+export const BIM_REGISTRY_SOURCE_SYSTEM = 'bim';
+
+/**
+ * The sources whose rows are models, not sites (P2-50c follow-up F3, Q723): a project is never linked to one of them
+ * by hand (`POST /v1/admin/projects/{id}/sources` is 422 `source_system_not_linkable`). The model source links its
+ * projects by the project code (Q701), and the registry is Nexus's own. No stored fact tells them apart from a
+ * source of sites yet (`core.source_system` holds only code, name and enabled), so this is the minimum list of codes
+ * the decision allows, kept beside the constants it names.
+ */
+export const MODEL_SOURCE_SYSTEMS: readonly string[] = [
+  BIM_REGISTRY_SOURCE_SYSTEM,
+  AUTODESK_SOURCE_SYSTEM,
+];
+
+/** Whether a project can be linked by hand to a site of this source (Q723): every source but the model ones. */
+export const isSiteLinkSource = (sourceSystem: string): boolean =>
+  !MODEL_SOURCE_SYSTEMS.includes(sourceSystem);
+
 /** The jobs that write `integration.sync_run` rows (the `job` column; `syncRunDetailsSchema` has one member each). */
 export const SYNC_RUN_JOBS = [
   'catalogue_sync',
@@ -291,13 +313,62 @@ export const linkTodoCountSchema = z.object({
   open: z.number().int().min(0),
 });
 
+/**
+ * Most characters of a source code in the health and source answers: the same 60 as `?sourceSystem=`
+ * (`sourceSystemQuerySchema`), so every code health takes it can also answer, and every listed code can be asked for
+ * (P2-50c review N2; the health answer said 50 before, so a code of 51 to 60 was a 500). A longer code is not listed.
+ */
+export const INTEGRATION_SOURCE_CODE_MAX = 60;
+
 export const integrationHealthSchema = z.object({
   /** The database clock when the numbers were read. */
   generatedAt: z.iso.datetime(),
-  sourceSystem: z.string().max(50),
+  sourceSystem: z.string().max(INTEGRATION_SOURCE_CODE_MAX),
+  /**
+   * `core.source_system.enabled` as stored, the same value as in the source list (P2-50c follow-up F2). False: the
+   * source is switched off (for the model source the deploy kill switch, Q717). Its job then skips each run and
+   * writes no run row, so `jobs` alone cannot show it.
+   */
+  enabled: z.boolean(),
   jobs: z.array(jobHealthSchema),
   /** null for a source that records no `integration.api_call` rows (`API_CALL_SOURCES`; Q676): shown as "—", never 0. */
   budget: orNull(budgetUsageSchema),
   linkTodos: z.array(linkTodoCountSchema),
 });
 export type IntegrationHealth = z.infer<typeof integrationHealthSchema>;
+
+// ---- GET /v1/admin/integrations/sources (P2-50c, Q691) ----
+
+/** Most characters of `core.source_system.name` in the source list (the rows come from migrations; all are short). */
+export const INTEGRATION_SOURCE_NAME_MAX = 200;
+
+/**
+ * The newest run of the source's OWN jobs (`INTEGRATION_HEALTH_JOBS` whose rows carry the source's code), by
+ * `started_at`, whatever its status. The status is the stored one, never a yes or no worked out from it (Q691). For
+ * `datoms`, Nexus's own `rollup` and `maintenance` (rows of `nexus`) are listed in `jobs` but never taken here, so a
+ * Nexus job never hides a failing DATOMS poll (review N1).
+ */
+export const integrationSourceLastRunSchema = z.object({
+  job: syncRunJobSchema,
+  status: syncRunStatusSchema,
+  startedAt: z.iso.datetime(),
+});
+export type IntegrationSourceLastRun = z.infer<typeof integrationSourceLastRunSchema>;
+
+/**
+ * One source system Nexus knows (`core.source_system`), enabled or not, as the health route takes it (Q670): its
+ * code, its name, whether it is enabled, the jobs its health answer lists (none for a source with no entry in
+ * `INTEGRATION_HEALTH_JOBS`) and its newest run (null when none of those jobs ever ran).
+ */
+export const integrationSourceSchema = z.object({
+  sourceSystem: z.string().max(INTEGRATION_SOURCE_CODE_MAX),
+  sourceName: z.string().max(INTEGRATION_SOURCE_NAME_MAX),
+  enabled: z.boolean(),
+  jobs: z.array(syncRunJobSchema),
+  lastRun: orNull(integrationSourceLastRunSchema),
+});
+export type IntegrationSource = z.infer<typeof integrationSourceSchema>;
+
+/** Every source system, by code. */
+export const integrationSourceListSchema = z.object({ items: z.array(integrationSourceSchema) });
+export type IntegrationSourceList = z.infer<typeof integrationSourceListSchema>;

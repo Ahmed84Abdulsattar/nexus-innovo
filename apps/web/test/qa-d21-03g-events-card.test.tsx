@@ -99,6 +99,7 @@ const budgetWindow = (window: BudgetWindow['window'], n: number): BudgetWindow =
 const health = (events: Partial<JobHealth> = {}): IntegrationHealth => ({
   generatedAt: NOW,
   sourceSystem: 'datoms',
+  enabled: true,
   jobs: SYNC_RUN_JOBS.map((name) =>
     name === 'events_sync'
       ? job(name, events)
