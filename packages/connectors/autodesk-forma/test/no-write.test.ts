@@ -169,6 +169,7 @@ describe('every address the package can build is a known read address', () => {
     /^https:\/\/developer\.api\.autodesk\.com\/data\/v1\/projects\/[^/]+\/items\/[^/]+\/versions\?page%5Bnumber%5D=\d+&page%5Blimit%5D=\d+$/,
     /^https:\/\/developer\.api\.autodesk\.com\/data\/v1\/projects\/[^/]+\/versions\/[^/]+$/,
     /^https:\/\/developer\.api\.autodesk\.com\/oss\/v2\/buckets\/[^/]+\/objects\/[^/]+\/signeds3download$/,
+    /^https:\/\/developer\.api\.autodesk\.com\/oss\/v2\/buckets\/[^/]+\/objects\?limit=\d+$/,
     /^https:\/\/developer\.api\.autodesk\.com\/modelderivative\/v2\/designdata\/[^/]+\/manifest$/,
     /^https:\/\/developer\.api\.autodesk\.com\/modelderivative\/v2\/designdata\/[^/]+\/manifest\/[^/]+\/signedcookies$/,
   ];
@@ -183,6 +184,7 @@ describe('every address the package can build is a known read address', () => {
       itemVersions: autodeskUrls.itemVersions(hostile, hostile, 0, 200),
       version: autodeskUrls.version(hostile, hostile),
       storedFileAddress: autodeskUrls.storedFileAddress(hostile, hostile),
+      bucketObjects: autodeskUrls.bucketObjects(hostile, 100),
       manifest: autodeskUrls.manifest(hostile),
       derivativeAddress: autodeskUrls.derivativeAddress(hostile, hostile),
     };

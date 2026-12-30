@@ -620,6 +620,14 @@ const GITLEAKS_CONFIG = {
       secretGroup: 1,
       entropy: 3,
       keywords: ['datoms'],
+      allowlists: [
+        {
+          description: 'The key check passes the token on by name (view.DATOMS_TOKEN); code, not a value',
+          condition: 'AND',
+          paths: [exact('scripts/keys/datoms.mjs')],
+          regexes: [String.raw`^view\.DATOMS_TOKEN$`],
+        },
+      ],
     },
     {
       id: 'nexus-bearer-token',

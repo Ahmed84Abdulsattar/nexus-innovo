@@ -191,6 +191,8 @@ Every other mapping (`Nexus-Viewers` to `viewer`, and later groups) is made by a
 
 ## 7. Check the setup (IT and the Nexus team together)
 
+**Run `pnpm keys:check entra` first**, with the values of section 6 in your git-ignored `.env` (`runbook.md` section 12b): the ids, the audience and the tenant's discovery document and key set, with no sign-in. Then the steps below.
+
 Do this on dev first, and again on prod. It needs a deployed environment and the web sign-in of S0-08. **Steps 1 to 3 are a gate: until all three pass, no real user is added to a Nexus group of that environment.** Use test accounts or the people doing the check.
 
 1. A member of `Nexus-Admins` signs in at `<web-origin>`. They see their name and the Admin menu.
