@@ -124,6 +124,13 @@ export interface MaintenanceResult {
 
 /** Each partition DDL call runs in its own transaction and gives up on a lock after this long (M2). */
 export const DDL_LOCK_TIMEOUT = '3s';
+/** The parents `core.analyze_event_parents()` analyses (fixed in the function; it takes no argument). */
+export const ANALYZED_PARENTS = ['events.event', 'events.event_read'] as const;
+/**
+ * The ANALYZE step's own statement timeout. On PostgreSQL 16 ANALYZE of a parent also samples each partition again,
+ * a few seconds a day; this only stops a step that hangs.
+ */
+export const ANALYZE_STATEMENT_TIMEOUT = '120s';
 /** `sync_run` rows are deleted in batches of this size (I3). */
 export const SYNC_RUN_DELETE_BATCH = 10_000;
 /** Daily creation always reaches back this many days, so late packets have a partition (L5). */
@@ -218,7 +225,21 @@ export async function runMaintenance(options: MaintenanceOptions): Promise<Maint
     }
   }
 
-  // 3. Health: tomorrow's daily and next month's monthly partition must exist now (security review L8).
+  // 3. ANALYZE of the partitioned parents of the events (Q734). Autovacuum analyses the leaf partitions, never a
+  // partitioned parent, and the planner reads the parent's statistics for the bell's unread count (docs/06 section 6,
+  // "Weak shape 3"). Not destructive, but skipped when leadership is lost: the next leader runs it.
+  if (options.signal?.aborted) {
+    warn({ code: 'step_failed', step: 'analyze', message: 'aborted: leadership lost' });
+  } else {
+    try {
+      await analyzeEventParents(db);
+      details.analyzed = [...ANALYZED_PARENTS];
+    } catch (error) {
+      warn({ code: 'step_failed', step: 'analyze', message: safeError(error) });
+    }
+  }
+
+  // 4. Health: tomorrow's daily and next month's monthly partition must exist now (security review L8).
   try {
     for (const t of PARTITIONED_TABLES) {
       const expected = nextPartitionName(t, now);
@@ -328,6 +349,22 @@ async function withDdlTimeout<T>(db: Database, fn: (trx: Transaction) => Promise
   });
 }
 type Transaction = Parameters<Parameters<ReturnType<Database['transaction']>['execute']>[0]>[0];
+
+/**
+ * `ANALYZE events.event, events.event_read` through the SECURITY DEFINER `core.analyze_event_parents()` (migration
+ * 0039): ANALYZE needs the owner on PostgreSQL 16, and the worker has no privilege on events.event_read. In its own
+ * transaction, with its own statement timeout and the DDL lock timeout (it takes SHARE UPDATE EXCLUSIVE, which
+ * waits behind a partition being created or dropped).
+ */
+export async function analyzeEventParents(db: Database): Promise<void> {
+  await db.transaction().execute(async (trx) => {
+    await sql`SELECT set_config('statement_timeout', ${ANALYZE_STATEMENT_TIMEOUT}, true)`.execute(
+      trx,
+    );
+    await sql`SELECT set_config('lock_timeout', ${DDL_LOCK_TIMEOUT}, true)`.execute(trx);
+    await sql`SELECT core.analyze_event_parents()`.execute(trx);
+  });
+}
 
 /**
  * Daily tables: from max(now - retention, min(end of the newest existing partition, today - 7)) to
