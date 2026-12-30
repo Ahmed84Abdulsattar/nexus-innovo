@@ -24,6 +24,8 @@ const BUILT: readonly string[] = [
   '/v1/projects/{projectId}/zones',
   // P2-38: the viewer token. A POST; the plan's 200 is "one of two forms", and both are in the built answer.
   '/v1/projects/{projectId}/models/{modelId}/access',
+  // P2-50c: the source list for the health screen (Q691).
+  '/v1/admin/integrations/sources',
   // P2-36a: the timing marks. A POST with a JSON body and a 204: the form of the body is compared instead.
   '/v1/client-timings',
 ];

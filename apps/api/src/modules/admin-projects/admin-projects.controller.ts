@@ -164,7 +164,7 @@ export class AdminProjectsController {
   /**
    * Link a source site id to the project (all-projects admin only, else 404), also before the source reports it. Resolves the site's linking to-do
    * item. 409 for a retired project, an id already linked (to any project) or a second feeding link; 422 for an
-   * unknown or disabled source system.
+   * unknown or disabled source system, or a source of models that has no sites (Q723).
    */
   @RequirePermission('admin.projects.manage')
   @Post(':projectId/sources')
@@ -174,7 +174,10 @@ export class AdminProjectsController {
     ['project_retired', 'source_already_linked', 'source_feed_taken'],
     'Retired project, an id already linked, or a second feeding link.',
   )
-  @ApiUnprocessableCodes(['source_system_unavailable'], 'Unknown or disabled source system.')
+  @ApiUnprocessableCodes(
+    ['source_system_unavailable', 'source_system_not_linkable'],
+    'Unknown or disabled source system, or a source of models that has no sites.',
+  )
   async link(
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() audit: AuditContext,

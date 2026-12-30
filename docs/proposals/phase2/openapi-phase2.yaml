@@ -52,6 +52,8 @@ tags:
     description: Changed phase 1 endpoints (the blink).
   - name: modules
     description: The modules list, freshness and the one-request overview.
+  - name: admin-integrations
+    description: Integration health for admins. The source list is built (P2-50c) and keeps the tag of the built API.
   - name: spatial
     description: Buildings, levels, building shapes and zones. All of it is read from the Autodesk model by the worker (ADR 0026).
   - name: bim
@@ -1540,8 +1542,8 @@ paths:
       x-scope: all-projects
       description: |
         New query `sourceSystem` (default `datoms`): any code of core.source_system, enabled or not (Q670).
-        `jobs[]` then holds that source's jobs. `GET /v1/admin/integrations/sources` (the list of sources) is
-        not built yet (P2-50b). Two additions to the phase 1 answer (P2-50b review): `jobs[].notShownRun`
+        `jobs[]` then holds that source's jobs. `GET /v1/admin/integrations/sources` lists the codes it takes
+        (P2-50c). Two additions to the phase 1 answer (P2-50b review): `jobs[].notShownRun`
         (Q675) and a `budget` that is null for a source that records no `integration.api_call` rows (Q676).
 
         The Autodesk jobs (ADR 0026): `bim_source_sync`, with `sourceSystem=autodesk_forma`. As built (Q601,
@@ -1580,6 +1582,9 @@ paths:
                 type: object
                 description: Only the addition is described. The rest is the phase 1 answer.
                 properties:
+                  enabled:
+                    type: boolean
+                    description: core.source_system.enabled as stored, the same value as in /sources (P2-50c). False when the source is switched off (for the model source the deploy kill switch, Q717); its job then skips each run and writes no run row, so jobs alone cannot show it.
                   jobs:
                     type: array
                     items:
@@ -1624,6 +1629,7 @@ paths:
                     type: [object, 'null']
                     description: As in phase 1; null for a source that records no `integration.api_call` rows, today every source but `datoms` (Q676). Shown as "—", never 0.
               example:
+                enabled: true
                 jobs:
                   - job: bim_source_sync
                     lastRun:
@@ -1641,14 +1647,25 @@ paths:
 
   /v1/admin/integrations/sources:
     get:
-      tags: [modules]
+      tags: [admin-integrations]
       operationId: listIntegrationSources
       summary: The source systems Nexus knows, for the health screen (admin).
       x-permission: admin.integrations
       x-scope: all-projects
+      description: |
+        Built in P2-50c (Q691). Every code of core.source_system, **enabled or not**, by code: the codes the health
+        route takes (Q670). For each: its name, whether it is enabled, `jobs` (the jobs its health answer lists,
+        `INTEGRATION_HEALTH_JOBS` in `@nexus/shared`, in that order; none for a source with no entry) and
+        `lastRun`, the newest run of the source's own jobs (rows that carry its code) by `started_at` (then id),
+        whatever its status: `{ job, status, startedAt }` with the status as stored, never a yes or no worked out
+        from it, or null when none of them ever ran. For `datoms`, `jobs` lists Nexus's own `rollup` and
+        `maintenance` as the health answer does, but their runs (rows of `nexus`) are never `lastRun`, so a Nexus
+        job never hides a failing DATOMS poll. Codes of more than 60 characters (the limit of `?sourceSystem=`) are
+        not listed. Read from Nexus's database only; `Cache-Control: no-store`; the same per-user
+        limit as health (30 a minute). The answer names no project.
       responses:
         '200':
-          description: Sources.
+          description: Sources, by code.
           content:
             application/json:
               schema:
@@ -1659,13 +1676,45 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [sourceSystem, sourceName, enabled]
+                      required: [sourceSystem, sourceName, enabled, jobs, lastRun]
                       properties:
-                        sourceSystem: { type: string }
-                        sourceName: { type: string }
+                        sourceSystem: { type: string, maxLength: 60, description: 'A code of at most 60 characters, as `?sourceSystem=` of health takes it; a longer code is not listed.' }
+                        sourceName: { type: string, maxLength: 200 }
                         enabled: { type: boolean }
-                        lastRunAt: { type: [string, 'null'], format: date-time }
-                        lastRunOk: { type: [boolean, 'null'] }
+                        jobs:
+                          type: array
+                          description: The jobs the health answer lists for this source (`?sourceSystem=`), in that order.
+                          items:
+                            type: string
+                            description: A `sync_run` job, as in the health answer (`SYNC_RUN_JOBS`).
+                            enum: [catalogue_sync, asset_state, live_poll, rollup, maintenance, events_sync, bim_source_sync]
+                        lastRun:
+                          type: [object, 'null']
+                          description: The newest run of the source's own jobs, any status; null when none ran.
+                          required: [job, status, startedAt]
+                          properties:
+                            job:
+                              type: string
+                              enum: [catalogue_sync, asset_state, live_poll, rollup, maintenance, events_sync, bim_source_sync]
+                            status: { type: string, enum: [running, ok, partial, failed, skipped] }
+                            startedAt: { type: string, format: date-time }
+              example:
+                items:
+                  - sourceSystem: autodesk_forma
+                    sourceName: Example model source
+                    enabled: false
+                    jobs: [bim_source_sync]
+                    lastRun: { job: bim_source_sync, status: partial, startedAt: '2027-01-14T10:00:00Z' }
+                  - sourceSystem: bim
+                    sourceName: Example registry
+                    enabled: true
+                    jobs: []
+                    lastRun: null
+                  - sourceSystem: datoms
+                    sourceName: Example IoT source
+                    enabled: true
+                    jobs: [catalogue_sync, asset_state, live_poll, rollup, maintenance, events_sync]
+                    lastRun: { job: live_poll, status: ok, startedAt: '2027-01-14T10:01:00Z' }
 
   /internal/media/authorize:
     post:
@@ -2292,12 +2341,15 @@ components:
       properties:
         kind:
           type: string
-          enum: [source_project, model_file, model_version, building_shape, zone, floor_plan]
+          enum: [source_hub, source_project, model_file, model_version, building_shape, zone, floor_plan]
+          description: '`source_hub` (P2-50c, Q692): a hub (account) of the source that was not read at all, so none of its projects is listed.'
         projectId: { type: [string, 'null'], format: uuid, description: 'The Nexus project, when the thing is linked to one.' }
         name: { type: [string, 'null'], maxLength: 300 }
         reason:
           type: string
+          description: '`hub_region_unknown` (P2-50c, Q692): the hub reports a region the connector does not know, so it is not read with a guessed one.'
           enum:
+            - hub_region_unknown
             - no_project_code_match
             - several_project_code_matches
             - viewable_not_finished

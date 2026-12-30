@@ -27,6 +27,7 @@ import {
   type SourceModelItemPage,
   type ModelViewableRefSource,
   type SourceModelProject,
+  type SourceModelHubNotRead,
   type SourceModelProjectPage,
   type SourceModelProjectRef,
   type SourceModelVersion,
@@ -248,12 +249,21 @@ export class AutodeskFormaConnector
     let carriedInvalid = isListAnswer(hubsAnswer.body) ? 0 : 1;
     let carriedAttempts = hubsAnswer.attempts;
     const hubs: AutodeskHub[] = [];
+    /** Hubs left out because of their region (P2-50c, Q692): named on the last page, so the worker can say it. */
+    const hubsNotRead: SourceModelHubNotRead[] = [];
     for (const row of rowsOf(hubsAnswer.body)) {
       const hub = mapHub(row);
+      if (!hub) carriedInvalid += 1;
+      else if (hub.region === undefined || isKnownRegion(hub.region)) hubs.push(hub);
       // A hub whose region is not on Autodesk's list is not read with a guessed region: it is left out, the list
-      // is then not complete, and `health()` answers `region_unknown`.
-      if (hub && (hub.region === undefined || isKnownRegion(hub.region))) hubs.push(hub);
-      else carriedInvalid += 1;
+      // is then not complete, the last page names it, and `health()` answers `region_unknown`.
+      else if (!hubsNotRead.some((h) => h.externalId === hub.id)) {
+        hubsNotRead.push({
+          externalId: hub.id,
+          ...(hub.name !== undefined ? { name: hub.name } : {}),
+          reason: 'region_unknown',
+        });
+      }
     }
     let pending: SourceModelProjectPage | undefined;
     const seen = new Set<string>();
@@ -303,7 +313,8 @@ export class AutodeskFormaConnector
     yield {
       ...(pending ?? { projects: [], invalidRows: carriedInvalid, attempts: carriedAttempts }),
       last: true,
-      complete: !cut && invalidTotal === 0,
+      complete: !cut && invalidTotal === 0 && hubsNotRead.length === 0,
+      ...(hubsNotRead.length > 0 ? { hubsNotRead } : {}),
     };
   }
 

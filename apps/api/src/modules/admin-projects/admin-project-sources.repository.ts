@@ -1,11 +1,12 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Database } from '@nexus/db';
 import { conflict, unprocessableWithCode } from '../../common/http/problem-code.js';
-import type {
-  AdminProjectSource,
-  AdminProjectSourceCreate,
-  AdminProjectSourceUnlink,
-  AdminProjectSourceUpdate,
+import {
+  isSiteLinkSource,
+  type AdminProjectSource,
+  type AdminProjectSourceCreate,
+  type AdminProjectSourceUnlink,
+  type AdminProjectSourceUpdate,
 } from '@nexus/shared';
 import { sql } from 'kysely';
 import type { AuditContext } from '../../common/audit/audit-context.js';
@@ -149,7 +150,7 @@ export class AdminProjectSourcesRepository {
   /**
    * Link a source site id to a project (also before the source reports it). 404 unknown project; 409 for a
    * retired project, an id that is already actively linked (to this or any project) or a second feeding link;
-   * 422 for an unknown or disabled source system.
+   * 422 for an unknown or disabled source system, or a source of models (Q723).
    */
   async link(
     projectId: string,
@@ -194,6 +195,14 @@ export class AdminProjectSourcesRepository {
         throw unprocessableWithCode(
           'source_system_unavailable',
           `The source system "${input.sourceSystem}" does not exist or is not enabled.`,
+        );
+      }
+      // A source of models (the model registry, the model source) has no sites: nothing would ever read the link
+      // (P2-50c F3, Q723). The model source's projects are linked by the project code.
+      if (!isSiteLinkSource(system.code)) {
+        throw unprocessableWithCode(
+          'source_system_not_linkable',
+          `The source system "${input.sourceSystem}" holds models, not sites: it is never linked to a project by hand.`,
         );
       }
       if (input.feedsFields) await this.assertNoOtherFeed(trx, projectId, null);

@@ -248,7 +248,7 @@ describe('every call sends the hub region header', () => {
     expect(fake.apiCalls().at(-1)!.headers['x-ads-region']).toBe('EMEA');
   });
 
-  it('M4: a hub in an unknown region is left out, the list is not complete, and health says region_unknown', async () => {
+  it('M4: a hub in an unknown region is left out, the list is not complete and names it, and health says region_unknown', async () => {
     const hubs = (): Response =>
       new Response(
         JSON.stringify({
@@ -266,7 +266,12 @@ describe('every call sends the hub region header', () => {
     const pages = await drain(connector.listProjects());
     expect(modelProjectPagesViolations(pages)).toEqual([]);
     expect(pages.at(-1)).toMatchObject({ last: true, complete: false });
-    expect(pages.reduce((n, p) => n + p.invalidRows, 0)).toBe(1);
+    // Not an invalid row: the hub is named on the last page, with its fixed reason (P2-50c, Q692), and only there.
+    expect(pages.reduce((n, p) => n + p.invalidRows, 0)).toBe(0);
+    expect(pages.at(-1)!.hubsNotRead).toEqual([
+      { externalId: 'b.syn-hub-elsewhere', name: 'X', reason: 'region_unknown' },
+    ]);
+    expect(pages.slice(0, -1).every((p) => p.hubsNotRead === undefined)).toBe(true);
     expect(fake.apiCalls().some((c) => c.path.includes('b.syn-hub-elsewhere'))).toBe(false);
     fake.respondOnce((c) => c.path === '/project/v1/hubs', hubs);
     expect(await connector.health()).toMatchObject({ ok: false, code: 'region_unknown' });

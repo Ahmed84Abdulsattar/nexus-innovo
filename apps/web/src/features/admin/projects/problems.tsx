@@ -109,6 +109,12 @@ function wordsOf(code: ProblemCode, action: ProjectAction): Words | undefined {
         message:
           'Nexus has no source system with this code, or it is switched off. Check the code.',
       };
+    case 'source_system_not_linkable':
+      return {
+        title: 'This source has no sites',
+        message:
+          'This source holds models, not sites, so a site of it cannot be linked here. Its projects are linked by the project code.',
+      };
     case 'asset_retired':
       return {
         title: 'A chosen asset is retired',

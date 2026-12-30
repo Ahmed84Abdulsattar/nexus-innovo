@@ -8,9 +8,10 @@ import type { SourceModelProjectRef } from './model-source-connector.js';
  *
  * A model source that can read an outline implements this next to `ModelSourceConnector`. The Autodesk one is
  * `createAutodeskShapeReader` (P2-48c), built on synthetic fixtures and OFF until the spike P2-41a confirms how it
- * places a building on the earth (Q681, Q761; there are no keys yet, Q527). The worker registers the shape fill only
- * with a reader, and gives the Autodesk one only with `AUTODESK_SHAPE_READER_ENABLED=true` (Q678, Q764). Every
- * reader keeps the kit's contract, `describeModelShapeReaderContract` (Q766).
+ * places a building on the earth (Q681, Q761; there are no keys yet, Q527). The job is wired (Q706): the worker's
+ * `createBimSourceSyncSteps(connector, { shapeReader })` adds the shape fill right after the model sync only with a
+ * reader, and `jobs.module.ts` gives it the Autodesk one only with `AUTODESK_SHAPE_READER_ENABLED=true` (Q678, Q764).
+ * Every reader keeps the kit's contract, `describeModelShapeReaderContract` (Q766).
  *
  * THE SOURCE'S KNOWLEDGE STAYS IN THE READER (Q679): turning the model's coordinates and its georeference into WGS
  * 84, and its distance unit into metres, is the reader's work, because only the reader knows the source's fields.
