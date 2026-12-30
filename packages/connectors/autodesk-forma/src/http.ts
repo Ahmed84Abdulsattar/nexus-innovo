@@ -77,7 +77,7 @@ const MAX_RATE_LIMIT_RETRIES = 2;
 /** The longest `Retry-After` of a 5xx that a retry waits for. */
 const MAX_SERVER_RETRY_AFTER_MS = 30_000;
 /** No JSON answer of Autodesk that this package reads is larger (a folder page of 200 rows is far below). */
-const MAX_JSON_BYTES = 16 * 1024 * 1024;
+export const MAX_JSON_BYTES = 16 * 1024 * 1024;
 
 const defaultSleep = (ms: number, signal?: AbortSignal): Promise<void> =>
   new Promise((resolve, reject) => {
@@ -157,6 +157,8 @@ export class AutodeskHttp {
     try {
       return { body: await this.readJson<T>(response, call), attempts, headers: response.headers };
     } catch (error) {
+      // A cut answer keeps the count of the requests it took (P2-48c reports them).
+      if (error instanceof SourceFileTooLargeError) throw new SourceFileTooLargeError(attempts);
       // The body stopped because the request's time was up: that is a timeout, not a bad answer.
       if (error instanceof AutodeskRequestError && timedOut()) {
         throw new AutodeskRequestError(call.endpointClass, 'timeout', response.status);

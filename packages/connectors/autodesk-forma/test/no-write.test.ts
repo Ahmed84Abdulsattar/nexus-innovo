@@ -104,6 +104,8 @@ describe('the source of the package', () => {
       'http.ts',
       'index.ts',
       'mapping.ts',
+      'shape-reader.ts',
+      'shape-transform.ts',
       'sign-in.ts',
       'zip.ts',
     ]);

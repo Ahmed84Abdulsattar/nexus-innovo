@@ -6,11 +6,12 @@ import type { SourceModelProjectRef } from './model-source-connector.js';
  * the earth by the model's own georeference, and its bounding box heights. READ-ONLY, like the model source: no
  * method writes to the source, none starts a conversion or an export there, and none downloads the model file.
  *
- * A model source that can read an outline implements this next to `ModelSourceConnector`. NONE DOES TODAY: the
- * Autodesk connector has the raw reads (`readOutline`, `readGeoreference`, `docs/07b` section 8.4), but how they
- * place a building on the earth is not proven (Q504, Q505), and there are no keys (Q527). The job is wired (Q706):
- * the worker's `createBimSourceSyncSteps(connector, { shapeReader })` adds the shape fill right after the model sync
- * only when a reader is provided (Q678).
+ * A model source that can read an outline implements this next to `ModelSourceConnector`. The Autodesk one is
+ * `createAutodeskShapeReader` (P2-48c), built on synthetic fixtures and OFF until the spike P2-41a confirms how it
+ * places a building on the earth (Q681, Q761; there are no keys yet, Q527). The job is wired (Q706): the worker's
+ * `createBimSourceSyncSteps(connector, { shapeReader })` adds the shape fill right after the model sync only with a
+ * reader, and `jobs.module.ts` gives it the Autodesk one only with `AUTODESK_SHAPE_READER_ENABLED=true` (Q678, Q764).
+ * Every reader keeps the kit's contract, `describeModelShapeReaderContract` (Q766).
  *
  * THE SOURCE'S KNOWLEDGE STAYS IN THE READER (Q679): turning the model's coordinates and its georeference into WGS
  * 84, and its distance unit into metres, is the reader's work, because only the reader knows the source's fields.

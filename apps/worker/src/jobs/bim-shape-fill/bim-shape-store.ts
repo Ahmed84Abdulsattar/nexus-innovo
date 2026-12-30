@@ -84,6 +84,7 @@ const STORED_REASONS: readonly string[] = [
   'outline_not_readable',
   'geometry_invalid',
   'too_far_from_project',
+  'no_project_point',
 ] satisfies StoredFootprintReason[];
 
 interface ModelRow {

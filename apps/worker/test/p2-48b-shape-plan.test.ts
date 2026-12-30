@@ -271,7 +271,7 @@ describe('planShape: one unit from one version', () => {
     expect(plan.unit).toMatchObject({ footprint: null, reason: 'too_far_from_project' });
   });
 
-  it("measures from the project's boundary first, then its point; a project with neither is not checked", () => {
+  it("measures from the project's boundary first, then its point; a project with neither stores no outline (Q767)", () => {
     const far = { kind: 'outline' as const, geometry: syntheticBoxOutline([55.3, 25], 40, 20) };
     // 0.1 degrees east of the point: about 10 km.
     expect(planShape(input({ read: read({ outline: far }) })).notShown).toBe(
@@ -287,8 +287,16 @@ describe('planShape: one unit from one version', () => {
         }),
       ).notShown,
     ).toBeNull();
-    // Neither: not checked.
-    expect(planShape(input({ read: read({ outline: far }), project: {} })).notShown).toBeNull();
+    // Neither (P2-48c review M1, Q767): nothing shows the outline stands at the project, so it is not stored,
+    // however near or far it is. The height is still the unit's.
+    for (const outline of [
+      far,
+      { kind: 'outline' as const, geometry: syntheticBoxOutline([55.2, 25], 40, 20) },
+    ]) {
+      const plan = planShape(input({ read: read({ outline, box: box(0, 9) }), project: {} }));
+      expect(plan.notShown).toBe('no_project_point');
+      expect(plan.unit).toMatchObject({ footprint: null, kind: null, reason: 'no_project_point' });
+    }
   });
 
   it("no georeference: no outline, never a pin; the height is still the unit's", () => {

@@ -69,7 +69,13 @@ export class AutodeskScopeError extends Error {
 /** The file is larger than the caller allows. Recognised by `name` (the same name as in the test kit). */
 export class SourceFileTooLargeError extends Error {
   override readonly name = 'SourceFileTooLargeError';
-  constructor() {
+  constructor(
+    /**
+     * How many requests were sent for the read that was cut, when the transport knows (the shape reader reports
+     * them, P2-48c). Absent: not known.
+     */
+    readonly attempts?: number,
+  ) {
     super('the file is larger than the caller allows');
   }
 }

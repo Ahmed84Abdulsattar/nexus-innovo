@@ -1410,6 +1410,7 @@ describe('review of P2-29, Q505 option A: the bounding box from the SVF pack, wi
       max: [95.75, 60, 88.5],
       distanceUnit: 'foot',
       placement: {
+        worldUpVector: [0, 0, 1],
         positionLL84: [55.2708, 25.2048, 0],
         refPointLMV: [10, 20, 0],
         angleToTrueNorth: 12.5,
@@ -1475,24 +1476,68 @@ describe('review of P2-29, Q505 option A: the bounding box from the SVF pack, wi
     expect(mapSvfMetadata(SYNTHETIC_SVF_METADATA)).toEqual({
       boundingBox: { min: [-120.5, -80.25, -4], max: [95.75, 60, 88.5] },
       distanceUnit: 'foot',
+      worldUpVector: [0, 0, 1],
       positionLL84: [55.2708, 25.2048, 0],
       refPointLMV: [10, 20, 0],
       angleToTrueNorth: 12.5,
       refPointTransform: [1, 0, 0, 0, 1, 0, 0, 0, 1, 12.5, -3.25, 0],
     });
-    // No georeference in the file: a box with no placement. Nothing is filled in.
+    // No georeference in the file: a box with no placement. Nothing is filled in. An up vector or a matrix that is
+    // there and cannot be read is marked, never dropped (P2-48c review L1, L2): only an absent key means "none".
     expect(
       mapSvfMetadata({
         metadata: {
           'world bounding box': { minXYZ: [0, 0, 0], maxXYZ: [1, 1, 1] },
+          'world up vector': { XYZ: [0, 1] },
           georeference: { positionLL84: [55, 25] },
           'custom values': { angleToTrueNorth: 'north', refPointTransform: [1, 2, 3] },
           author: 'Synthetic Person',
         },
       }),
-    ).toEqual({ boundingBox: { min: [0, 0, 0], max: [1, 1, 1] } });
+    ).toEqual({
+      boundingBox: { min: [0, 0, 0], max: [1, 1, 1] },
+      worldUpVector: 'unreadable',
+      refPointTransform: 'unreadable',
+    });
     for (const nothing of [null, 'x', 4, [], {}, { metadata: 'x' }]) {
       expect(mapSvfMetadata(nothing)).toEqual({});
     }
+  });
+
+  it('P2-48c review L1, L2: an up vector or a refPointTransform that is there and unreadable is marked', () => {
+    const of = (extra: Record<string, unknown>) =>
+      mapSvfMetadata({
+        metadata: { 'world bounding box': { minXYZ: [0, 0, 0], maxXYZ: [1, 1, 1] }, ...extra },
+      });
+    for (const up of [
+      null,
+      'z',
+      [0, 0, 1],
+      { XYZ: [0, 0] },
+      { XYZ: [0, 0, '1'] },
+      { xyz: [0, 0, 1] },
+    ]) {
+      expect(of({ 'world up vector': up }).worldUpVector, JSON.stringify(up)).toBe('unreadable');
+    }
+    expect(of({ 'world up vector': { XYZ: [0, 0, 1] } }).worldUpVector).toEqual([0, 0, 1]);
+    expect(of({}).worldUpVector).toBeUndefined();
+    const twelve = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+    for (const matrix of [
+      null,
+      'identity',
+      [...twelve, 0, 0, 0, 1],
+      twelve.slice(0, 11),
+      [...twelve.slice(0, 11), '0'],
+      [...twelve.slice(0, 11), Number.NaN],
+    ]) {
+      expect(
+        of({ 'custom values': { refPointTransform: matrix } }).refPointTransform,
+        String(matrix),
+      ).toBe('unreadable');
+    }
+    expect(of({ 'custom values': { refPointTransform: twelve } }).refPointTransform).toEqual(
+      twelve,
+    );
+    expect(of({ 'custom values': { angleToTrueNorth: 0 } }).refPointTransform).toBeUndefined();
   });
 });
