@@ -1,0 +1,482 @@
+# Runbook: the day an outside input arrives
+
+- **For:** Ahmed (DevOps, Azure, keys, costs). Some steps are for the BIM team, the Forma hub admin, Innovo IT or the agents. Each step says who does it.
+- **Written:** 2026-12-30 (P2-DOCS), checked against `p2-main` at 26858c3. Before you start, check `git log` and `docs/open-questions.md` for newer work.
+- **What it is:** one section for each outside input that Nexus is waiting for. Each section says what arrives, who does what, the exact config names, the commands, how to check that it worked and how to go back. It links to the runbooks that hold the details and does not repeat them.
+
+**Rules for every step**
+
+- **Never** paste a key, a secret, a token or a database URL into a chat, a prompt, a PR, an issue, a log, a URL or a commit, and never into this file. Write config **names** only. Edit your git-ignored `.env` yourself, never through an agent.
+- In Azure, Key Vault and PostgreSQL have no public endpoint. A person writes a secret only from the ops container (`azure-environment.md` section 4.1 steps 3 to 6), and deletes the container in the same Cloud Shell session.
+- Never delete synced rows to "start clean" (hard rule 8). When a source drops something, it is retired (`retired_at`).
+- If something here is unclear, it is an open question in `docs/open-questions.md` (Q770 to Q781 came from this runbook). Do not guess it into code or config.
+
+| Section | Input | Blocks |
+|---|---|---|
+| [1](#1-the-aps--autodesk-forma-account-and-keys) | The APS application, its service account, and access to Forma | Models, levels, plans and building shapes from Autodesk (P2-41a, P2-41b, the first real run of P2-28 / P2-39 / P2-50, Q527) |
+| [2](#2-the-datoms-production-key) | The DATOMS production (contract) key | Live data in prod (ADR 0005, Q77) |
+| [3](#3-the-bim-teams-answers-q356-p2-35) | The BIM team's answers | P2-35, then the rules of Q490, Q491 and Q492 |
+| [4](#4-the-name-of-the-materials-system-p2-49) | The name of the materials system | P2-49, then P2-10, P2-11 and P2-12 |
+| [5](#5-real-content-for-the-rehearsal-p2-25) | Real content for the rehearsal | P2-25 |
+| [6](#6-github-secret-scanning-branch-protection-private-again) | GitHub settings | Required checks, making the repository private again |
+| [7](#7-the-azure-stage-items-already-recorded) | The Azure stage | Q580, Q718, P2-47, managed identity, the Entra gate |
+| [8](#8-open-questions-from-this-runbook) | — | Open questions Q770 to Q781 |
+
+## 1. The APS / Autodesk Forma account and keys
+
+**What arrives.**
+
+- A Server-to-Server APS application on the free tier, with its Client ID and Client Secret.
+- One Secure Service Account of that application: its id, the id of its key, and the private key in PEM form.
+- Then, from the Forma hub admin, access to Forma for that service account (Q357).
+
+The owner's input table is in `docs/sprints/P2.md` section 9 (columns Who / What / By / For). Sign-in and limits are in `docs/07b-other-sources.md` section 8.
+
+**Config names (no values).** The worker and the API read the same five variables, under the connector's own names (`AUTODESK_ENV` in `packages/connectors/autodesk-forma`):
+
+| Name | Secret | Read by | Notes |
+|---|---|---|---|
+| `AUTODESK_CLIENT_ID` | treat as one (Q773) | worker, api | The APS application |
+| `AUTODESK_CLIENT_SECRET` | yes | worker, api | |
+| `AUTODESK_SERVICE_ACCOUNT_ID` | treat as one (Q773) | worker, api | |
+| `AUTODESK_SERVICE_ACCOUNT_KEY_ID` | treat as one (Q773) | worker, api | |
+| `AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY` | yes | worker, api | PEM. One line with literal `\n` is accepted |
+| `AUTODESK_VIEWER_TOKEN_CHOICE` | no | api | `service_account_one_file`, `two_legged_one_file` or `service_account_viewables`. Blank means `service_account_viewables` (Q570). A value not on this list stops the API at start (Q711) |
+
+How the code behaves (`docs/04-tech-stack.md`, the rows for these names; Q706, Q711):
+
+- **Worker** (`apps/worker/src/config/env.ts`, `readAutodeskEnv`):
+  - None of the five set (blank counts as unset): there is no model source, and the job `bim-source-sync` is not registered. The log says `bim-source-sync is not registered: no model source connector is configured`.
+  - Some but not all set: the worker refuses to start, and the error names the missing variables.
+  - All five set: the connector is built. A key that is not an RSA key in PEM form also stops the start.
+- **API:** all five are optional. Without them:
+  - model access (`POST /v1/projects/{projectId}/models/{modelId}/access`) answers 503 `model_host_unavailable`;
+  - the API logs `Autodesk is not configured`, at error level outside `APP_ENV=local`.
+- **Kill switch** (Q717, migration `0038_autodesk_source_enabled`): `core.source_system.enabled` of `autodesk_forma`.
+  - False: `bim-source-sync` skips every run before it calls Autodesk. It writes one info line and no `sync_run` row.
+  - True again: the next run continues where the last one stopped.
+- **There is no `AUTODESK_SHAPE_READER_ENABLED`**, and no other switch for the building shapes (Q772).
+  - The shape fill (P2-48b) runs only when a real `ModelShapeReader` exists and is passed to the steps in `apps/worker/src/jobs/jobs.module.ts`.
+  - Today no real reader exists, so the step is not in the list.
+  - Turning it on is a code change in a PR (1.6 below), not a setting.
+- **Azure: nothing is wired yet** (Q711, P2-47).
+  - No Key Vault item, Container App secret reference or Bicep parameter names an Autodesk value.
+  - `infra/scripts/release.mjs` (`KNOWN_SETTINGS`, `FROM_VAULT`) stops any release that carries a setting not on its list.
+  - So the keys go to the laptop first (1.1), and to Azure only after P2-47 (1.8).
+
+### 1.1 Day one: the APS application and the service account (Ahmed)
+
+1. Create the Server-to-Server application on the free tier and one Secure Service Account (`docs/07b-other-sources.md` section 8, the sign-in client in 8.2 and the access model in 8.6).
+   - Nexus itself needs only the scope `data:read`.
+   - Note the Client ID and the service account's email. They are not secrets, and they go into the Forma request in 1.3.
+2. Put the five values into **your own** git-ignored `.env` on the demo laptop.
+   - `docs/04` says `.env` or `.env.demo`, but no script reads `.env.demo` yet (Q779).
+   - Leave `AUTODESK_VIEWER_TOKEN_CHOICE` blank until 1.4 has proved a one-file choice.
+3. Start Nexus locally: `pnpm dev:local`. It passes the `AUTODESK_*` names only to the API and the worker. It never passes them to the build, the database steps or the web app (`scripts/dev-local.mjs`, `HIDE`).
+4. **Check:**
+   - the worker starts without "Invalid environment";
+   - its log no longer says `bim-source-sync is not registered`;
+   - the API no longer logs `Autodesk is not configured`.
+
+   Until Forma access exists and the job number of Q600 is read, the run links no project. That is expected.
+5. **No command tests only the keys** (Q775).
+   - The connector has a `health()` that reads the hub list once, but nothing calls it from the command line.
+   - The model bench (`tools/model-bench`, `aps:prepare`) reads other names, `APS_CLIENT_ID` and `APS_CLIENT_SECRET`. It is a developer tool outside the workspace.
+
+**Go back:** empty all five names in `.env` and restart. The worker runs without the model source, and model access answers 503 again. Nothing written so far is deleted.
+
+### 1.2 The spike P2-41a (the frontend and backend agents, using Ahmed's application)
+
+The task is in `docs/sprints/P2.md`, "P2-41a · Spike: the Autodesk viewer on a sample file". In short:
+
+- **The sample file:** a **dev-only** script with the scope `data:write` converts **one sample Revit file that is not Innovo's**, in an OSS bucket (Q431). The page it uses is thrown away and never merged. Nexus itself never gets `data:write`.
+- **What it proves:**
+  - floor isolation, the flip to a sheet, the viewer version pin and use on a tablet;
+  - the metered calls of one opening, and the token choices of ADR 0025 decision 7;
+  - since ADR 0026, also: whether the box and the levels share one zero, where the georeference is, the outline method, rooms and areas, what ties a view to a level, and the list in Q595.
+- **What it must also settle:** where a Forma project's **job number** comes from (Q600). The link key of Q490 is `SourceModelProject.jobNumber`. The Autodesk connector does not fill it yet, so until it does, **no real project links and no model shows**.
+- **Output:**
+  - findings written into `docs/08-auth-and-access.md` and `docs/06-database.md` section 4a;
+  - answers to Q430, Q433, Q434, Q438 and Q600;
+  - answers to **the seven items of Q681**, which decide whether a real shape reader can be written (1.6).
+
+**Check:** Q600 and each item of Q681 have an answer in `docs/open-questions.md`, with how it was measured.
+
+### 1.3 Forma access (Ahmed, then the Forma hub admin, Q357)
+
+1. Send the hub admin the Client ID and the service account's email.
+2. The hub admin adds the Client ID under Hub Admin, Custom Integrations. Then they invite the service account to **each project Nexus should show, and only those**, with View and Download.
+3. **Keep the membership to the projects Nexus links** (security review of p2-main).
+   - The browser's viewer token can reach every model the service account can see, for up to about an hour (Q570: one token, shared by every viewer).
+   - So each extra project is another set of models that any signed-in user could open.
+4. **Check:** compare the service account's projects in the hub with the projects whose `core.project.code` matches a Forma job number (the link rule of Q490).
+   - What the worker has linked: the rows of `bim.source_project` with `project_id` set (Q701). `GET /v1/admin/integrations/health?sourceSystem=autodesk_forma` shows the runs.
+   - Repeat the check whenever a project is added to Nexus or finishes.
+
+**Go back:** the hub admin removes the service account from a project. The worker then retires what it no longer sees. It never deletes.
+
+### 1.4 The check P2-41b (on a real Forma file)
+
+See `docs/sprints/P2.md`, row P2-41b and its note. It needs 1.2 and 1.3.
+
+- It checks: the invite, the token choices on a Forma URN with the pass test, that `AECModelData.json` downloads (Q432), the publish set, and the time to the first picture.
+- It answers Q430, Q432 and Q433.
+
+**Then, if a one-file token choice is proved:**
+
+1. Set `AUTODESK_VIEWER_TOKEN_CHOICE` to that choice, and restart the API.
+2. If the API runs more than one replica with a one-file choice, also set `API_MAX_REPLICAS` to the API's maximum replica count. P2-SEC adds this name; it is not in the code at 26858c3, so first check that P2-SEC has merged.
+
+**Check:** a model opens on the project page, and a second model with the same browser token is refused (the pass test of P2-41b).
+
+**Go back:** empty `AUTODESK_VIEWER_TOKEN_CHOICE` (back to `service_account_viewables`) and restart the API.
+
+### 1.5 The BIM team's answers come in here
+
+How a Forma project is linked to a Nexus project, which files are models, and how views are tied to levels follow Q490, Q491 and Q492. See section 3.
+
+### 1.6 Q681 confirmed: the building shapes (backend agent, then review)
+
+1. The spike answers the seven items of Q681 and Q683 (how long one read may take).
+2. The architect writes the reader's design.
+3. A PR adds a real `ModelShapeReader` in `packages/connectors/autodesk-forma` and passes it to the steps in `apps/worker/src/jobs/jobs.module.ts`. From then on, the step `shape-fill` runs right after `model-sync` in each `bim-source-sync` run.
+4. If no method is proved, the reader answers `outline_not_readable` for every version, and the map shows no shape. That is the designed result, not a fault.
+5. **Check:** after the next run, the buildings of a linked project have a shape on the map, and a model without a georeference has none (`docs/06` section 3 items 21 and 28).
+6. **Go back:** revert the PR. There is no setting for it (Q772).
+
+### 1.7 The first real run and its call count (Q527)
+
+Q527 stays open until the first real run is done and its call count is checked.
+
+1. **Before the run:**
+   - each project to show has its `core.project.code` filled in (Q490);
+   - 1.3 is done;
+   - the connector fills the job number (Q600).
+
+   Without the job number, the run lists the projects but links none, walks nothing and shows no model (Q701: a project that feeds no Nexus project is never walked).
+2. Start the worker with the five names set (1.1).
+   - `bim-source-sync` runs once at start, then every `bim.source_poll_minutes` (default 15).
+   - Its share of the Autodesk request limits is `bim.source_budget_share` (default 0.5).
+   - Both are `core.setting` rows (migration `0032_bim_source`, `docs/06` section 3).
+3. **Read the run:**
+   - the worker's log line `bim source sync <status>: projects …, walks …, items …, versions …, calls N, warnings N`;
+   - `GET /v1/admin/integrations/health?sourceSystem=autodesk_forma`: the job `bim_source_sync` and its `lastRun.apiCalls`. `budget` is `null` for this source by design (Q676);
+   - `GET /v1/admin/integrations/runs?job=bim_source_sync`: the history, from `integration.sync_run.api_calls`.
+4. **The call-count check:**
+   - The synthetic connector counts one call fewer than it makes, because the hub list is not counted. Check the real count the same way: compare `calls N` with what the run says it did (projects listed, walks done, versions read).
+   - **Nothing outside Nexus to compare it with is settled yet** (Q776). Nexus records no per-call rows for Autodesk (Q676), and the APS usage page may not count per run.
+5. Write the result (never a key) into Q527. Close Q527 if the count matches.
+
+**Go back:** either of these.
+
+- Set `core.source_system.enabled` of `autodesk_forma` to false (Q717). This is a database change by the migration role, not an API call. The down step of migration `0038_autodesk_source_enabled` does the same.
+- Or empty the five names and restart the worker.
+
+### 1.8 Azure, when the hosting stage opens (P2-47; devops agent, then Ahmed)
+
+**This needs a PR first.** P2-47 covers the Autodesk secret and key in Key Vault, the CSP hosts, the viewer pin of Q438 and the APS webhook. Its PR must add all of the following in one change, and the security review must read it:
+
+- **Key Vault:**
+  - the Key Vault items in `infra/main.bicep` (`vaultItems`);
+  - the list of secrets the `ops` identity may write;
+  - one read grant per identity that reads each secret (the pattern in `azure-environment.md` section 5).
+- **Container Apps:** the secret references and env names in `infra/modules/containerApps.bicep`, for the API and the worker.
+  - **Every `AUTODESK_*` secret is a Key Vault reference, never a plain env value** (security review of p2-main).
+  - A plain value shows in the portal and in the deployment history.
+- **Release script:** the names in `KNOWN_SETTINGS` and `FROM_VAULT` of `infra/scripts/release.mjs`, with `release.test.mjs`.
+- **Web:** the CSP hosts in `apps/web/public/staticwebapp.config.json` (Q438).
+
+Two decisions go with this PR:
+
+- **The secret names** (Q773).
+- **Whether the API gets its own, narrower APS key** (Q774). Today the API holds the full service-account key, so it can mint `data:read` tokens. A separate key for the API would mean separate secrets, each read by one identity only.
+
+`TICKET_SECRET` is not read by any code at 26858c3; only a made-up test value exists, in `.gitleaks.toml`. If a later PR adds it, the same rule applies.
+
+**On the day, after that PR:**
+
+1. An Owner creates the placeholders: `infra/scripts/deploy-with-placeholders.sh $ENV <name>[,<name>…]`, with the current images exported. The script refuses a name that already exists (`azure-environment.md` section 6, "Add a hand-made secret later").
+2. Write each value from the ops container (`azure-environment.md` section 4.1 steps 3, 5 and 6).
+3. Run a normal deploy (section 4.2), so each app gets its read grant. Then restart the API and the worker: they read the values only once, at start (`runbook.md` section 12a).
+4. **Check:**
+   - the checks of `azure-environment.md` section 7;
+   - the worker log of 1.7;
+   - a model opens;
+   - in the portal, the Container Apps show the Autodesk names as secret references, not as values.
+
+**Rotation:** see `runbook.md` section 12a. Autodesk advises a new service-account key every 30 days, 90 at most (`docs/07b` section 8.6).
+
+**Go back:**
+
+1. Disable the new secret version.
+2. Write the previous key as a new version. The `ops` identity cannot read values, so either issue a new key or use break-glass (`azure-environment.md` section 6).
+3. Restart the apps. A previous revision can come back with `az containerapp revision activate` (`release.md` section 5).
+
+The references have no version. Disabling only the newest version does **not** fall back to the version before it.
+
+## 2. The DATOMS production key
+
+**What arrives.** The contract key from DATOMS, with **all four permissions**: assets read, `bulk_latest_telemetry_read`, sites read and `events_read` (Q77).
+
+- Also ask for a separate non-prod key (Q77, `runbook.md` section 12).
+- Ask for an IP restriction to Nexus's outbound addresses if Innovo wants one.
+
+**Config names (no values)** (`docs/04-tech-stack.md`; `packages/datoms-client/src/config.ts`; `apps/worker/src/config/env.ts`):
+
+| Name | Where | Notes |
+|---|---|---|
+| `DATOMS_TOKEN` | worker only; Key Vault secret `datoms-token` | Wired only when the Bicep parameter `datomsLive` is true, which is **prod only** (ADR 0005). Never in dev's Key Vault |
+| `DATOMS_LIVE` | worker; `infra/env/*.bicepparam` | Must be `true` in prod, or the worker refuses to start |
+| `DATOMS_ORG_ID` | worker; Bicep parameter `datomsOrgId` | Innovo's org (public, `docs/04`) |
+| `DATOMS_BASE_URL` | worker | Has a default, allow-listed host. Bicep never sets it, and `release.mjs` refuses it |
+| `DATOMS_MAX_SHARE_CEILING` | worker | Required everywhere. Bicep clamps dev to at most 0.1 |
+| `DATOMS_MONTHLY_CREDIT_ALLOWANCE` | worker | Q5 |
+
+**Steps.** These steps are already written elsewhere; follow them there rather than copying them here.
+
+1. **Check the key once** from an approved machine, before you install it (`docs/07-datoms-integration.md` section 9; `runbook.md` section 12 step 2):
+   - `DATOMS_LIVE=true pnpm --filter @nexus/datoms-client live -- --env-file <path-to-.env> list`
+   - then `… bulk <one id>`
+
+   Do not record fixtures with it unless someone asked for that.
+2. **Locally and on the demo laptop:** put `DATOMS_TOKEN` in your git-ignored `.env`.
+   - Outside prod, a live run without `poll.subset_external_ids` is refused.
+   - The dev seed sets a small share and a small subset (`db/seeds/dev-datoms-scope.sql`).
+   - Live DATOMS on the demo laptop needs Ahmed's go (Q359).
+3. **Prod:** only after S7-05, which adds `'prod'` back to `main.bicep`; today it allows only `dev`.
+   - The first run passes `arcgis-api-key,datoms-token` to `deploy-with-placeholders.sh`.
+   - Then the key is written from the ops container (`azure-environment.md` section 4.3 step 4, section 5).
+4. **Later rotations:** see `runbook.md` section 12.
+
+**Check** (`runbook.md` section 12 step 4, section 6). On the integration health page:
+
+- `catalogue_sync`, `asset_state` and `live_poll` are `ok`;
+- `api_call` shows 200s;
+- there is no `events_forbidden` or `sites_forbidden`;
+- the budget tracker shows the expected share (`runbook.md` section 5).
+
+**The test data.** The data on the laptops came from the test key and can be thrown away. Prod starts with its own database, so nothing is carried over.
+
+- The test key read the same live org, so the fleet should match.
+- If it does not match, the catalogue's guards stop a mass retire (`retire_blocked`, `site_retire_blocked`, `runbook.md` section 6), and a person decides.
+- Nothing is deleted by hand (hard rule 8).
+
+**Go back:** as for Autodesk in 1.8. Write a new version with the previous key (or a new key from DATOMS), disable the bad version, and restart the worker. Turning `datomsLive` off in prod is not an option, because the worker refuses fixtures in prod.
+
+## 3. The BIM team's answers (Q356, P2-35)
+
+**What arrives.** Answers to the questions Ahmed sent (Q356):
+
+- which projects have models, and their Revit versions;
+- the discipline split, linking and model size;
+- how and how often they publish;
+- the folder structure, and where sheets and zoning plans live;
+- whether models have rooms, whether the AEC Data Model is on, and the Forma region.
+
+**Who:** Ahmed passes the answers on. The architect does P2-35 (`docs/sprints/P2.md`, "P2-35"): a design check that maps each answer to what it decides.
+
+**What changes** (no env var):
+
+| Answer | Decides | Where |
+|---|---|---|
+| The job number on each Forma project | The link rule (Q490): `core.project.code` = the job number. Where the connector reads it is Q600 | `apps/worker/src/jobs/bim-model-sync/model-rules.ts` (marked "suggested answer, not confirmed") |
+| The model folder of each project, and which files are models | Which files are models (Q491) | the same file |
+| The publish set: 2D views and their names | What ties a view to a level (Q492) | the levels and plans step (P2-39) |
+| Survey point, true north | Whether a model can have a shape | 1.6 |
+| Rooms and storeys | The zones (P2-51, Q506, Q481) | the zones step, which is not in the list yet |
+| Sizes, cadence, region | The poll rhythm and the load | the `core.setting` rows `bim.source_poll_minutes`, `bim.source_walk_hour_local`, `bim.source_file_types`, `bim.source_max_depth`, `bim.source_budget_share` and `bim.source_linked_walk_hours` (Q702). The region is read from the hub, so it needs no setting |
+
+The BIM team also has to add each floor plan view to the Revit publish set. By default, only sheets and the default 3D view are published (`docs/sprints/P2.md` section 9).
+
+**Steps:**
+
+1. The architect writes the note (in `docs/proposals/phase2/`), changes the design files first, and marks Q490 and Q491 answered.
+2. If an answer differs from the suggested one, a PR changes `model-rules.ts`.
+3. An admin fills in `core.project.code` for each project.
+
+**Check:** the next `bim-source-sync` run links each project that has a model (1.7), and links none of them twice. The P2-35 fallback: if there are no answers by Mon 4 January, P2-50 is built on the suggested answers.
+
+**Go back:** the rules are code, so revert the PR. A wrong link is undone through the data (a changed project code), never by deleting rows.
+
+## 4. The name of the materials system (P2-49)
+
+**What arrives.** The name of the system that holds the long-lead materials (an ERP or a store system), and a contact who can give read-only API access or a sample export (`docs/sprints/P2.md`, "P2-49"; ADR 0026 decision 10). No open question asked for the name until now; Q777 is added for it.
+
+**What exists today:** nothing is built.
+
+- No materials package, env var or table exists.
+- The contract shape is in `packages/shared/src/schemas/materials.ts`.
+- ADR 0021 (the upload) is paused by ADR 0026.
+- The plan says: "No project has a Materials tab until then."
+
+**Who does what:**
+
+1. Ahmed names the system and the contact.
+2. The architect writes the P2-49 note: the connector, the tables of P2-10 as a read copy, the reader of P2-11 if the system exports sheets, and the read routes of P2-12.
+3. Ahmed asks the vendor for read-only API access and its documents only, with no process questions.
+
+**Config names:** none yet. The P2-49 note names them. Secrets for a new source follow 1.8: Key Vault references, one read grant per identity.
+
+**Check / go back:** defined by the P2-49 note.
+
+## 5. Real content for the rehearsal (P2-25)
+
+**What arrives.** Real content only, from the sources:
+
+- the models through Forma (sections 1 and 3);
+- the project codes;
+- live DATOMS on the demo laptop from 13 January (Q359).
+
+Since ADR 0026, nothing is loaded by hand. A source that brought nothing is not shown.
+
+**Who** (P2-25, `docs/sprints/P2.md`): QA with Ahmed.
+
+- Ahmed: the go for live DATOMS, in the database `nexus_demo` only (Q359).
+- The Forma hub admin: Q357.
+- The BIM team: Q356, Q490 and Q491.
+- An admin: the project codes.
+
+**Steps and check:** two full rehearsals, one of them with live DATOMS. Before each one, run `pnpm perf:full` (`docs/14-testing-quality.md`, "Loading performance") and warm up the models.
+
+**Blocked (Q778):** P2-25 depends on P2-24, which is not built.
+
+- There is no demo script, no `demo:*` command in `package.json`, no demo env example and no laptop demo runbook.
+- P2-25's row still names P2-33 (dropped) and Q355 (superseded).
+- Its acceptance text still names admin loading, which goes against ADR 0026.
+
+**Go back:** stop the demo database's live polling by setting `DATOMS_LIVE=false` and restarting the worker, which then uses fixtures again. After the demo, rotate the secrets used on the laptop (P2-24's checklist).
+
+## 6. GitHub: secret scanning, branch protection, private again
+
+**Who:** Ahmed, as the repository owner. Q26 decides the account, and Q293 the plan.
+
+### 6.1 Secret scanning and push protection
+
+No doc or workflow mentions them yet (Q779).
+
+- In the repository's Settings, under Security (Advanced Security), turn on **Secret scanning** and **Push protection**.
+- They are free on a public repository. On a private one they need a plan that includes them (Q293).
+- They come on top of the gitleaks jobs `secrets` in `ci.yml` and `weekly-scan.yml`, which stay the gate (`release.md` section 6).
+
+**Check:**
+
+- the Security tab shows secret scanning as on;
+- a push of a made-up value in a known provider's format to a throwaway branch is refused. Never use a real key for this test.
+
+### 6.2 Branch protection on `main` (Q28: a PR, one review, green checks)
+
+- **Both `secrets` and `bicep` must be required checks** (`release.md` section 6): `secrets` runs the scan, and `bicep` runs the tests that pin it.
+- A path-filtered job must never be required (`docs/14-testing-quality.md`).
+- The full list of required checks is not decided (Q780). Q28 names `ci`, and `docs/14` leaves the `e2e` jobs to Ahmed.
+- The job `ci` no longer runs the tests: they run in the `test (…)` matrix and `perf-check`. So a list that requires only `ci` lets a PR with failing tests merge.
+
+**Check:** open a PR and see the required checks listed. A PR with a failing `secrets` job cannot be merged.
+
+**Go back:** edit or remove the rule. Nothing in the repository depends on it.
+
+### 6.3 While the repository is public (since 2026-12-24)
+
+- Under Actions, General, set **"Require approval for all external contributors"** (security review of p2-main).
+- Never add the labels `perf-full` or `bench-measure` to a pull request from a fork without reading it first.
+- Keep secrets out of `pull_request` workflows. P2-SEC adds a guard test for this.
+- **Watch the daily secret scan** in `weekly-scan.yml` (the line `cron: '47 2 * * *'`).
+  - Under Actions, `weekly-scan`, there should be a scheduled run every day. None had been seen yet for 2026-12-30.
+  - If it does not appear, run it by hand (`gh workflow run weekly-scan.yml`) and check again the next day.
+
+### 6.4 Private again, before the Azure stage
+
+1. In Settings, General, Danger zone, change the visibility to private.
+2. The same day, open a PR that:
+   - removes the daily `cron: '47 2 * * *'` line of `weekly-scan.yml` and the `if:` lines that name it (its comment says so);
+   - changes `infra/scripts/release-checks.test.mjs`, which pins that job;
+   - updates the notes that say the repository is public: `docs/05-file-structure.md` (the `weekly-scan.yml` line), `.github/workflows/model-bench.yml` and `docs/proposals/phase2/model-route-bakeoff.md`.
+3. **Check:** a CI run on a PR is green. Actions minutes now count against the plan (`docs/14`), so check that the path filters still hold.
+
+**Go back:** set the visibility back to public, and revert the PR.
+
+## 7. The Azure stage items already recorded
+
+### 7.1 The ingress timeout (Q580)
+
+- `EXPORT_MAX_SEND_SECONDS` (API; default 230, range 10 to 540; not set by `infra/`) must stay below the Container Apps ingress timeout.
+  - That timeout is believed to be about 240 s. Confirm it on the first deploy.
+- Make sure nothing in front of the API retries a `POST`. A retry would run an export twice and write a second audit row.
+- Make sure only one layer compresses: the API (`RESPONSE_COMPRESSION`, default `on`) or an edge in front of it (Q20), never both.
+- Revisit `SYNC_COMPRESSION_MAX_BYTES` once the CPU size is known.
+
+**Check:** a CSV export near the limit ends with a `csv_export_cut` log line, not a cut connection.
+
+**Go back:** remove the setting, so the default applies.
+
+### 7.2 Alert hardening (Q718, optional)
+
+- The `api-warnings` rule of `infra/modules/alerts.bicep` matches the bare text `audit.write_failed`. Make it match the structured field instead.
+- The patterns are read by `apps/api/test/client-timings-db.test.ts` and `infra/scripts/alert-signals.test.mjs`, so change both in the same PR.
+- What each alert means: `alerts.md` section 3.7.
+
+**Check:** the two tests pass, and a test alert fires only on a real `audit.write_failed` line.
+
+**Go back:** revert the PR.
+
+### 7.3 Hosting items of the Autodesk route, and the webhook (P2-47)
+
+- See 1.8 above.
+- The APS webhook also needs a public HTTPS address (Q367, Q702). Until then, a new model version shows after the next periodic check (`bim.source_poll_minutes`).
+
+**Check:** a new version saved in Forma shows in Nexus within the poll interval without the webhook, or within a minute with it.
+
+### 7.4 Managed identity and the database
+
+- There are four user-assigned identities (`infra/modules/identities.bicep`): api, worker, migrate and ops.
+- The database sign-in uses Entra tokens of those identities and has no password (Q103). The steps are in `database-entra-auth.md`:
+  - sections 3 and 4: the set-up window `NEXUS_PG_OPS_ADMIN=true`, `db-entra-principals.sh create`, the migrate job, and `check`;
+  - section 4 step 4: the proofs;
+  - section 4.1: closing the window;
+  - section 7: the way back.
+- Who gets access to the Azure resources (Q107) must be answered before the first deploy of dev.
+
+**Check:** `azure-environment.md` section 7, checks 7.1 to 7.4.
+
+### 7.5 The Entra gate: "assignment required" (security review of p2-main)
+
+Since ADR 0024, every signed-in user sees every project, so the main gate is who may sign in at all (`docs/08-auth-and-access.md` section 1).
+
+- Set **Assignment required? = Yes** on **both** enterprise apps, `nexus-api` and `nexus-web`, in **every** environment (`entra-app-registration.md` sections 3 and 4).
+- Assign only the Nexus groups.
+- P2-SEC also makes the API refuse B2B guest tokens.
+
+**Check:** follow `entra-app-registration.md` section 7. A user outside the groups cannot sign in (section 5 says what they see).
+
+**Go back:** do not. Setting it back to No opens the app to the whole tenant.
+
+### 7.6 Other items for Ahmed at this stage
+
+One line each; the rows in `docs/open-questions.md` have the details.
+
+- Q106: sizes, cost and geo-backup (decide before S7-05).
+- Q293: the GitHub plan, and a second approver for prod.
+- Q26 and Q28: where the repository lives, and branch protection.
+- Q360: what to buy.
+- Q367: phase 2 hosting needs.
+- Q406: a CDN or Front Door (recommended: no).
+- Q410: HTTP/2 at the ingress, a Container Apps job and Blob storage (see also Q781).
+- Q436 and Q437: Autodesk cost and licence.
+- Q438: the CSP hosts and the viewer pin.
+- Q493: the cost of Model Derivative exports.
+- Q662: the export cut metric.
+- Q20, Q25, Q105 and Q108: for Innovo IT.
+
+## 8. Open questions from this runbook
+
+These were added to `docs/open-questions.md` on 2026-12-30 (P2-DOCS):
+
+- Q770 and Q771: the docs link check (decided as built).
+- Q772: there is no switch for the shape reader.
+- Q773 and Q774: the Autodesk secrets in Azure, and a narrower key for the API.
+- Q775: no command tests the Autodesk keys.
+- Q776: what the first run's call count is compared with.
+- Q777: the name of the materials system.
+- Q778: P2-25 waits on P2-24, which is not built.
+- Q779: `.env.demo`, and secret scanning on GitHub.
+- Q780: the list of required checks.
+- Q781: the ingress transport `http`, and HTTP/2.

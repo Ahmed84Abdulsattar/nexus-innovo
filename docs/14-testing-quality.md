@@ -17,13 +17,13 @@
 | Level | Tool | What |
 |---|---|---|
 | Unit | Vitest | datoms-client (paging, 422 halving, 429 Retry-After, budget windows, mapping), access logic, formatting, map marker mapping |
-| Integration | Vitest + Testcontainers (Postgres 16) + supertest | Every API endpoint, including a **403/404 out-of-scope test for every endpoint**; live subscriptions refuse out-of-scope projects and connections are closed on revocation; worker pipeline writing fixtures to the DB; closed-bucket rollups and late packets; safe catalogue retire; partition maintenance |
-| Contract | zod schemas vs live DATOMS (nightly, read-only) and vs fixtures (every PR) | DATOMS response shapes |
+| Integration | Vitest + a real PostgreSQL 16 (`TEST_DATABASE_ADMIN_URL`, `@nexus/db/testing` makes a fresh database) + Fastify `inject` | Every API endpoint, including a **403/404 out-of-scope test for every endpoint**; live subscriptions refuse out-of-scope projects and connections are closed on revocation; worker pipeline writing fixtures to the DB; closed-bucket rollups and late packets; safe catalogue retire; partition maintenance |
+| Contract | zod schemas vs fixtures (every PR); vs live DATOMS (nightly, read-only) is not set up yet, it needs the key (Q77) | DATOMS response shapes |
 | API contract | CI regenerates `apps/api/openapi.json` and `apps/web/src/api/schema.d.ts` (`pnpm openapi:generate`) and fails on `git diff --exit-code`; web `typecheck` fails when a call site no longer matches | Frontend and backend agree (S1-03) |
 | Component | Vitest + Testing Library + MSW | Info boxes, tables, side panel, states (loading, empty, error, stale) |
 | End-to-end | Playwright (desktop + phone viewports) | Sign in (test tenant or mocked MSAL), portfolio → project → asset, equipment table, energy page, notifications, admin access change |
 | Load | k6 + fixture replay | See `12-scalability.md`; scripts and how to run: `tests/load/README.md`. Record each run in the results table in `12-scalability.md` section 3. |
-| Security | `pnpm audit`, Renovate, OWASP ZAP baseline in CI on dev, penetration test before go-live | |
+| Security | `pnpm audit`, Renovate, an OWASP ZAP baseline on dev (planned, not in CI yet), penetration test before go-live | |
 
 ## Database integration tests (S1-01)
 - They need a PostgreSQL 16 server and the variable `TEST_DATABASE_ADMIN_URL`, an administrator login on any database of a throw-away server (docs/04). Each test file creates its own database (`@nexus/db/testing`, `createTestDatabase()`), runs the real migrations, and drops it at the end, so files run in parallel and never touch your data. Point the URL at the `postgres` database, as the examples below do: template builds take `SERVER_ROLE_LOCK` on that connection, and an advisory lock only serialises sessions on the same database (the real-API e2e set-up takes the same lock in `postgres`).
@@ -184,7 +184,8 @@ To change the scan on purpose, change the file and its copy in the test together
 
 ## Fixtures and fake data
 - `packages/datoms-client/fixtures/` holds real recorded responses, cleaned of tokens and headers.
-- `packages/testing` has generators to scale fixtures to N sites / M assets with realistic timing (1 packet per minute, some offline, some status changes).
+- `packages/testing` holds the fake connector and its helpers (`packages/testing/src/fake-connector.ts`). It has no scale generators.
+- Scale data: `db/seeds/scale-100-sites.ts` (`pnpm db:seed:scale`, 100 sites and 5,000 assets) and `apps/api/test/perf/site-layout-data.ts`.
 - Never use production data in tests.
 
 ## Code review checklist
@@ -247,5 +248,5 @@ The measurement of `docs/proposals/phase2/06-model-loading-performance.md` secti
 - **Not tested here:** a proxy in front of the API (Q580). When one is added, check on the deployed environment that an answer has exactly one `Content-Encoding` and that `If-None-Match` still gets a 304 through it.
 
 ## CSV export send limit (P2-EXPORT-SENDLIMIT)
-- **The timer, no database:** `apps/api/test/export-send-limit.test.ts`, with a response that is only an event emitter and a fake clock: cut at the limit and not before, once; one log line with the user id, the limit and the socket's bytes written (0 when the socket is gone) and nothing else; the timer cleared when the response is sent whole and when the client leaves; none started for a client that has left already; one timer an export; and `EXPORT_MAX_SEND_SECONDS` (230 by default, a whole number from 10 to 3600).
+- **The timer, no database:** `apps/api/test/export-send-limit.test.ts`, with a response that is only an event emitter and a fake clock: cut at the limit and not before, once; one log line with the user id, the limit and the socket's bytes written (0 when the socket is gone) and nothing else; the timer cleared when the response is sent whole and when the client leaves; none started for a client that has left already; one timer an export; and `EXPORT_MAX_SEND_SECONDS` (230 by default, a whole number from 10 to 540).
 - **Over a real socket, on PostgreSQL:** `explorer-export-abort-db.test.ts` "the send limit": a client that stops reading is cut at a limit of 0.4 s with no encoding, `br` and `gzip`, its slot is freed, one line is logged that holds the user id and `sent_bytes` and nothing of the query, and the user can export again; a download that is read arrives whole under a limit of 2 s, and nothing is cut or logged after the limit has passed.

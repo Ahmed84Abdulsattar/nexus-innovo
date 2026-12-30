@@ -365,7 +365,7 @@ Nexus had no reading for that time, for example while a device or DATOMS was dow
 DATOMS sent no position, or the type's position is hidden for privacy (section 13). Find the asset in the asset list.
 
 **The values on a page do not change.**
-The portfolio map, the project page, the energy page, the latest values in the data explorer and Notifications update by themselves every minute. The equipment table and the device card do not yet: reload the page. If the time next to a value is old, DATOMS has sent nothing newer.
+The portfolio map, the project page, the energy page, the latest values in the data explorer, Notifications, the equipment table and the device card update by themselves every minute. If the time next to a value is old, DATOMS has sent nothing newer.
 
 **An asset moved to my project, but I cannot see its older history.**
 History stays with the project the asset belonged to at that time. You see the readings from after the move.

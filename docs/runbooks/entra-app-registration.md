@@ -219,7 +219,7 @@ Do this on dev first, and again on prod. It needs a deployed environment and the
 | 401, and `aud` is neither value 2 nor value 3 | The web app asks for another scope | `…_ENTRA_API_SCOPE` must be value 3 plus `/access_as_user` |
 | 403 "Token was not issued to the Nexus web app." | `ENTRA_WEB_CLIENT_ID` of the api is not value 4, or the dev web app talks to the prod API | Correct the setting |
 | 403 "Token carries a group overage marker instead of groups." | The groups claim is not "Groups assigned to the application", or far too many groups are assigned | Section 3, step 5. The API log has a line "Group overage in token of user …" |
-| The user signs in and sees "No access" everywhere | Their group has no mapping in Nexus, or the group is not assigned to `nexus-api` | Admin, Users, Group mappings; section 3, step 8 |
+| The user signs in and sees "No access" everywhere | No role holds `access.role.is_default`, or the group is not assigned to `nexus-api`. A user whose group has no mapping gets the default role, viewer (ADR 0024, migration 0027), so they see the map, not "No access" | Admin, Users, Group mappings; section 3, step 8 |
 | AADSTS50011, redirect URI mismatch | The address in the browser is not in the list of section 4, step 3 | Add it exactly |
 | AADSTS65001, consent required | Admin consent was not granted | Section 4, step 6.3 |
 | AADSTS9002326, cross-origin token redemption | The redirect URI was added as "Web" | Move it to "Single-page application" |

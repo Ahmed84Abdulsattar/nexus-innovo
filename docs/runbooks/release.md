@@ -2,7 +2,7 @@
 
 - **For:** the person who releases Nexus. You need no knowledge of the code.
 - **The production stage is open (Ahmed, 2026-12-22); Azure access comes later.** Start with section 7.1, "First deploy checklist for Ahmed".
-- **State (2026-12-22):** the files are written and checked as far as a machine without Azure allows; the open findings of the security review that needed only files are closed (section 7.2). **No image was ever built, no workflow ever ran and nothing was ever deployed.** Expect small fixes on the first run and record them here.
+- **State (2026-12-22):** the files are written and checked as far as a machine without Azure allows; the open findings of the security review that needed only files are closed (section 7.2). **No image was ever built, no deploy workflow ever ran and nothing was ever deployed (`ci.yml` and `e2e.yml` do run on pull requests).** Expect small fixes on the first run and record them here.
 - **Files:** `.github/workflows/deploy-dev.yml`, `deploy-prod.yml`, `build-web.yml`, `release.yml`, `weekly-scan.yml`; `infra/scripts/release.mjs` (the release), `infra/scripts/release-checks.mjs` (the checks around it); `apps/api/Dockerfile`, `apps/worker/Dockerfile`, `db/Dockerfile`.
 - **Related:** `azure-environment.md` (create an environment), `alerts.md` (what an alert means), `runbook.md` section 7.7 (restore a backup).
 - **Secrets:** none in this file. Never paste a password, key, token or database URL into a workflow input, a log or a chat.
