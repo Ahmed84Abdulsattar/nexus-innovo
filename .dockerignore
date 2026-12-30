@@ -56,6 +56,9 @@ apps/api/src/dev
 tests
 # The connector test kit: made-up data, never in an image (ADR 0020 decision 15)
 packages/connectors/core/testing
+# The laptop demo: its scripts, its state file and its logs (P2-24); a laptop tool, never in an image
+scripts/demo
+.demo
 
 # The web app is not in an image (Static Web Apps). Its package.json stays: pnpm reads every workspace
 # package named in pnpm-lock.yaml.
