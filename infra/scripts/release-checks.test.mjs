@@ -1373,6 +1373,34 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'an ignore file, short form': [/weekly-scan\.yml: a refused flag/, inWeekly(`--exit-code 1\n          ${everyRef}`, `--exit-code 1 -i /repo/docs\n          ${everyRef}`)],
     'a baseline': [/ci\.yml: a refused flag/, inCi(filesEnd, ' --exit-code 1 --baseline-path /repo/known.json .\n')],
     'a baseline, short form': [/ci\.yml: a refused flag/, inCi(filesEnd, ' --exit-code 1 -b /repo/known.json .\n')],
+  });
+
+  // P2-SEC (Q792): the canary. Each case changes one thing of it in the real file.
+  const canaryStart = '      # The canary must find the planted database password';
+  const canaryBlock = ci.slice(ci.indexOf(canaryStart), ci.indexOf(canaryEnd) + canaryEnd.length);
+  assert.ok(canaryBlock.startsWith(canaryStart) && canaryBlock.endsWith(canaryEnd), 'the canary block of ci.yml');
+  const otherDigest = image.replace(/@sha256:\w+/, `@sha256:${'e'.repeat(64)}`);
+  const never = (line) => inCi(`          ${line}\n`, '          if false; then\n');
+  refuses(scans, {
+    'no canary': [/ci\.yml: the canary is not the last step/, () => [ci.replace(canaryBlock, ''), weekly]],
+    'the canary before the scans': [
+      /ci\.yml: the canary is not the last step/,
+      () => [change(ci.replace(canaryBlock, ''), historyStep, `${canaryBlock}${historyStep}`), weekly],
+    ],
+    'the canary on another image': [/ci\.yml: the canary runs another gitleaks image/, inCi(`            ${image} \\\n`, `            ${otherDigest} \\\n`)],
+    'the canary without the pinned flags': [/ci\.yml: a scan without the pinned flags/, inCi('--exit-code 1 . \\\n', '--exit-code 0 . \\\n')],
+    'the canary on another folder': [/ci\.yml: the canary without the pinned flags/, inCi('--exit-code 1 . \\\n', '--exit-code 1 /repo \\\n')],
+    'the canary on the repository': [/ci\.yml: the canary does not scan its own folder/, inCi('--volume "$canary:/scan:ro" --workdir /scan', '--workdir /repo')],
+    'the canary with network': [/ci\.yml: the canary does not scan its own folder/, inCi('--network none --volume "$PWD:/repo:ro" --volume "$canary', '--volume "$PWD:/repo:ro" --volume "$canary')],
+    'the canary planted in the checkout': [/ci\.yml: the canary folder is not in RUNNER_TEMP/, inCi('canary="$RUNNER_TEMP/gitleaks-canary"', 'canary="$PWD/gitleaks-canary"')],
+    'the canary passes on any end of the scan': [/ci\.yml: the canary does not fail the job without its findings/, never('if [ "$status" -ne 1 ]; then echo "::error::the canary scan ended with $status, not 1 (leaks found)"; failed=1; fi')],
+    'the canary without the password': [/ci\.yml: the canary does not fail the job without its findings/, never("if ! found 'apps/api/test/config\\.test\\.ts' nexus-database-url-password; then")],
+    'the canary without the second Bearer': [/ci\.yml: the canary does not fail the job without its findings/, never("if ! found 'apps/api/test/qa-di-03-create\\.test\\.ts' nexus-bearer-token; then")],
+    'the canary accepts a lockfile finding': [/ci\.yml: the canary does not fail the job without its findings/, never(`if grep -Eq 'Fingerprint:[[:space:]]+(\\./)?pnpm-lock\\.yaml:' "$log"; then`)],
+    'the canary always passes': [/ci\.yml: the canary does not fail the job without its findings \(exit\)/, inCi(canaryEnd, '          exit 0\n')],
+    'the canary may fail': [/ci\.yml: a step of the job secrets has continue-on-error/, inCi(`      - name: ${CANARY_STEP}\n`, `      - name: ${CANARY_STEP}\n        continue-on-error: true\n`)],
+    'the canary skipped': [/ci\.yml: a step of the job secrets has if/, inCi(`      - name: ${CANARY_STEP}\n`, `      - name: ${CANARY_STEP}\n        if: false\n`)],
+    'a planted value written out': [/ci\.yml: the job secrets is not its copy/, inCi('"$n" "$(made_up)"\n          done > "$canary/apps/api/test/config.test.ts"', '"$n" "made-up-value"\n          done > "$canary/apps/api/test/config.test.ts"')],
     'large files skipped': [/weekly-scan\.yml: a refused flag/, inWeekly(`--exit-code 1\n          ${everyRef}`, `--exit-code 1 --max-target-megabytes 1\n          ${everyRef}`)],
   });
 
