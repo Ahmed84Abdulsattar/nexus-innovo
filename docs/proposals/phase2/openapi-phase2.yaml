@@ -2369,7 +2369,16 @@ components:
             - several_views_for_level
             - unknown_level
             - no_project_point
+            - object_key_no_job_number
+            - object_key_not_in_layout
+            - several_models_for_building
+            - bucket_not_readable
+            - translation_failed
         count: { type: integer, minimum: 1, description: 'How many things this line stands for, when it stands for more than a named one.' }
+        sourceState:
+          type: string
+          pattern: '^[A-Za-z0-9_.-]{1,100}$'
+          description: 'P2-OSS (ADR 0027): on a `translation_failed` line, the source''s own status of the failed conversion, or `http_<status>` of a refused order. Shown as text, never interpreted.'
     ClientConfig:
       type: object
       description: |
