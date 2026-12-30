@@ -109,6 +109,7 @@ Open `http://localhost:5173`, open the user menu and choose **Sign in as Admin**
   - The key is `DATOMS_TOKEN` in your git-ignored local `.env`. It is never in code, docs, fixtures, logs, prompts or commits.
   - **Outside prod, a live run needs `poll.subset_external_ids` to be a list.** The dev seed sets it. Otherwise each tick fails closed and reads nothing.
   - The ceiling is 0.1, so a local worker can never use more than a tenth of the organisation's quota.
+  - To check a key, **run `pnpm keys:check datoms` first** (section 12b): one call per permission, no fixture.
   - Prefer the CLI for one-off checks. It makes one call per command:
     `DATOMS_LIVE=true pnpm --filter @nexus/datoms-client live -- --env-file <path-to-.env> list | latest <id> | bulk <id>...`
     Fleet mode needs `--fleet`. The CLI is the only code allowed to call `data/latest`.
@@ -485,7 +486,7 @@ A new DATOMS category, for example "Elevator", **appears by itself**. No code ch
 **Who:** the backend owner, with the person who holds the DATOMS account.
 
 1. Ask DATOMS for the new key with **all four permissions**: assets read, `bulk_latest_telemetry_read`, sites read, `events_read` (Q77). Ask for an IP restriction to Nexus's outbound addresses if Innovo wants one.
-2. **Before** you install it, check it once from an approved machine with the CLI (`list`, then `bulk <one id>`). Do not record fixtures with it unless that was asked for.
+2. **Before** you install it, check it once from an approved machine: **run `pnpm keys:check datoms` first** (section 12b; four calls, one per permission, no fixture). For more detail, the CLI (`list`, then `bulk <one id>`). Do not record fixtures with it unless that was asked for.
 3. **[waiting for Azure]** Add it as a new version of the Key Vault secret `datoms-token` of the environment (prod only for now; secret list in `azure-environment.md` section 5) from the ops container: `docs/runbooks/azure-environment.md` section 4.1 steps 3 to 6: open the ops container (it signs in as the `ops` managed identity, the only identity that may write these secrets), write the value, delete the container in the same Cloud Shell session. Key Vault has no public endpoint, so the portal and a laptop cannot reach its secrets. **Never enable public network access on Key Vault or PostgreSQL to work around this.** Then restart the **worker** (a new revision). The API does not read it, and only the worker's identity may read the secret.
 4. Check the health page:
    - `catalogue_sync`, `asset_state` and `live_poll` are `ok`;
@@ -504,9 +505,30 @@ A new DATOMS category, for example "Elevator", **appears by itself**. No code ch
 
 The five `AUTODESK_*` values (`docs/04`, `docs/07b` section 8.2) are read once, when a process starts.
 
+**Run `pnpm keys:check autodesk` first**, on a laptop with the new values in your `.env` (section 12b). Go on only when it has no `FAIL`.
+
 1. Add the new value as a new version of the secret (as for the DATOMS key, section 12 step 3). Never write the value in a ticket, a chat or a log.
 2. **Restart the API and the worker.** Until then both keep the old key and the tokens made with it. Model access (`POST /v1/projects/{id}/models/{id}/access`) keeps answering 200 with the token it holds until that token is too old to hand out (at most about 45 minutes), and then answers 503 `model_host_unavailable`, because the next token is asked for with the old key. So it looks fine at first and fails later: that is why the restart is needed.
 3. Open a model in Nexus, then remove the old key at Autodesk.
+
+## 12b. Check a key the minute it lands (`pnpm keys:check`)
+
+**Who:** whoever holds the key (Ahmed), on the laptop, before anything is started or installed (P2-KEYS-CHECK, Q775, Q810). The command and every check are in `docs/04` ("Checking the keys").
+
+1. Put the value into **your own** git-ignored root `.env` yourself, never through an agent. Write names only anywhere else.
+2. Run the check of that key. It prints one `PASS`, `FAIL` or `SKIP` line per check, names what is missing or wrong, and never prints a value. Exit 0: nothing failed; 1: a check failed; 2: misuse.
+3. Go on with the rest of the key's steps only when it has no `FAIL`.
+
+| The key that landed | Run first | Then |
+|---|---|---|
+| The APS application and its service account | **Run `pnpm keys:check autodesk` first.** At most 20 requests, token exchanges and GETs only. Before Forma access (Q357) the projects are 0 and the manifest is `SKIP`: expected | Section 12a; the activation runbook of PR #51, section 1, when it has merged |
+| The DATOMS key (non-prod or contract) | **Run `pnpm keys:check datoms` first.** It asks you to type `DATOMS` (or give `--yes`), then sends four calls, one per permission of Q77. It cannot tell the non-prod key from the contract key outside `APP_ENV=prod` (Q811): a contract key on a laptop needs Ahmed's go (Q359), and its calls spend prod's per-key limits. Never run it in a loop | Section 12 |
+| The ArcGIS browser key | **Run `pnpm keys:check arcgis` first.** One style read of the 2D basemap, with the Referer of the local web app (`http://localhost:5173`) or of the first `CORS_ALLOWED_ORIGINS` origin. A FAIL with code 403 usually means the referrer list or the Basemaps privilege | `docs/runbooks/arcgis-key.md` |
+| The Entra app registrations (tenant id, the two client ids, the audience) | **Run `pnpm keys:check entra` first.** The API's rules for the ids, then the tenant's discovery document and key set. No sign-in: whether the registrations exist shows only at the first sign-in | `docs/runbooks/entra-app-registration.md` |
+
+`pnpm keys:check` (or `all`) runs the four. A source with none of its variables set is `SKIP` there, so it can be run at any time.
+
+**Go back:** nothing to undo. The check writes nothing (no fixture, no database row, no file) and starts nothing at the source.
 
 ## 13. Add a new data source (later phase)
 

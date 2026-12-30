@@ -195,6 +195,15 @@ To change the scan on purpose, change the file and its copy in the test together
 - **The CI job `demo`** (a few minutes after the install): `pnpm demo:start` on the job's throw-away PostgreSQL, `pnpm demo:check`, a second `demo:start` refused while one runs, `pnpm demo:stop`, nothing of the demo left running; then `pnpm demo:reset --yes --skip-build`, start, check and stop again; and the canaries: with `nexus` and `nexus_preview` created on the same server, a `demo:reset` naming either one exits 2 and both are still there. The logs are kept as the artifact `demo-logs` when it fails.
 - On the demo laptop itself: `pnpm demo:check` after every start (`docs/runbooks/laptop-demo.md` section 6).
 
+## Key checks (P2-KEYS-CHECK)
+- **`pnpm keys:test`** (`node --test scripts/keys/keys.test.mjs`, a step of the `ci` job right after `pnpm build`, a few seconds; no secret, no network, no database). It runs `pnpm keys:check` (`docs/04`, "Checking the keys") against a **mocked fetch on every path**, through the real code of `packages/connectors/autodesk-forma` and `packages/datoms-client`:
+  - per source: keys that work (every check `PASS`), a wrong key (401), a missing scope (Autodesk: a token whose payload lacks `viewables:read`; DATOMS: a 403 on one endpoint), a missing variable (named in the line), a network error, and nothing configured (`SKIP` under `all`, `FAIL` when named);
+  - the caps: an Autodesk project list with no end stops at its step's share and the run stays within `CALL_CAPS.autodesk`; the transport refuses the request past a cap without sending it, and refuses a method, a host or a path it does not use (`data/latest` included);
+  - DATOMS: four calls exactly, never `data/latest`, the typed confirmation (anything but `DATOMS` sends nothing), a 429 stops the run;
+  - **no value in the output**: every planted value is made at run time from random bytes (none is written in the test), and one run of `all` against services that echo the URL, the headers and the body of every request must print none of them, nor any `Bearer` or `Basic` credential;
+  - pins: the 2D basemap is read from the real `apps/web/src/components/map/arcgis/settings.ts`, and the placeholder ids of the Entra check are the API's `DEV_ENTRA_DEFAULTS`.
+- Misuse exits 2 without repeating the unknown word (it may be a pasted value).
+
 ## Fixtures and fake data
 - `packages/datoms-client/fixtures/` holds real recorded responses, cleaned of tokens and headers.
 - `packages/testing` has generators to scale fixtures to N sites / M assets with realistic timing (1 packet per minute, some offline, some status changes).
