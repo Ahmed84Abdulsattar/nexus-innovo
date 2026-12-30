@@ -92,7 +92,7 @@ test('an empty environment, or one with only local settings, may start', () => {
       DATOMS_LIVE: 'false',
       DATOMS_TOKEN: '',
       AUTODESK_CLIENT_ID: '  ',
-      ARCGIS_API_KEY: 'a-browser-key',
+      ARCGIS_API_KEY: 'bkey',
       DATABASE_URL: 'postgres://nexus_api_local@localhost:5432/nexus',
       PATH: '/usr/bin',
       // Names of other tools are none of the demo's business.
@@ -165,11 +165,11 @@ test('a refusal from the environment stops loadDemoConfig with every reason at o
 // ---- .env.demo ----
 
 test('.env.demo takes only the demo settings', () => {
-  const text = 'DEMO_API_PORT=3720\nDEMO_WEB_PORT=5720\nARCGIS_API_KEY=browser-key\n# a comment\n';
+  const text = 'DEMO_API_PORT=3720\nDEMO_WEB_PORT=5720\nARCGIS_API_KEY=bkey\n# a comment\n';
   assert.deepEqual(parseDemoFile(text).refused, []);
   const config = configOf({}, text);
   assert.deepEqual(config.ports, { api: 3720, web: 5720 });
-  assert.equal(config.arcgisApiKey, 'browser-key');
+  assert.equal(config.arcgisApiKey, 'bkey');
   assert.ok(DEMO_FILE_NAMES.every((n) => /^(DEMO_|ARCGIS_API_KEY$)/.test(n)));
 });
 
@@ -234,7 +234,7 @@ test('a child gets only what the scripts chose: no secret of the terminal reache
     SOME_OTHER_TOOL_TOKEN: 'leak',
   };
   assert.deepEqual(Object.keys(baseEnv(terminal)).sort(), ['PATH', 'Path', 'SystemRoot']);
-  const envs = childEnvs(configOf({}, 'ARCGIS_API_KEY=browser-key\n'), terminal);
+  const envs = childEnvs(configOf({}, 'ARCGIS_API_KEY=bkey\n'), terminal);
   for (const [name, env] of Object.entries(envs)) {
     for (const value of Object.values(env)) assert.notEqual(value, 'leak', name);
     for (const key of Object.keys(env)) {
@@ -249,7 +249,7 @@ test('a child gets only what the scripts chose: no secret of the terminal reache
   assert.equal(envs.api.PORT, '3710');
   assert.equal(envs.api.CORS_ALLOWED_ORIGINS, 'http://localhost:5710');
   assert.equal(envs.api.DATABASE_URL, 'postgres://nexus_api_local@localhost:5432/nexus_demo');
-  assert.equal(envs.api.ARCGIS_API_KEY, 'browser-key');
+  assert.equal(envs.api.ARCGIS_API_KEY, 'bkey');
   assert.equal(envs.worker.ARCGIS_API_KEY, undefined);
   assert.equal(envs.web.ARCGIS_API_KEY, undefined);
   assert.equal(envs.web.VITE_API_BASE_URL, 'http://localhost:3710');
