@@ -299,20 +299,17 @@ describe.skipIf(!enabled)(
         `read one by one: leadership ${String(lead.rowCount)}, project manager ${String(pm.rowCount)}`,
       );
       await admin.query('VACUUM (ANALYZE) events.event_read');
-      // TEMPORARY (P2-EVENTS-READ measurement run): other forms of leadership's count, removed before review.
-      const stmt = await countStatement('leadership');
-      const fromParam = /e\.occurred_at >= (\$\d+)::timestamptz/.exec(stmt.sql)?.[1] ?? '';
-      const bounded = {
-        ...stmt,
-        sql: stmt.sql.replaceAll(
-          'r.occurred_at = e.occurred_at)',
-          `r.occurred_at = e.occurred_at AND r.occurred_at >= ${fromParam}::timestamptz)`,
-        ),
-      };
-      report.push(`diag: bound added ${String(bounded.sql !== stmt.sql)} (${fromParam})`);
-      await explain('diag: as built, nestloop off', stmt, ['enable_nestloop = off']);
-      await explain('diag: r.occurred_at bound', bounded);
-      await explain('diag: r.occurred_at bound, nestloop off', bounded, ['enable_nestloop = off']);
+      // TEMPORARY (P2-EVENTS-READ measurement run 2): other forms of the count, removed before review.
+      for (const user of USERS) {
+        const stmt = await countStatement(user);
+        const unbounded = {
+          ...stmt,
+          sql: stmt.sql.replace(/\s+AND r\.occurred_at >= \$\d+::timestamptz/g, ''),
+        };
+        report.push(`diag ${user}: bound removed ${String(unbounded.sql !== stmt.sql)}`);
+        await explain(`diag ${user}: as built, nestloop off`, stmt, ['enable_nestloop = off']);
+        await explain(`diag ${user}: no r.occurred_at bound`, unbounded);
+      }
       await bell('all read one by one', {
         leadership: { count: 0, capped: false, list: 0 },
         project_manager: { count: 0, capped: false, list: 0 },

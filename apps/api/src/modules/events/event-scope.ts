@@ -100,10 +100,14 @@ function columns(scopeProject: RawBuilder<string | null>) {
 }
 
 /**
- * The filters every branch shares. `projectMarker`: the branch joined the caller's project marker as `rm` (branches
- * (a) and (b) when only unread events are wanted; branch (c) has no project, so only the global marker applies).
+ * The filters every branch shares. `markerProject`: the column of the branch's project, whose marker of the caller
+ * applies when only unread events are wanted (branches (a) and (b)); null for branch (c), which has no project, so
+ * only the global marker applies.
  */
-function conditions(f: EventScopeFilters, projectMarker: boolean): RawBuilder<SqlBool>[] {
+function conditions(
+  f: EventScopeFilters,
+  markerProject: 'pp.project_id' | 'e.project_id' | null,
+): RawBuilder<SqlBool>[] {
   const out: RawBuilder<SqlBool>[] = [sql<SqlBool>`e.occurred_at >= ${f.from}::timestamptz`];
   if (f.to !== undefined) out.push(sql<SqlBool>`e.occurred_at < ${f.to}::timestamptz`);
   if (f.categories !== undefined) {
@@ -120,15 +124,25 @@ function conditions(f: EventScopeFilters, projectMarker: boolean): RawBuilder<Sq
     if (globalReadBefore !== null) {
       out.push(sql<SqlBool>`e.received_at > ${globalReadBefore}::timestamptz`);
     }
-    if (projectMarker) {
-      out.push(sql<SqlBool>`e.received_at > COALESCE(rm.read_before, '-infinity'::timestamptz)`);
+    if (markerProject !== null) {
+      // Not covered by the caller's marker of the event's project (at most one: read_marker_user_project_uq). A
+      // NOT EXISTS, not a LEFT JOIN with `received_at > COALESCE(rm.read_before, '-infinity')`: the same rows, but
+      // the planner guessed that the filter kept a third of the events, so it expected far too few unread
+      // candidates and probed event_read once per event (docs/06 section 6, "the bell at the design target").
+      out.push(sql<SqlBool>`NOT EXISTS (SELECT 1 FROM events.read_marker rm
+        WHERE rm.user_id = ${userId}::uuid AND rm.project_id = ${sql.ref(markerProject)}
+          AND rm.read_before >= e.received_at)`);
       const floor = f.unreadFor.projectFloor;
       if (floor !== undefined && floor !== null) {
         out.push(sql<SqlBool>`e.received_at > ${floor}::timestamptz`);
       }
     }
+    // The window's bounds again on `r.occurred_at` (equal to `e.occurred_at`, so no change of result): the planner
+    // then reads only the event_read partitions of the window when it hashes the caller's read rows.
+    const readTo = f.to === undefined ? sql`` : sql` AND r.occurred_at < ${f.to}::timestamptz`;
     out.push(sql<SqlBool>`NOT EXISTS (SELECT 1 FROM events.event_read r
-      WHERE r.user_id = ${userId}::uuid AND r.event_id = e.id AND r.occurred_at = e.occurred_at)`);
+      WHERE r.user_id = ${userId}::uuid AND r.event_id = e.id AND r.occurred_at = e.occurred_at
+        AND r.occurred_at >= ${f.from}::timestamptz${readTo})`);
   }
   if (f.before !== undefined) {
     out.push(
@@ -145,7 +159,6 @@ export function visibleEventBranches(
   f: EventScopeFilters,
 ): RawBuilder<unknown>[] {
   const admin = isEventsAdmin(access);
-  const unreadFor = f.unreadFor;
   const branches: RawBuilder<unknown>[] = [];
 
   // (a) asset events, by the period at occurred_at.
@@ -159,12 +172,7 @@ export function visibleEventBranches(
     .where(
       sql<SqlBool>`e.occurred_at >= pp.valid_from AND (pp.valid_to IS NULL OR e.occurred_at < pp.valid_to)`,
     );
-  if (unreadFor !== undefined) {
-    a = a.leftJoin('events.read_marker as rm', (j) =>
-      j.on('rm.user_id', '=', unreadFor.userId).onRef('rm.project_id', '=', 'pp.project_id'),
-    );
-  }
-  for (const c of conditions(f, unreadFor !== undefined)) a = a.where(c);
+  for (const c of conditions(f, 'pp.project_id')) a = a.where(c);
   if (!admin) a = a.where(inLiveProject('pp.project_id'));
   if (f.projectId !== undefined) a = a.where('pp.project_id', '=', f.projectId);
   if (f.assetId !== undefined) a = a.where('e.asset_id', '=', f.assetId);
@@ -182,12 +190,7 @@ export function visibleEventBranches(
       .$if(admin, (qb) => qb.innerJoin('core.project as pr', 'pr.id', 'e.project_id'))
       .select(columns(linkProject))
       .where('e.asset_id', 'is', null);
-    if (unreadFor !== undefined) {
-      b = b.leftJoin('events.read_marker as rm', (j) =>
-        j.on('rm.user_id', '=', unreadFor.userId).onRef('rm.project_id', '=', 'e.project_id'),
-      );
-    }
-    for (const c of conditions(f, unreadFor !== undefined)) b = b.where(c);
+    for (const c of conditions(f, 'e.project_id')) b = b.where(c);
     if (!admin) b = b.where(inLiveProject('e.project_id'));
     if (f.projectId !== undefined) b = b.where('e.project_id', '=', f.projectId);
     b = withProjectScope(b, access, 'e.project_id');
@@ -208,7 +211,7 @@ export function visibleEventBranches(
         sql<SqlBool>`NOT EXISTS (SELECT 1 FROM core.asset_project_period pp WHERE pp.asset_id = e.asset_id
           AND e.occurred_at >= pp.valid_from AND (pp.valid_to IS NULL OR e.occurred_at < pp.valid_to))`,
       );
-    for (const cond of conditions(f, false)) c = c.where(cond);
+    for (const cond of conditions(f, null)) c = c.where(cond);
     if (f.assetId !== undefined) c = c.where('e.asset_id', '=', f.assetId);
     c = withProjectScope(c, access, 'e.project_id', { includeUnlinked: true });
     if (f.limit !== undefined) {
