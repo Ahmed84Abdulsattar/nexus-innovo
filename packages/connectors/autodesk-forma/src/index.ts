@@ -34,4 +34,9 @@ export {
   type OssKey,
   type OssKeyNotShownReason,
 } from './oss/keys.js';
-export { AutodeskOssTranslator } from './oss/translate-job.js';
+export {
+  AutodeskOssTranslator,
+  TRANSLATE_JOB_SCOPES,
+  TRANSLATE_JOB_URL,
+  translationStateOf,
+} from './oss/translate-job.js';
