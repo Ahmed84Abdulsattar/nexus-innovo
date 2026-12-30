@@ -2,7 +2,7 @@
 
 Who: the person who runs the Nexus demo on the demo laptop. You do not need to know how Nexus is built. You type four commands in a terminal: `pnpm demo:start`, `pnpm demo:check`, `pnpm demo:stop` and, when you want a fresh start, `pnpm demo:reset`.
 
-Task: P2-24 in `docs/sprints/P2.md`. Decisions: Q750 to Q760 in `docs/open-questions.md`. ADR 0026 (automation first: the demo shows data and models as the sources give them; nobody enters data by hand).
+Task: P2-24 in `docs/sprints/P2.md`. Decisions: Q750 to Q759 in `docs/open-questions.md`. ADR 0026 (automation first: the demo shows data and models as the sources give them; nobody enters data by hand).
 
 > **This is the first cut, with synthetic content.** The models, floors, building shapes and rooms you see are **made up** (section 9). The rehearsal with real Innovo content (P2-25) waits for real Autodesk content and keys (Q357, Q490, Q491) and for Ahmed's go for live DATOMS (Q359). Until then, never present what you see as Innovo's.
 
