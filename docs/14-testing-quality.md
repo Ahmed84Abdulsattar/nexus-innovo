@@ -157,6 +157,16 @@ The test reads all of this as data, not as text, because two reviews showed that
 
 To change the scan on purpose, change the file and its copy in the test together, in one reviewed pull request. The release runbook (`docs/runbooks/release.md` section 6) explains what to do when the job fails.
 
+## Links and paths in the docs (`pnpm docs:links`, P2-DOCS)
+
+A step of the `ci` job runs `pnpm docs:links:test` (`scripts/check-doc-links.test.mjs`, node's own test runner, files only, a few seconds). It fails when:
+
+- a relative markdown link (inline or a reference definition) in any doc but `docs/source/` points at nothing, or is not valid percent-encoding;
+- a backticked repository path in a living doc points at nothing. Names are compared with their exact case. The paths of the plans and logs (`docs/proposals/`, `docs/sprints/`, `docs/open-questions.md`) are listed with `node scripts/check-doc-links.mjs --all` only (Q770);
+- an entry of `scripts/check-doc-links.allow.json` is stale: its path exists now, no doc mentions it any more, or it gives no reason. An entry marked `"untracked": true` is a git-ignored path (a build output, a report, the agents' worktrees), which may exist in one checkout and not in another; it is stale only when no doc mentions it.
+
+`pnpm docs:links` runs the same checks and prints each problem with its file and line. A doc that names a file a task will add either waits for the file or adds an entry with its reason (Q771).
+
 ## Response time tests (`apps/api/test/*-perf.test.ts`)
 - They seed a large data set (events: 1,000,000) and compare the p95 of the real routes with the limits of N-04.
 - **They run alone** (P1-FLAKE-FIX): `pnpm --filter @nexus/api test:perf` (or `pnpm test:perf`) runs them one file at a time (`apps/api/vitest.perf.config.ts`). `pnpm test` leaves them out (`apps/api/vitest.config.ts`). In CI they are the part `test (api-perf)` of `ci.yml`, with a runner and a PostgreSQL of their own. Reason: next to the other api test files, on the same cores and the same server, one statement with one plan gave a p95 from 134 to 357 ms.

@@ -21,17 +21,17 @@ Versions: use the current stable major at project start and pin exact versions i
 | Framework | **React 19** + **Vite** | SPA. No SSR needed (internal app behind login). |
 | Routing | **React Router** (data routers) | Routes in `05-file-structure.md` |
 | Server state | **TanStack Query** | Caching, refetch, and polling fallback when live push is down |
-| Client state | **Zustand** (small UI state only) | Map mode, filters, panels |
+| Client state | **Zustand** (small UI state only) | Map mode, filters, panels. **Planned, not installed:** today React state and the page address (URL) hold this state. |
 | API client | **openapi-typescript + openapi-fetch**, generated from the API's OpenAPI | Types always match the backend |
-| Map | **ArcGIS Maps SDK for JavaScript** (`@arcgis/core`, plus `@arcgis/map-components` where it helps) | 2D MapView, 3D SceneView, satellite basemaps, clustering. See `09-map-arcgis.md`. |
-| Charts | **Apache ECharts** (`echarts-for-react`) | Fast with large time series; line, bar, gauge, timeline |
-| Tables | **TanStack Table** + **TanStack Virtual** | 5,000+ rows |
+| Map | **ArcGIS Maps SDK for JavaScript** (`@arcgis/core`, plus `@arcgis/map-components` where it helps) | 2D MapView, 3D SceneView, satellite basemaps, clustering. See `09-map-arcgis.md`. Only `@arcgis/core` is installed; `@arcgis/map-components` is **planned, not installed**. |
+| Charts | **Apache ECharts** (`echarts-for-react`) | Fast with large time series; line, bar, gauge, timeline. Only `echarts` is installed and used directly; `echarts-for-react` is **planned, not installed**. |
+| Tables | **TanStack Table** + **TanStack Virtual** | 5,000+ rows. **Planned, not installed:** the tables are plain components today, with "Load more" paging. |
 | UI | **Tailwind CSS** with design tokens + **Radix UI** primitives (shadcn/ui style components kept in-repo) | Accessible, responsive, themeable |
-| Forms (admin) | react-hook-form + zod | Shared zod schemas from `packages/shared` |
-| Auth | **MSAL** (`@azure/msal-browser`, `@azure/msal-react`) | Entra ID, auth code + PKCE |
-| Live push | **@azure/web-pubsub-client** | Auto-reconnect |
-| Dates | date-fns + date-fns-tz | Store UTC, display Asia/Dubai |
-| Icons | Lucide plus custom SVG asset-type icons in `assets/icons/asset-types/` | |
+| Forms (admin) | react-hook-form + zod | Shared zod schemas from `packages/shared`. react-hook-form is **planned, not installed**. |
+| Auth | **MSAL** (`@azure/msal-browser`, `@azure/msal-react`) | Entra ID, auth code + PKCE. **Planned, not installed:** waits for S0-08 (`docs/proposals/web-signin-for-frontend.md`). |
+| Live push | **@azure/web-pubsub-client** | Auto-reconnect. **Planned, not installed:** push is deferred (ADR 0017); the web app refetches every 60 s. |
+| Dates | date-fns + date-fns-tz | Store UTC, display Asia/Dubai. **Planned, not installed.** |
+| Icons | Lucide plus custom SVG asset-type icons | Lucide is **planned, not installed**, and there is no asset-type icon folder: the asset-type glyphs are SVG strings in `apps/web/src/components/map/arcgis/pinSvg.ts`, keyed by `apps/web/src/components/map/icons.ts`. |
 | Tests | Vitest + Testing Library; **MSW** for API mocks; **Playwright** for end-to-end | |
 | Phase 2 mock API (P2-34) | **Stoplight Prism** (`@stoplight/prism-cli` 5.14.2, exact, root dev dependency) serves `docs/proposals/phase2/openapi-phase2.yaml` for `pnpm mock:api`. Checks: `@redocly/cli` 2.92.0 lints the file in CI; `ajv` + `ajv-formats` + `yaml` check the mock's answers in the smoke script | A developer tool only, never in an image or a deployment (`11` "Phase 2 mock API"). Prism stays on 5.14.2 while `.nvmrc` is Node 22: Prism 5.15 and later need Node 24.14 or newer. It goes away when the last phase 2 path has moved into `apps/api/openapi.json`. |
 
@@ -44,12 +44,12 @@ Versions: use the current stable major at project start and pin exact versions i
 | Validation | **zod** (via `nestjs-zod`); schemas shared in `packages/shared` | The same validation in web and API |
 | API docs | `@nestjs/swagger` → OpenAPI 3.1 at `/docs` and `openapi.json` | The frontend client is generated from it |
 | Auth | **jose** to validate Entra ID JWTs against the tenant JWKS | Issuer, audience, expiry and signature are checked |
-| Scheduling | `@nestjs/schedule` in the worker; **Postgres advisory lock** for the single leader | No extra infrastructure |
+| Scheduling | `@nestjs/schedule` in the worker; **Postgres advisory lock** for the single leader | No extra infrastructure. `@nestjs/schedule` is **planned, not installed**: the worker has its own scheduler (`apps/worker/src/scheduler/`) and the leader lock in `apps/worker/src/leader/leader-election.ts`. |
 | HTTP to DATOMS | Node `fetch` (undici) wrapped by `packages/datoms-client` with its own retry and budget logic | |
-| Live push | `@azure/web-pubsub` (server SDK) | |
+| Live push | `@azure/web-pubsub` (server SDK) | **Planned, not installed:** push is deferred (ADR 0017). |
 | Logging / telemetry | Nest's logger to the console (Container Apps sends it to Log Analytics) + **OpenTelemetry** → Azure Monitor (`@azure/monitor-opentelemetry` 1.21.0, `@azure/identity`, `@opentelemetry/api`; exact versions in the pnpm catalog) | Built (Q292): `LOG_LEVEL`; the api writes a request summary line a minute (`nexus.api.requests`, with the p95) and, only when `APPLICATIONINSIGHTS_CONNECTION_STRING` is set, sends one request record per call to Application Insights (method, route template, status, time, correlation id; no automatic instrumentation); the worker writes a heartbeat line a minute (`nexus.worker.heartbeat`). pino is not used |
-| Config | zod-validated env, `@azure/identity` + `@azure/keyvault-secrets` | The app fails fast if config is wrong |
-| Tests | **Vitest** (SWC), supertest, **Testcontainers** (real Postgres in tests), **k6** for load. `yaml` (dev only, `packages/shared`): the contract test reads the examples of `docs/proposals/phase2/openapi-phase2.yaml` | |
+| Config | zod-validated env, `@azure/identity` + `@azure/keyvault-secrets` | The app fails fast if config is wrong. `@azure/keyvault-secrets` is **planned, not installed**: no code reads the vault; Key Vault values arrive as environment variables through Container Apps references (see "Key Vault" below). |
+| Tests | **Vitest** (SWC), supertest, **Testcontainers** (real Postgres in tests), **k6** for load. supertest and Testcontainers are **planned, not installed**: the PostgreSQL tests use a throw-away database on the server named by `TEST_DATABASE_ADMIN_URL`. `yaml` (dev only, `packages/shared`): the contract test reads the examples of `docs/proposals/phase2/openapi-phase2.yaml` | |
 
 ## Data
 | Area | Choice | Notes |
@@ -114,7 +114,7 @@ Versions: use the current stable major at project start and pin exact versions i
 | `AUTODESK_CLIENT_ID` / `AUTODESK_CLIENT_SECRET` | worker, api (P2-38) | Phase 2 (P2-29, ADR 0025). The APS server-to-server application of Nexus. The secret comes from Key Vault in Azure, and from the git-ignored `.env` or `.env.demo` locally. Read only by `packages/connectors/autodesk-forma` (`07b` section 8). |
 | `AUTODESK_SERVICE_ACCOUNT_ID` / `AUTODESK_SERVICE_ACCOUNT_KEY_ID` / `AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY` | worker, api (P2-38) | The Secure Service Account of that application: its id, the id of its key, and the private key in PEM form (one line with literal `\n` is accepted). The key is a secret: Key Vault in Azure. **The worker (`apps/worker/src/config/env.ts`, Q706):** none of the five `AUTODESK_*` set (blank counts as unset) means no model source, and `bim-source-sync` is not registered; **some but not all set refuses the start-up**, with an error that names the missing variables, never a value; all five set builds the connector (a key that is not an RSA key in PEM form also refuses the start-up). `pnpm dev:local` hides them from the build, the database steps and the web app. **The API is different (P2-38):** it starts without them, logs the missing names once, and model access answers 503 `model_host_unavailable`. That line is at error level when any of them is set, and always outside `APP_ENV=local` (Q711), so a forgotten Key Vault wiring shows in the logs; on a developer's machine with none set it is a plain line. **Not done yet, a DevOps-stage item (Ahmed's):** the Azure Key Vault references of the five `AUTODESK_*` secrets for the api and the worker Container Apps; nothing in `infra/` names them today. Rotate the key every 30 days if possible, 90 at most (Autodesk's advice). |
 | `AUTODESK_VIEWER_TOKEN_CHOICE` | api | Phase 2 (P2-38, ADR 0025 decision 7). Which viewer token a browser gets from model access: `service_account_one_file`, `two_legged_one_file` or `service_account_viewables`. Blank = `service_account_viewables` (the service account's token with `viewables:read` alone), until P2-41a and P2-41b prove a one-file choice (Q430, Q570). A value not on the list **stops the API at start** with an error that names the variable (Q711), so a typo is never a silent 503; surrounding blanks are trimmed. Not a secret. |
-| `WEB_PUBSUB_ENDPOINT` / `WEB_PUBSUB_HUB` | api, worker | `https://wps-nexus-dev.webpubsub.azure.com` / `nexus` |
+| `WEB_PUBSUB_ENDPOINT` / `WEB_PUBSUB_HUB` | api, worker | `https://wps-nexus-dev.webpubsub.azure.com` / `nexus`. The infra templates set them, but no code reads them yet: push is deferred (ADR 0017). |
 | `LIVE_MODE` | api, worker, web | Reserved for when push is built: `pubsub` or `poll`. **Phase 1 always behaves as `poll`** (ADR 0017): nothing reads the variable, there is no push, and the web app refetches every 60 s. |
 | `MAP_BUILDING_SHAPES_MIN_SCALE` | api (served via `/v1/config`) | Phase 2 (P2-48a). The portfolio map shows building outlines only when its scale is closer than 1 to this number. A whole number from 500 to 1,000,000. Default `10000`. Outside the bounds the API refuses to start. Not a secret. |
 | `MAP_BUILDING_SHAPES_MAX_PROJECTS` | api (served via `/v1/config`) | Phase 2 (P2-48a). And only when at most this many projects are in view. A whole number from 1 to 20. Default `4`. Not a secret. |

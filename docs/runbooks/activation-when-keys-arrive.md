@@ -125,7 +125,10 @@ See `docs/sprints/P2.md`, row P2-41b and its note. It needs 1.2 and 1.3.
 **Then, if a one-file token choice is proved:**
 
 1. Set `AUTODESK_VIEWER_TOKEN_CHOICE` to that choice, and restart the API.
-2. Set `API_MAX_REPLICAS` to the API's maximum replica count (the Bicep parameter `apiMaxReplicas` of the environment). The API refuses to start when a one-file viewer token choice is set with more than 5 replicas (P2-SEC, PR #50, its Q780). The name is not in the code at 26858c3, so first check that P2-SEC has merged.
+2. `API_MAX_REPLICAS` (P2-SEC, PR #50, its Q780; not in the code at 26858c3, so first check that P2-SEC has merged): the API refuses to start when a one-file token choice is set and `API_MAX_REPLICAS` is more than 5.
+   - **On the laptop:** leave it blank (it means 1).
+   - **In Azure:** a one-file choice needs the environment's `apiMaxReplicas` (Bicep) at 5 or less, and `API_MAX_REPLICAS` set to the same value. Otherwise stay on `service_account_viewables`.
+   - **Prod has `apiMaxReplicas = 10`** (`infra/env/prod.bicepparam`), so a one-file choice there would stop the API. Lower it first, or keep the default.
 
 **Check:** a model opens on the project page, and a second model with the same browser token is refused (the pass test of P2-41b).
 
@@ -183,7 +186,9 @@ Q527 stays open until the first real run is done and its call count is checked.
 - **Container Apps:** the secret references and env names in `infra/modules/containerApps.bicep`, for the API and the worker.
   - **Every `AUTODESK_*` secret is a Key Vault reference, never a plain env value** (security review of p2-main).
   - A plain value shows in the portal and in the deployment history.
-- **Release script:** the names in `KNOWN_SETTINGS` and `FROM_VAULT` of `infra/scripts/release.mjs`, with `release.test.mjs`.
+- **Plain settings** (not secrets) in the same two places, `infra/modules/containerApps.bicep` and `KNOWN_SETTINGS`: `AUTODESK_VIEWER_TOKEN_CHOICE` and `API_MAX_REPLICAS` (API), `AUTODESK_SHAPE_READER_ENABLED` (worker).
+- **Release script:** the names in `KNOWN_SETTINGS` and `FROM_VAULT` of `infra/scripts/release.mjs`, with `release.test.mjs`. `release.mjs` refuses any other name.
+- **Placeholder script:** `infra/scripts/deploy-with-placeholders.sh` has a fixed `ALLOWED` list (the hand-made secrets of `opsWritableItems`), so it refuses an `autodesk-*` name until the list is extended. No test pins that list today.
 - **Web:** the CSP hosts in `apps/web/public/staticwebapp.config.json` (Q438).
 
 Two decisions go with this PR:
@@ -210,9 +215,9 @@ Two decisions go with this PR:
 
 1. Disable the new secret version.
 2. Write the previous key as a new version. The `ops` identity cannot read values, so either issue a new key or use break-glass (`azure-environment.md` section 6).
-3. Restart the apps. A previous revision can come back with `az containerapp revision activate` (`release.md` section 5).
+3. Restart the apps (`az containerapp revision restart`, or activate a revision with `az containerapp revision activate`, `release.md` section 5).
 
-The references have no version. Disabling only the newest version does **not** fall back to the version before it.
+The references have no version: a revision, old or new, reads the newest **enabled** version of each secret when it starts. Going back to an older revision only restarts the app; the secret version decides what it reads. Disabling only the newest version does **not** fall back to the version before it.
 
 ## 2. The DATOMS production key
 
@@ -234,34 +239,36 @@ The references have no version. Disabling only the newest version does **not** f
 
 **Steps.** These steps are already written elsewhere; follow them there rather than copying them here.
 
-1. **Check the key once** from an approved machine, before you install it (`docs/07-datoms-integration.md` section 9; `runbook.md` section 12 step 2):
-   - `DATOMS_LIVE=true pnpm --filter @nexus/datoms-client live -- --env-file <path-to-.env> list`
-   - then `… bulk <one id>`
+1. **Check the key once** from an approved machine, before you install it (`docs/07-datoms-integration.md` section 4 item 9; `runbook.md` section 12 step 2). In PowerShell:
+   - `$env:DATOMS_LIVE='true'; pnpm --filter @nexus/datoms-client live -- --env-file <path-to-.env> list`
+   - then the same with `bulk <one id>`, `sites` and `events --hours 1` (one call each for the four permissions);
+   - in Git Bash, `DATOMS_LIVE=true pnpm …` does the same.
 
    Do not record fixtures with it unless someone asked for that.
-2. **Locally and on the demo laptop:** put `DATOMS_TOKEN` in your git-ignored `.env`.
-   - Outside prod, a live run without `poll.subset_external_ids` is refused.
-   - The dev seed sets a small share and a small subset (`db/seeds/dev-datoms-scope.sql`).
-   - Live DATOMS on the demo laptop needs Ahmed's go (Q359).
+2. **Locally and on the demo laptop:** use the **non-prod** DATOMS key (Q77) in your git-ignored `.env` as `DATOMS_TOKEN`.
+   - Use the contract (prod) key on a laptop only with Ahmed's go (Q359), and never while prod polls with it: the request limits and the events quota are per key (`runbook.md` section 12).
+   - `pnpm dev:local` forces `DATOMS_LIVE=false` for the worker (`scripts/dev-local.mjs`), and so do the demo scripts of P2-24, so a token there is not used. For live data in the demo, use the live mode of P2-25 (section 5).
+   - Outside prod, a live run without `poll.subset_external_ids` is refused, and the dev seed sets a small share and subset (`db/seeds/dev-datoms-scope.sql`).
 3. **Prod:** only after S7-05, which adds `'prod'` back to `main.bicep`; today it allows only `dev`.
    - The first run passes `arcgis-api-key,datoms-token` to `deploy-with-placeholders.sh`.
-   - Then the key is written from the ops container (`azure-environment.md` section 4.3 step 4, section 5).
+   - Then the key is written from the ops container: `azure-environment.md` section 4.1 steps 3, 5 and 6, with `-n datoms-token` in the `az keyvault secret set` command of step 5 (section 4.3 step 4).
 4. **Later rotations:** see `runbook.md` section 12.
 
-**Check** (`runbook.md` section 12 step 4, section 6). On the integration health page:
+**Check** (`runbook.md` section 12 step 4, section 6). On the integration health page (`/admin/integrations`):
 
-- `catalogue_sync`, `asset_state` and `live_poll` are `ok`;
-- `api_call` shows 200s;
-- there is no `events_forbidden` or `sites_forbidden`;
-- the budget tracker shows the expected share (`runbook.md` section 5).
+- the cards "Catalogue sync", "Asset state" and "Live poll" show a last run of `ok` or `partial`. **The first prod runs are likely `partial`:** `creation_capped` (more new projects than the per-run cap; the rest come next run) and `unknown_ids` (bulk rows the catalogue does not know yet) are expected then (`runbook.md` section 6);
+- the budget panel counts calls, with errors and 429s at or near 0, and shows the share `budget.max_share` = 1 in prod;
+- the events and sites steps are not switched off (`events_forbidden`, `sites_forbidden`).
 
 **The test data.** The data on the laptops came from the test key and can be thrown away. Prod starts with its own database, so nothing is carried over.
 
-- The test key read the same live org, so the fleet should match.
-- If it does not match, the catalogue's guards stop a mass retire (`retire_blocked`, `site_retire_blocked`, `runbook.md` section 6), and a person decides.
+- On a laptop database that keeps its test data: the test key read the same live org, so the fleet should match. If it does not, the catalogue's guards stop a mass retire (`retire_blocked`, `site_retire_blocked`, `runbook.md` section 6), and a person decides.
 - Nothing is deleted by hand (hard rule 8).
 
-**Go back:** as for Autodesk in 1.8. Write a new version with the previous key (or a new key from DATOMS), disable the bad version, and restart the worker. Turning `datomsLive` off in prod is not an option, because the worker refuses fixtures in prod.
+**Go back.** Turning `datomsLive` off in prod is not an option: the worker refuses fixtures in prod.
+
+- **The first install** (there is no previous key): a 401 (or a 403 from the Asset List or the bulk endpoint) trips the worker's DATOMS auth gate (`apps/worker/src/jobs/datoms-auth-gate.ts`): every DATOMS job pauses and tries again after 15 minutes. A 403 from List Sites or Customer Events switches off only that feature (`sites_forbidden`, `events_forbidden`). Ask DATOMS for a corrected key and write it as a new version (as in step 3), then restart the worker. Until then, stop the worker if you do not want the failed runs.
+- **A rotation:** write the previous key back as a new version only if it is not revoked yet (`runbook.md` section 12 step 5 revokes it once the new one works), disable the bad version and restart the worker. The `ops` identity cannot read values, so this needs the old key from its owner or break-glass (`azure-environment.md` section 6).
 
 ## 3. The BIM team's answers (Q356, P2-35)
 
@@ -294,7 +301,7 @@ The BIM team also has to add each floor plan view to the Revit publish set. By d
 2. If an answer differs from the suggested one, a PR changes `model-rules.ts`.
 3. An admin fills in `core.project.code` for each project.
 
-**Check:** the next `bim-source-sync` run links each project that has a model (1.7), and links none of them twice. The P2-35 fallback: if there are no answers by Mon 4 January, P2-50 is built on the suggested answers.
+**Check:** the next `bim-source-sync` run links each project that has a model (1.7), and links none of them twice. If the answers differ from the suggested ones, a PR changes `model-rules.ts`. With no answers by Sat 2 January, no Innovo model is in the demo.
 
 **Go back:** the rules are code, so revert the PR. A wrong link is undone through the data (a changed project code), never by deleting rows.
 
@@ -344,7 +351,7 @@ Since ADR 0026, nothing is loaded by hand. A source that brought nothing is not 
 - P2-25's row still names P2-33 (dropped) and Q355 (superseded).
 - Its acceptance text still names admin loading, which goes against ADR 0026.
 
-**Go back:** stop the demo database's live polling by setting `DATOMS_LIVE=false` and restarting the worker, which then uses fixtures again. After the demo, rotate the secrets used on the laptop (P2-24's checklist).
+**Go back:** do not switch `nexus_demo` to `DATOMS_LIVE=false` during the rehearsal. Stop the worker instead: the screens keep showing the last value with its time. Then use `demo:stop` or `demo:reset` of P2-24. After the demo, rotate the secrets used on the laptop (P2-24's checklist), **the DATOMS key included**.
 
 ## 6. GitHub: secret scanning, branch protection, private again
 
@@ -361,14 +368,14 @@ No doc or workflow mentions them yet (Q779).
 **Check:**
 
 - the Security tab shows secret scanning as on;
-- a push of a made-up value in a known provider's format to a throwaway branch is refused. Never use a real key for this test.
+- a push of a made-up value in a known provider's format to a throwaway branch is refused. Never use a real key for this test. If push protection is off, the value lands on a public branch: delete the branch at once, and expect one red daily run of the job `secrets` of `weekly-scan.yml` (it reads every branch).
 
 ### 6.2 Branch protection on `main` (Q28: a PR, one review, green checks)
 
 - **Both `secrets` and `bicep` must be required checks** (`release.md` section 6): `secrets` runs the scan, and `bicep` runs the tests that pin it.
 - A path-filtered job must never be required (`docs/14-testing-quality.md`).
 - The full list of required checks is not decided (Q786). Q28 names `ci`, and `docs/14` leaves the `e2e` jobs to Ahmed.
-- The job `ci` no longer runs the tests: they run in the `test (…)` matrix and `perf-check`. So a list that requires only `ci` lets a PR with failing tests merge.
+- The job `ci` no longer runs the product test suites: they run in the `test (…)` matrix and `perf-check`. So a list that requires only `ci` lets a PR with failing tests merge.
 
 **Check:** open a PR and see the required checks listed. A PR with a failing `secrets` job cannot be merged.
 
@@ -381,16 +388,18 @@ No doc or workflow mentions them yet (Q779).
 - Keep secrets out of `pull_request` workflows. P2-SEC adds a guard test for this.
 - **Watch the daily secret scan** in `weekly-scan.yml` (the line `cron: '47 2 * * *'`).
   - Under Actions, `weekly-scan`, there should be a scheduled run every day. None had been seen yet for 2026-12-30.
-  - If it does not appear, run it by hand (`gh workflow run weekly-scan.yml`) and check again the next day.
+  - If it does not appear, run it by hand (`gh workflow run weekly-scan.yml`). A run by hand also runs the jobs `audit` and `records` (and `images` when there are released images), not only `secrets`. Check the next day that the schedule fired: `gh run list --workflow weekly-scan.yml --event schedule`.
 
 ### 6.4 Private again, before the Azure stage
 
 1. In Settings, General, Danger zone, change the visibility to private.
 2. The same day, open a PR that:
-   - removes the daily `cron: '47 2 * * *'` line of `weekly-scan.yml` and the `if:` lines that name it (its comment says so);
-   - changes `infra/scripts/release-checks.test.mjs`, which pins that job;
+   - removes the daily `cron: '47 2 * * *'` line of `weekly-scan.yml`;
+   - deletes the `if:` of the job `audit` outright (it only names the daily schedule);
+   - in the job `records`, keeps the main-only half of its `if:` (`github.ref == 'refs/heads/main'`) and drops only the schedule clause;
+   - changes `infra/scripts/release-checks.test.mjs` with it: `checkDailyGate` and the pin of the workflow's `on:` block;
    - updates the notes that say the repository is public: `docs/05-file-structure.md` (the `weekly-scan.yml` line), `.github/workflows/model-bench.yml` and `docs/proposals/phase2/model-route-bakeoff.md`.
-3. **Check:** a CI run on a PR is green. Actions minutes now count against the plan (`docs/14`), so check that the path filters still hold.
+3. **Check:** a CI run on a PR is green, and the next scheduled `weekly-scan` runs weekly only. Actions minutes now count against the plan (`docs/14`). There are no path filters today: adding them is a decision, and a filtered job must then leave the required list (6.2).
 
 **Go back:** set the visibility back to public, and revert the PR.
 
@@ -402,11 +411,12 @@ No doc or workflow mentions them yet (Q779).
   - That timeout is believed to be about 240 s. Confirm it on the first deploy.
 - Make sure nothing in front of the API retries a `POST`. A retry would run an export twice and write a second audit row.
 - Make sure only one layer compresses: the API (`RESPONSE_COMPRESSION`, default `on`) or an edge in front of it (Q20), never both.
-- Revisit `SYNC_COMPRESSION_MAX_BYTES` once the CPU size is known.
+- `EXPORT_MAX_SEND_SECONDS` and `RESPONSE_COMPRESSION` are not in `KNOWN_SETTINGS.api` of `infra/scripts/release.mjs`, which refuses any other name. So changing either is a PR to `infra/modules/containerApps.bicep` plus `KNOWN_SETTINGS`.
+- `SYNC_COMPRESSION_MAX_BYTES` is a constant in the code, not a setting: changing it is a code PR. Revisit it once the CPU size is known.
 
-**Check:** a CSV export near the limit ends with a `csv_export_cut` log line, not a cut connection.
+**Check:** a CSV export near the limit ends with a `csv_export_cut` log line at about 230 s, before any 504 or 240 s reset from the ingress.
 
-**Go back:** remove the setting, so the default applies.
+**Go back:** revert the PR (the defaults apply again).
 
 ### 7.2 Alert hardening (Q718, optional)
 
@@ -443,7 +453,7 @@ Since ADR 0024, every signed-in user sees every project, so the main gate is who
 
 - Set **Assignment required? = Yes** on **both** enterprise apps, `nexus-api` and `nexus-web`, in **every** environment (`entra-app-registration.md` sections 3 and 4).
 - Assign only the Nexus groups.
-- P2-SEC (PR #50, its Q781) also makes the API refuse a guest account's token with 403 `guest_account_refused`. **For that check to work, add the optional claim `acct` to `nexus-api`'s access token, in every environment:** Entra admin center > App registrations > `nexus-api` > Token configuration > Add optional claim > Access > `acct`. Without the claim the check does nothing, and "assignment required" stays the only gate.
+- P2-SEC (PR #50, its Q781) also makes the API refuse a guest account's token with 403 `guest_account_refused`. **For that check to work, add the optional claim `acct` to `nexus-api`'s access token, in every environment:** Entra admin center > App registrations > `nexus-api` (per environment, e.g. `nexus-api-dev`, `entra-app-registration.md` section 1) > Token configuration > Add optional claim > Access > `acct`. Without the claim the check does nothing, and "assignment required" stays the only gate.
 
 **Check:** follow `entra-app-registration.md` section 7. A user outside the groups cannot sign in (section 5 says what they see). After adding `acct`, a member's access token carries `acct` = 0, and sign-in still works.
 

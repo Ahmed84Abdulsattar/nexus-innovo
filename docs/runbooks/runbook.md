@@ -31,7 +31,7 @@ flowchart LR
 - **Access.** Every API endpoint has a permission check, and every project read is scoped (`withProjectScope`). An out-of-scope project answers 404 (`docs/08`).
 - **Cloud plan (Azure UAE North) [waiting for Azure]:** Container Apps (api, worker), Static Web Apps (web), Flexible Server for PostgreSQL 16, Web PubSub, Key Vault, Application Insights, Container Registry. All defined in Bicep under `infra/`, deployed by GitHub Actions with OIDC (`docs/03` §6, `docs/04`).
 
-**Built today:** the portfolio map, the project page, the equipment table, the device card, the energy page, the data explorer with CSV export, Notifications (DATOMS events, with the bell), "Report a data issue" with the recipients' list, and the admin screens for users, projects, linking and integration health. Open screens ask the API again every 60 s (ADR 0017), the device card and the equipment table too (S4-06b). The worker has seven jobs (section 4); the seventh, for Autodesk, runs only when the five `AUTODESK_*` variables are set.
+**Built today:** the portfolio map, the project page, the equipment table, the device card, the energy page, the data explorer with CSV export, Notifications (DATOMS events, with the bell), "Report a data issue" with the recipients' list, and the admin screens for users, projects, linking and integration health. Open screens ask the API again every 60 s (ADR 0017), the device card and the equipment table too (S4-06b). The worker has seven jobs (section 4); the seventh, for Autodesk, runs only when the five `AUTODESK_*` variables are set, and `core.source_system.enabled` of `autodesk_forma` is its kill switch (Q717).
 
 **Not built yet:**
 
@@ -132,7 +132,7 @@ All jobs run in `apps/worker`, **on the leader only**, and never overlap themsel
 | `asset_state` | Every `poll.asset_list_interval_seconds` (**60 s**), and an early run after each catalogue sync | Walks the Asset List again. Writes status and position **on change only**. A new status label creates a `status_value` to-do | Yes, Asset List |
 | `live_poll` | Every `poll.interval_seconds` (**60 s**), times the budget slow-down; per asset type if `asset_type.poll_interval_seconds` is set (ADR 0006) | Bulk endpoint: fleet mode when every asset is due, else id mode (or the subset). Writes `telemetry.packet` and `latest_packet` only for newer `data.time`. Unknown ids request an early catalogue sync | Yes, bulk credits |
 | `rollup` | On start (catch-up), then every poll interval | SQL rollups once per **closed** 5-minute bucket (ADR 0007), then the hour, then the Dubai day. Re-runs closed buckets that got late packets. Catches up over several ticks after an outage. An idle tick writes no row | No |
-| `maintenance` | On start, then daily at 02:00 Dubai | Creates partitions ahead (daily 7 days, monthly 2 months). Drops partitions past retention (clamped to safe minimums). Prunes `sync_run`. Warns when tomorrow's partition is missing | No |
+| `maintenance` | On start, then daily at 02:00 Dubai | Creates partitions ahead (daily 7 days, monthly 2 months). Drops partitions past retention (clamped to safe minimums). Prunes `sync_run`. Then `ANALYZE` of the partitioned parents `events.event` and `events.event_read` (step `analyze`, Q734, migration 0039). Warns when tomorrow's partition is missing | No |
 | `events_sync` (D21-03f) | Every `events.poll_interval_seconds` (60 s) for the recent window, plus an hourly 24 h sweep (ADR 0015) | Reads DATOMS Customer Events into `events.event`, as reported. A live worker outside prod reads them only with `DATOMS_EVENTS_NONPROD=true` | Yes, events quota |
 | `bim_source_sync` (P2-28) | Only when the five `AUTODESK_*` variables are set. On start, then every `bim.source_poll_minutes` (15, migration 0032) | Reads the versions of the tracked model files from Autodesk (`apps/worker/src/jobs/bim-source-sync/bim-source-sync.job.ts`). Isolated: it never delays the DATOMS poll | No. It calls Autodesk |
 
@@ -488,9 +488,9 @@ A new DATOMS category, for example "Elevator", **appears by itself**. No code ch
 1. Ask DATOMS for the new key with **all four permissions**: assets read, `bulk_latest_telemetry_read`, sites read, `events_read` (Q77). Ask for an IP restriction to Nexus's outbound addresses if Innovo wants one.
 2. **Before** you install it, check it once from an approved machine with the CLI (`list`, then `bulk <one id>`). Do not record fixtures with it unless that was asked for.
 3. **[waiting for Azure]** Add it as a new version of the Key Vault secret `datoms-token` of the environment (prod only for now; secret list in `azure-environment.md` section 5) from the ops container: `docs/runbooks/azure-environment.md` section 4.1 steps 3 to 6: open the ops container (it signs in as the `ops` managed identity, the only identity that may write these secrets), write the value, delete the container in the same Cloud Shell session. Key Vault has no public endpoint, so the portal and a laptop cannot reach its secrets. **Never enable public network access on Key Vault or PostgreSQL to work around this.** Then restart the **worker** (a new revision). The API does not read it, and only the worker's identity may read the secret.
-4. Check the health page:
-   - `catalogue_sync`, `asset_state` and `live_poll` are `ok`;
-   - `api_call` shows 200s;
+4. Check the health page (`/admin/integrations`):
+   - the cards "Catalogue sync", "Asset state" and "Live poll" show a last run of `ok` or `partial` (after a new key, `partial` with `creation_capped` or `unknown_ids` is expected for the first runs, section 6);
+   - the budget panel counts calls, with errors and 429s at or near 0, and the share `budget.max_share` (1 in prod);
    - no `events_forbidden` or `sites_forbidden`.
 5. Ask DATOMS to revoke the old key. Write the rotation date (never the key) in the team log.
 6. **Locally:** the key is `DATOMS_TOKEN` in your git-ignored `.env`. Edit it yourself, never through an agent.

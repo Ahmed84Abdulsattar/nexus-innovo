@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { backtickPaths, checkDocs, linkTargets, stripFences } from './check-doc-links.mjs';
+import { backtickPaths, checkDocs, linkTargets, staleAllowEntries, stripFences } from './check-doc-links.mjs';
 
 describe('linkTargets', () => {
   it('keeps relative targets and drops web, mail, same-page anchors and links inside inline code', () => {
@@ -14,6 +14,11 @@ describe('linkTargets', () => {
       'See [a](../db/schema.sql), [b](https://x.test/a), [c](mailto:a@b.test), [d](#top), [e](adr/0001-x.md#why) ' +
       'and `[f](not/a/link.md)`.';
     assert.deepEqual(linkTargets(line), ['../db/schema.sql', 'adr/0001-x.md#why']);
+  });
+
+  it('reads a reference definition, and not one that is a web address', () => {
+    assert.deepEqual(linkTargets('[spec]: ../db/schema.sql "the schema"'), ['../db/schema.sql']);
+    assert.deepEqual(linkTargets('  [web]: https://x.test/a'), []);
   });
 });
 
@@ -73,6 +78,59 @@ describe('checkDocs on a made-up repository', () => {
   });
 });
 
+describe('checkDocs edge cases', () => {
+  const root = mkdtempSync(join(tmpdir(), 'doc-links-edge-'));
+  after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', '06-database.md'), '');
+  writeFileSync(
+    join(root, 'docs', 'a.md'),
+    ['[bad](%E0%A4%A.md)', '[case](06-DATABASE.md) `docs/06-Database.md`', '[ref]: missing.md'].join('\n'),
+  );
+
+  it('reports a link that is not valid percent-encoding, a wrong case and a broken reference definition', () => {
+    const got = checkDocs(root, []).map((p) => `${p.line} ${p.kind} ${p.target}`);
+    assert.deepEqual(got, [
+      '1 link %E0%A4%A.md (not valid percent-encoding)',
+      '2 link 06-DATABASE.md',
+      '2 path docs/06-Database.md',
+      '3 link missing.md',
+    ]);
+  });
+});
+
+describe('staleAllowEntries', () => {
+  const root = mkdtempSync(join(tmpdir(), 'doc-links-stale-'));
+  after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  mkdirSync(join(root, 'out'), { recursive: true });
+  writeFileSync(join(root, 'out', 'report.md'), '');
+  writeFileSync(join(root, 'docs', 'a.md'), '`out/report.md` `out/missing.md` `apps/planned.ts`');
+  const entry = (target, extra = {}) => ({ file: 'docs/a.md', target, why: 'test', ...extra });
+
+  it('keeps an untracked entry whose path exists in this checkout, while a doc mentions it', () => {
+    assert.deepEqual(staleAllowEntries(root, [entry('out/report.md', { untracked: true })]), []);
+  });
+
+  it('keeps an untracked entry whose path is missing in this checkout', () => {
+    assert.deepEqual(staleAllowEntries(root, [entry('out/missing.md', { untracked: true })]), []);
+  });
+
+  it('flags a tracked entry whose path exists now, and any entry no doc mentions or with no reason', () => {
+    const stale = staleAllowEntries(root, [
+      entry('out/report.md'),
+      entry('out/gone.md', { untracked: true }),
+      entry('apps/planned.ts', { why: '' }),
+      entry('apps/planned.ts'),
+    ]).map((s) => s.why);
+    assert.deepEqual(stale, [
+      'docs/a.md out/report.md: exists now or is no longer mentioned; remove the entry',
+      'docs/a.md out/gone.md: no longer mentioned; remove the entry',
+      'docs/a.md apps/planned.ts: no reason given',
+    ]);
+  });
+});
+
 describe('the docs of this repository', () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const allowFile = JSON.parse(readFileSync(join(root, 'scripts', 'check-doc-links.allow.json'), 'utf8'));
@@ -82,14 +140,10 @@ describe('the docs of this repository', () => {
     assert.deepEqual(problems, []);
   });
 
-  it('allow only spans that are still missing and still mentioned, each with a reason', () => {
-    const withoutAllow = checkDocs(root, []);
-    for (const entry of allowFile.entries) {
-      assert.ok(entry.why, `${entry.file} ${entry.target}: no reason`);
-      const stillMissing = withoutAllow.some(
-        (p) => (entry.file === '*' || p.file === entry.file) && p.target === entry.target,
-      );
-      assert.ok(stillMissing, `${entry.file} ${entry.target}: exists now or is no longer mentioned; remove the entry`);
-    }
+  it('allow only spans that are still missing (or git-ignored) and still mentioned, each with a reason', () => {
+    assert.deepEqual(
+      staleAllowEntries(root, allowFile.entries).map((s) => s.why),
+      [],
+    );
   });
 });

@@ -65,6 +65,6 @@ Innovo runs many active construction projects across the UAE. Site data about eq
 ## Success looks like
 - All DATOMS sites appear on the map automatically, with live statuses within about 2 poll intervals of DATOMS (about 1–2 minutes at the normal 60 s poll; see N-03).
 - A user goes from portfolio to project to equipment in 3 clicks on desktop or mobile.
-- No user can ever see a project they are not assigned to (today every signed-in user is assigned all projects, ADR 0024).
+- No user can ever see a project they are not assigned to (today every role holds `all_projects`, ADR 0024 and migration 0027, so every signed-in user sees every project; the scope check stays).
 - Adding the 501st site or the 5,000th user needs no code change.
 - A new developer understands the system from `docs/` in a day.

@@ -1,7 +1,7 @@
 # Nexus user guide
 
 - **For:** Innovo staff who use Nexus (backlog S8-06).
-- **State:** written 2026-12-04, checked against the app on 2026-12-16. Parts marked **coming soon** are not in the app yet.
+- **State:** written 2026-12-04, checked against the app on 2026-12-16. On 2026-12-30 the wording on who sees which project was brought in line with ADR 0024 (open visibility). Parts marked **coming soon** are not in the app yet.
 - **Owner:** Innovo Labs. Send corrections to your Nexus admin.
 
 ## 1. What Nexus is
@@ -27,35 +27,36 @@ To sign out, open the user menu (your name, top right) and choose **Sign out**.
 
 ## 3. What your role can see
 
-Your role comes from your Microsoft group. A Nexus admin connects each group to a role and gives you your projects.
+Every signed-in user sees every project. Nexus is read-only for everyone; the one thing every role can send is a data issue report (section 11).
+
+Your role decides which pages you can open. It comes from your Microsoft group: a Nexus admin connects each group to a role. If none of your groups has a role yet, you are a **Viewer**.
 
 | What you can do | Admin | Leadership | Project manager | Site user | Viewer |
 |---|:-:|:-:|:-:|:-:|:-:|
-| Which projects you see | All | All | Your projects | Your projects | Your projects |
+| Which projects you see | All | All | All | All | All |
 | Portfolio map, project page, equipment, energy, device card | Yes | Yes | Yes | Yes | Yes |
 | History: trend charts, past days on the status timeline | Yes | Yes | Yes | Yes | No (today only) |
 | Notifications: DATOMS events and the bell | Yes | Yes | Yes | Yes | No |
 | Data explorer | Yes | Yes | Yes | No | No |
 | Download CSV from the data explorer | Yes | Yes | Yes | No | No |
 | Report a data issue, My reports | Yes | Yes | Yes | Yes | Yes |
-| Read and resolve the data issue reports of your projects | Yes | Yes | Yes | No | No |
+| Read and resolve the data issue reports of every project | Yes | Yes | Yes | No | No |
 | Admin pages | Yes | No | No | No | No |
 
-- "Your projects" means the projects an admin gave to you or to your group.
-- If you open a link to a project that is not yours, Nexus shows **"not found"**. This is on purpose: Nexus does not say whether that project exists.
+- If you open a link to a project that does not exist or has been retired, Nexus shows **"not found"**. Only admins see retired projects.
 - The menus show only what your role can open.
 
 ### Quick start by role
 
 **Leadership.** Start on the portfolio map. Use the state chips to see, for example, only Active projects. Open a project to see its equipment and energy boxes. Use the data explorer to compare a value across sites, and download CSV when you need the numbers.
 
-**Project manager.** You see only your projects. Pick your project in the list, then **Open project**. The two boxes show your equipment and energy at a glance. Open **Equipment** for the full table, or click a pin to see one asset. The data explorer helps you look at any value over time.
+**Project manager.** You see every project. Pick your project in the list, then **Open project**. The two boxes show your equipment and energy at a glance. Open **Equipment** for the full table, or click a pin to see one asset. The data explorer helps you look at any value over time.
 
-**Site user.** Open your project from the list. Click a pin or a row in the asset list to see the asset in the side panel. It shows the latest values and today's status timeline. **Open device card** adds the nameplate. There you can also look at earlier days and at the energy trends.
+**Site user.** Open a project from the list. Click a pin or a row in the asset list to see the asset in the side panel. It shows the latest values and today's status timeline. **Open device card** adds the nameplate. There you can also look at earlier days and at the energy trends.
 
-**Viewer.** You can see your projects, the boxes, the equipment table, the energy page and the device cards. You see **today only**: trend charts and earlier days are not available to your role.
+**Viewer.** You can see every project, the boxes, the equipment table, the energy page and the device cards. You see **today only**: trend charts and earlier days are not available to your role.
 
-**Admin.** You have everything above for all projects, plus the admin pages (section 14).
+**Admin.** You have everything above, plus the admin pages (section 14).
 
 ## 4. The portfolio map (start page)
 
@@ -87,7 +88,7 @@ When many projects are close together, the map groups them into one round **clus
 - **State chips:** click one state, for example Active. Click it again, or **All states**, to clear it.
 - **Type** and **District** lists, and **Sort**.
 - **Clear filters** resets them.
-- The filters change the list and the map together. The address in your browser keeps your filters, so you can send the link to a colleague. They see the same view, but only the projects they are allowed to see.
+- The filters change the list and the map together. The address in your browser keeps your filters, so you can send the link to a colleague. They see the same view.
 - The **summary tiles** at the top count projects, districts and types. They do not change with the filters.
 - A project with no position shows **"Not on map"** in the list. You can still open it from the list.
 
@@ -184,7 +185,7 @@ The device card shows one asset. Open it from the equipment table or from the si
 - **Identity and nameplate:** DATOMS ID, type, category, lifecycle status, make, model, serial number, rated kVA, capacity and every other nameplate field.
 - **Location:** only when Nexus may show this asset's position (section 13).
 - **Latest values:** every value DATOMS sent in the last reading, with its name, unit and time. They are grouped, so, for example, a generator's fault and warning flags are in their own group. They are shown as normal readings, exactly as reported.
-- **Status timeline:** a band for one day (Dubai time). Each piece is coloured by the status Nexus saw. A **hatched** part means there is no data for that time, or the asset belonged to a project you cannot see at that time. Tap or hover over a piece to see its times. "Periods of the day" lists the same pieces as text.
+- **Status timeline:** a band for one day (Dubai time). Each piece is coloured by the status Nexus saw. A **hatched** part means there is no data for that time, or the asset was then in a project that has since been retired (only admins see those times). Tap or hover over a piece to see its times. "Periods of the day" lists the same pieces as text.
   - Everyone sees **today**.
   - With the history permission (all roles except Viewer), use the **Day** picker to look at earlier days.
   - The timeline is "observed by Nexus": Nexus reads the status about once a minute, so a change that lasts less than a minute may not show.
@@ -240,7 +241,7 @@ The page address keeps your choices, so you can share the view as a link.
 - Read and unread are per person. Select **Details** or **Mark read** to mark one event. **Mark all read** marks everything Nexus had when the list was loaded. When the list is filtered by asset or category, or shows a shorter time than the bell counts, the button is **Mark these read** and marks only the events loaded in the list.
 - Recent events also appear on the device card, on the project page and in its side panel.
 - For equipment whose position is hidden (section 13), Nexus also hides positions in the events, and for some types the message and the rule name.
-- You see events only for your projects. Viewers do not get notifications.
+- You see the events of every project. Viewers do not get notifications.
 
 ## 11. Report a data issue
 
@@ -254,13 +255,13 @@ If a value looks wrong, select **Report a data issue** next to it. It is a speec
 
 The window shows **what will be sent**: the project, the asset, the value's name and the time. The value itself is not sent. Describe what looks wrong, in up to 1,000 characters and 20 lines, and select **Send**. Do not include personal information.
 
-- The report goes to the Admins, to Leadership and to the Project managers of that project. It is an in-app message, not an email. They read and resolve it on the **Notifications** page, see below.
+- The report goes to every Admin, Leadership user and Project manager. It is an in-app message, not an email. They read and resolve it on the **Notifications** page, see below.
 - Nexus does not change DATOMS data. A report is a note from you, not a DATOMS event.
 - If sending fails, your text stays. If Nexus says it **may or may not** have been stored, check **My reports** before you send it again.
 - If Nexus says the time may be from before the asset joined the project, select **Send without the time** to send the same report without it.
 - There is a limit, normally 10 reports in an hour and 30 in a day. After that, Nexus tells you when you can try again.
 
-**My reports** lists the reports you sent in the last 90 days, with their status (Open or Resolved) and the note of whoever resolved them. Open it from the link in the report window. Reports on a project you can no longer see are not listed.
+**My reports** lists the reports you sent in the last 90 days, with their status (Open or Resolved) and the note of whoever resolved them. Open it from the link in the report window. Reports on a retired project are not listed.
 
 **If you receive reports** (Admin, Leadership and Project manager), open **Notifications** and select the tab **Data issue reports**. It is a separate list from the DATOMS events, with its own number of unread reports. The bell shows that number too, in a second badge with a speech bubble. The two numbers are never added together.
 
@@ -308,7 +309,7 @@ Open **Admin** in the menu and choose a section from the list. You see only the 
 
 - **Users:** search for a user. Open a user to see their roles (direct, or through a group), the groups in their last sign-in, their last visit and their project grants. Here you can grant or remove a project, remove a direct role, and activate or deactivate the user. Users are never deleted.
 - **Group mappings:** connect a Microsoft group (by its ID) to a Nexus role. "Not seen in any token" means no user has signed in with that group yet. Check that the group is assigned to the Nexus app in Microsoft Entra.
-- **Project access:** give a project to a user or to a group.
+- **Project access:** give a project to a user or to a group. Since every role sees every project (ADR 0024), these grants change nothing today. They are kept so that per-project access can come back later.
 - Nexus always keeps at least one admin. To change the admin group, add the new mapping first, then remove the old one.
 - Changes apply at the user's next action in Nexus. Changes to Microsoft group membership apply at the user's next sign-in.
 
@@ -344,10 +345,10 @@ Open **Admin** in the menu and choose a section from the list. You see only the 
 ## 15. FAQ
 
 **I signed in, but I see no projects.**
-No project is assigned to you or your group yet. Ask a Nexus admin. After they add you, refresh the page. It can take up to 5 minutes.
+Every signed-in user sees every project, so this is not about your role. Refresh the page. If the list is still empty, tell your Nexus admin.
 
 **A colleague's link says "not found".**
-The project is not one of yours. Ask an admin for access if you need it.
+The project has been retired, or the link is wrong. Ask your colleague or a Nexus admin.
 
 **Why is a pin grey, but the side panel says "Stale" or "No data for 24 h"?**
 They are two different things. The pin colour is the DATOMS status (grey = DATOMS says offline). The label is Nexus telling you how old the data is.
@@ -367,8 +368,8 @@ DATOMS sent no position, or the type's position is hidden for privacy (section 1
 **The values on a page do not change.**
 The portfolio map, the project page, the energy page, the latest values in the data explorer, Notifications, the equipment table and the device card update by themselves every minute. If the time next to a value is old, DATOMS has sent nothing newer.
 
-**An asset moved to my project, but I cannot see its older history.**
-History stays with the project the asset belonged to at that time. You see the readings from after the move.
+**An asset moved to my project. Can I see its older history?**
+Yes, with the history permission: you see every project, so you also see the readings from before the move. Readings from a time the asset spent in a retired project are shown only to admins.
 
 **I cannot see earlier days on the timeline or the trend charts.**
 Your role is Viewer, which shows today only. Ask an admin if you need history.
