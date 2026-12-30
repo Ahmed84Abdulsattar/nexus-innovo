@@ -303,6 +303,15 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...TEST_ENV }).autodesk.appEnv).toBe('local');
   });
 
+  it('API_MAX_REPLICAS: 1 by default and when blank, a whole number from 1 to 100 is kept, anything else stops the start (Q780)', () => {
+    expect(loadConfig({ ...TEST_ENV }).autodesk.maxReplicas).toBe(1);
+    expect(loadConfig({ ...TEST_ENV, API_MAX_REPLICAS: '' }).autodesk.maxReplicas).toBe(1);
+    expect(loadConfig({ ...TEST_ENV, API_MAX_REPLICAS: '10' }).autodesk.maxReplicas).toBe(10);
+    for (const bad of ['0', '-1', '2.5', '101', 'ten']) {
+      expect(() => loadConfig({ ...TEST_ENV, API_MAX_REPLICAS: bad })).toThrow(/API_MAX_REPLICAS/);
+    }
+  });
+
   it('defaults AUTH_MODE to entra', () => {
     const env: Record<string, string> = { ...TEST_ENV };
     delete env['AUTH_MODE'];

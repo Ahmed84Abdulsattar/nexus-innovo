@@ -326,6 +326,16 @@ const envSchema = z
       (v) => (typeof v === 'string' ? (v.trim() === '' ? undefined : v.trim()) : v),
       z.enum(VIEWER_TOKEN_CHOICES).optional(),
     ),
+    /**
+     * The largest number of API replicas that may run at once (Q780). Not a secret. Each replica keeps its own
+     * count of Autodesk token exchanges, so each uses the API's exchange share divided by this number, and N
+     * replicas together keep to the API's share. Default 1. Set it to the scale rule's maximum wherever the API can
+     * run more than one replica (prod). A whole number from 1 to 100; any other value stops the API at start.
+     */
+    API_MAX_REPLICAS: z.preprocess(
+      blankToUndefined,
+      z.coerce.number().int().min(1).max(100).default(1),
+    ),
   })
   .superRefine((env, ctx) => {
     const cors = parseOrigins(env.CORS_ALLOWED_ORIGINS ?? '', env.APP_ENV);
@@ -544,6 +554,8 @@ export interface AppConfig {
     viewerTokenChoice: ViewerTokenChoice | undefined;
     /** APP_ENV: outside `local` a model host with no service account is logged at error level (Q711). */
     appEnv: AppConfig['appEnv'];
+    /** API_MAX_REPLICAS: this replica's exchange share is the API's share divided by it (Q780). */
+    maxReplicas: number;
   };
 }
 
@@ -649,6 +661,7 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
       },
       viewerTokenChoice: e.AUTODESK_VIEWER_TOKEN_CHOICE,
       appEnv: e.APP_ENV,
+      maxReplicas: e.API_MAX_REPLICAS,
     },
   };
 }
