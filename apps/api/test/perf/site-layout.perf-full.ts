@@ -39,7 +39,7 @@ import {
 } from './site-layout-data.js';
 
 /**
- * `pnpm perf:full` (P2-36a, stage 1; `06` section 8.3, trimmed by ADR 0026, Q678). On demand: on the demo laptop
+ * `pnpm perf:full` (P2-36a, stage 1; `06` section 8.3, trimmed by ADR 0026, Q713). On demand: on the demo laptop
  * before the freeze, at each rehearsal and before a release that touches the site layout reads; in CI only when the
  * workflow is started by hand.
  *

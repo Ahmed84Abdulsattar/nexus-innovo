@@ -735,7 +735,7 @@ It is a hosting cost line, small beside the database, and it is named in Q410.
 
 ## 8. Measurement
 
-> **As built (P2-36a, stage 1, 2026-12-30; ADR 0026, Q678 to Q681).** With no GLB file and no content route, stage 1 measures the first view of the site layout (the buildings and the zones of one level) on a made-up large site, and the timing route takes the marks of section 8.5 with `delivery` = the model delivery (`aps_viewable`, `arcgis_scene_layer`). The code is in `apps/api/test/perf/`, the reports in `apps/api/test/perf/out/`. The GLB and plan rows below are kept for the day route B or the tiles come back. docs/14 "Loading performance" is the current description.
+> **As built (P2-36a, stage 1, 2026-12-30; ADR 0026, Q713 to Q716).** With no GLB file and no content route, stage 1 measures the first view of the site layout (the buildings and the zones of one level) on a made-up large site, and the timing route takes the marks of section 8.5 with `delivery` = the model delivery (`aps_viewable`, `arcgis_scene_layer`). The code is in `apps/api/test/perf/`, the reports in `apps/api/test/perf/out/`. The GLB and plan rows below are kept for the day route B or the tiles come back. docs/14 "Loading performance" is the current description.
 
 ### 8.1 Principles, and what the test cannot show
 

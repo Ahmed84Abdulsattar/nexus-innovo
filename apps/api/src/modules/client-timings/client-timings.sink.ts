@@ -13,7 +13,7 @@ export interface ClientTimingsSink {
 
 /**
  * One log line per mark, `{"metric":"nexus.client.timing", "mark": …, "ms": …, …}`, like the `nexus.api.requests`
- * line of the request times (Q680). In Azure the API's console goes to the Log Analytics workspace that Application
+ * line of the request times (Q715). In Azure the API's console goes to the Log Analytics workspace that Application
  * Insights uses, so one saved query per budget row gives the 75th and 95th percentile per week; on the demo laptop
  * the line is in the API's own log.
  *

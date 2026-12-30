@@ -189,7 +189,7 @@ jobs:
           pnpm turbo run "$TEST_TASK" "${filters[@]}"
 
   # P2-36a: `pnpm perf:check`, the gate of the loading measurement (docs/14 "Loading performance"; `06` section 8.3,
-  # trimmed by ADR 0026, Q678). The first view of a made-up large site (20 buildings x 40 levels, 50 rooms a level,
+  # trimmed by ADR 0026, Q713). The first view of a made-up large site (20 buildings x 40 levels, 50 rooms a level,
   # beside 499 small projects) through the real API: bytes, requests, headers and the 304; no time is gated. Its own
   # job, so it does not slow the others. Measured on its first runs: see docs/14.
   # It is skipped only when the very same inputs have already passed it, with the content-hash marker of the mock

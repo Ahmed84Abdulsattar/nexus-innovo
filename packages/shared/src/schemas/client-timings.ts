@@ -28,7 +28,7 @@ export type ClientTimingMarkName = z.infer<typeof clientTimingMarkNameSchema>;
  * Which way the model or the sheet reached the browser: the delivery of the model version (`bim.ts`), so the two
  * lists never drift apart. `aps_viewable` is the Autodesk viewer, which shows models and Forma sheets (ADR 0025);
  * `arcgis_scene_layer` is route A1, not built yet. The `blob_glb` and `plan` values of `06` went with route B and
- * stored drawings (ADR 0026, Q679).
+ * stored drawings (ADR 0026, Q714).
  */
 export const clientTimingDeliverySchema = z.enum(MODEL_DELIVERIES);
 

@@ -3,7 +3,7 @@
  * The numbers are those of `docs/proposals/phase2/06-model-loading-performance.md` sections 2.1 to 2.3; a test
  * (`perf-lib.test.ts`) pins them, so a change here is a change of the design.
  *
- * Trimmed by ADR 0026 (Q678): no GLB file, no content route and no ticket, so what is measured is the first view of
+ * Trimmed by ADR 0026 (Q713): no GLB file, no content route and no ticket, so what is measured is the first view of
  * the site layout that our own API serves (the buildings answer and the zones of one level) and its repeat.
  */
 

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type pg from 'pg';
 
 /**
- * P2-36a: the made-up site layout of the loading measurement (`06` section 8.2, trimmed by ADR 0026, Q678). A large
+ * P2-36a: the made-up site layout of the loading measurement (`06` section 8.2, trimmed by ADR 0026, Q713). A large
  * project is made from a fixed seed by a small generator of our own, so the same seed always gives the same bytes:
  * buildings with an irregular outline, their levels, and on every level its rooms with an outline, as the shape job
  * and the zone sync store them. No dependency, no file is committed, no real data: the positions are around a

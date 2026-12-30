@@ -23,7 +23,7 @@ import {
 } from './site-layout-data.js';
 
 /**
- * `pnpm perf:check` (P2-36a, stage 1; `06` section 8.3, trimmed by ADR 0026, Q678). The CI gate of the loading
+ * `pnpm perf:check` (P2-36a, stage 1; `06` section 8.3, trimmed by ADR 0026, Q713). The CI gate of the loading
  * measurement, on things that do not wobble: bytes, requests, headers and the 304. No time is gated here (a shared
  * CI machine cannot time honestly); the times are in `pnpm perf:full` and in the api-perf part.
  *
