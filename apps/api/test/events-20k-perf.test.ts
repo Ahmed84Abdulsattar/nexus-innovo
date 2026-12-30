@@ -109,14 +109,20 @@ describe.skipIf(!enabled)(
           [PM_GROUP],
         )
       ).rows.map((r) => r.project_id);
+      // VACUUM as well as ANALYZE (P2-EVENTS-READ): production has autovacuum, which sets the visibility map after a
+      // bulk write; without it every index-only probe also reads the heap, a cost production does not have.
+      const vacuumStarted = performance.now();
       for (const table of [
         'events.event',
         'core.asset',
         'core.asset_project_period',
         'core.project',
       ]) {
-        await admin.query(`ANALYZE ${table}`);
+        await admin.query(`VACUUM (ANALYZE) ${table}`);
       }
+      report.push(
+        `VACUUM (ANALYZE) in ${((performance.now() - vacuumStarted) / 1000).toFixed(1)} s`,
+      );
       t = await createDbApp(db.adminUrl);
       for (const user of USERS) {
         ids[user] = (await t.get('/v1/me', user)).json<{ id: string }>().id;
@@ -276,29 +282,37 @@ describe.skipIf(!enabled)(
     }, 600_000);
 
     it('every bell event of the window read one by one, no marker', async () => {
-      // Leadership: every bell event. The project manager: the bell events of the 20 projects (asset and site events).
-      const lead = await admin.query(
-        `INSERT INTO events.event_read (user_id, event_id, occurred_at)
-         SELECT $1::uuid, e.id, e.occurred_at FROM events.event e
-          WHERE e.occurred_at > now() - interval '31 days'
-            AND e.category IN (SELECT jsonb_array_elements_text(value) FROM core.setting
-                                WHERE key = 'events.bell_categories')
-         ON CONFLICT DO NOTHING`,
-        [ids['leadership']],
-      );
-      const pm = await admin.query(
-        `INSERT INTO events.event_read (user_id, event_id, occurred_at)
-         SELECT $1::uuid, e.id, e.occurred_at FROM events.event e
-           LEFT JOIN core.asset a ON a.id = e.asset_id
-          WHERE e.occurred_at > now() - interval '31 days'
-            AND COALESCE(e.project_id, a.project_id) = ANY($2::uuid[])
-         ON CONFLICT DO NOTHING`,
-        [ids['project_manager'], pmProjects],
-      );
+      // Both users: every bell event. ADR 0024: every signed-in user sees every project, the project manager too.
+      const readAll = (userId: string | undefined) =>
+        admin.query(
+          `INSERT INTO events.event_read (user_id, event_id, occurred_at)
+           SELECT $1::uuid, e.id, e.occurred_at FROM events.event e
+            WHERE e.occurred_at > now() - interval '31 days'
+              AND e.category IN (SELECT jsonb_array_elements_text(value) FROM core.setting
+                                  WHERE key = 'events.bell_categories')
+           ON CONFLICT DO NOTHING`,
+          [userId],
+        );
+      const lead = await readAll(ids['leadership']);
+      const pm = await readAll(ids['project_manager']);
       report.push(
         `read one by one: leadership ${String(lead.rowCount)}, project manager ${String(pm.rowCount)}`,
       );
-      await admin.query('ANALYZE events.event_read');
+      await admin.query('VACUUM (ANALYZE) events.event_read');
+      // TEMPORARY (P2-EVENTS-READ measurement run): other forms of leadership's count, removed before review.
+      const stmt = await countStatement('leadership');
+      const fromParam = /e\.occurred_at >= (\$\d+)::timestamptz/.exec(stmt.sql)?.[1] ?? '';
+      const bounded = {
+        ...stmt,
+        sql: stmt.sql.replaceAll(
+          'r.occurred_at = e.occurred_at)',
+          `r.occurred_at = e.occurred_at AND r.occurred_at >= ${fromParam}::timestamptz)`,
+        ),
+      };
+      report.push(`diag: bound added ${String(bounded.sql !== stmt.sql)} (${fromParam})`);
+      await explain('diag: as built, nestloop off', stmt, ['enable_nestloop = off']);
+      await explain('diag: r.occurred_at bound', bounded);
+      await explain('diag: r.occurred_at bound, nestloop off', bounded, ['enable_nestloop = off']);
       await bell('all read one by one', {
         leadership: { count: 0, capped: false, list: 0 },
         project_manager: { count: 0, capped: false, list: 0 },
