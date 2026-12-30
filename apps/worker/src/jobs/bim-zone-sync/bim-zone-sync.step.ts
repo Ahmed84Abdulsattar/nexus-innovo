@@ -109,6 +109,10 @@ export interface BimZoneSyncOptions {
   log?: (line: ZoneSyncLogLine) => void;
 }
 
+/** The requests a read says it made: a whole number, 0 or more; anything else counts as one (P2-48b review N2). */
+const attemptsOf = (attempts: unknown): number =>
+  typeof attempts === 'number' && Number.isFinite(attempts) ? Math.max(0, Math.trunc(attempts)) : 1;
+
 /** An error's name only: a message of a source or of the database can carry details. */
 const errorName = (error: unknown): string =>
   error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(error.name) ? error.name : 'Error';
@@ -205,7 +209,7 @@ export class BimZoneSyncStep implements BimSourceSyncStep {
           tried(model.modelId, mark.v);
           continue;
         }
-        result.calls = (result.calls ?? 0) + (read.attempts ?? 1);
+        result.calls = (result.calls ?? 0) + attemptsOf(read.attempts);
         if (!read.found) {
           const reason = /^[a-z0-9_]{1,64}$/.test(read.reason) ? read.reason : 'no_room_list';
           log({ event: 'nexus.bim_zone.not_shown', modelId: model.modelId, reason });

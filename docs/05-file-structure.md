@@ -263,6 +263,9 @@ nexus/
 │           │   │                           #   (link a source project, track its model files), model-sync-step.ts (models,
 │           │   │                           #   versions, core.building, core.level, plan links) and model-rules.ts (the two
 │           │   │                           #   rules that replace an admin, ADR 0026). Wired, never run, as above
+│           │   ├── bim-shape-fill/         # P2-48b: the building's outline and height from the current model version. A step of
+│           │   │                           #   bim-source-sync (bim-shape-fill.step.ts), the pure plan (bim-shape-plan.ts) and the
+│           │   │                           #   store. NOT WIRED: no shape reader exists until the spike (Q678, Q681); the factory adds it after model-sync only with one
 │           │   ├── bim-zone-sync/          # P2-51: the model's rooms and areas become core.zone rows. A step of bim-source-sync
 │           │   │                           #   (bim-zone-sync.step.ts), the pure plan (bim-zone-plan.ts) and the store. NOT WIRED: no
 │           │   │                           #   room reader exists (Q506); the factory adds it only with one

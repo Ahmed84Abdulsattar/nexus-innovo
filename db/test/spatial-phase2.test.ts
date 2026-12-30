@@ -161,6 +161,7 @@ const AFTER = {
     'building_footprint_source_pair_chk',
     'building_height_chk',
     'building_shape_source_version_fk',
+    'building_shape_unit_chk',
     'level_elevation_source_chk',
     'level_elevation_source_pair_chk',
     'level_height_chk',
@@ -190,6 +191,23 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
     one(c, `INSERT INTO core.level (building_id, name) VALUES ($1, $2) RETURNING id`, [buildingId, name]);
   const zone = (c: pg.Client, projectId: string, levelId: string | null, name: string) =>
     one(c, `INSERT INTO core.zone (project_id, level_id, name) VALUES ($1, $2, $3) RETURNING id`, [projectId, levelId, name]);
+  /**
+   * A model version of the project (0029), for a written shape: since 0037 (P2-48b) an outline or a reason is stored
+   * only with the time and the version it was read from (`building_shape_unit_chk`).
+   */
+  const modelVersion = async (c: pg.Client, projectId: string): Promise<string> => {
+    const m = await one(
+      c,
+      `INSERT INTO bim.model (project_id, kind, name, source_system, external_id) VALUES ($1, 'building', 'M', 'bim', $2) RETURNING id`,
+      [projectId, `model-${tag()}`],
+    );
+    return one(
+      c,
+      `INSERT INTO bim.model_version (model_id, project_id, version_no, source_version_id, delivery, provider_ref)
+       VALUES ($1, $2, 1, $3, 'aps_viewable', '{"urn":"dXJu","region":"EMEA"}') RETURNING id`,
+      [m, projectId, `v-${tag()}`],
+    );
+  };
 
   beforeAll(async () => {
     db = await createTestDatabase();
@@ -291,7 +309,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
       { footprint: null, footprint_source: null, footprint_kind: null, footprint_missing_reason: null, base_elevation_m: null, height_m: null, shape_updated_at: null },
     ]);
 
-    const full = (fp: string) => `footprint = '${fp}', footprint_source = 'model', footprint_kind = 'outline'`;
+    // A written unit carries the time and the version it was read from (0037); these checks are 0028's.
+    const v = await modelVersion(admin, p);
+    const unit = `, shape_updated_at = now(), shape_source_version_id = '${v}'`;
+    const full = (fp: string) => `footprint = '${fp}', footprint_source = 'model', footprint_kind = 'outline'${unit}`;
     // The outline is an object of one of the two types, at most 64 KB.
     for (const bad of ['[]', '"Polygon"', '{}', '{"type":"Point","coordinates":[55,25]}', '{"type":"polygon"}', '{"type":null}']) {
       expect(await set(full(bad)), bad).toBe('23514');
@@ -318,7 +339,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
     }
     expect(await set(`footprint_source = 'model'`)).toBe('23514'); // a source with no outline
     expect(await set(`footprint_kind = 'outline'`)).toBe('23514');
-    expect(await set(`footprint_missing_reason = NULL`)).toBeUndefined(); // no outline and no reason: nothing looked yet
+    // No outline and no reason: nothing looked yet, so no time and no version either (0037).
+    expect(await set(`footprint_missing_reason = NULL, shape_updated_at = NULL, shape_source_version_id = NULL`)).toBeUndefined();
 
     // The height is a size: above 0, at most 1,000 m. The base may be below zero.
     for (const bad of ['0', '-3', '1000.01']) expect(await set(`height_m = ${bad}`), bad).toBe('23514');
@@ -374,8 +396,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
     expect(await upsert('Level 01', 3.6)).toBe(l);
     await worker.query(
       `UPDATE core.building SET name = 'Tower A', footprint = $2, footprint_source = 'model', footprint_kind = 'outline',
-              footprint_missing_reason = NULL, base_elevation_m = 2, height_m = 40.5, shape_updated_at = now() WHERE id = $1`,
-      [b, POLYGON],
+              footprint_missing_reason = NULL, base_elevation_m = 2, height_m = 40.5, shape_updated_at = now(),
+              shape_source_version_id = $3 WHERE id = $1`,
+      [b, POLYGON, await modelVersion(admin, p)],
     );
     await worker.query(`UPDATE core.level SET height_m = 3.6 WHERE id = $1`, [l]);
     // The checks hold for the worker too.
@@ -807,14 +830,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
       expect((await c.query(`SELECT to_regclass('bim.model') IS NOT NULL AS there`)).rows[0]).toEqual({ there: true });
       await c.query(`UPDATE core.building SET source_system = NULL, external_id = NULL WHERE id = $1`, [b2]);
 
-      // A shape is stored: the down drops it with its columns, and the building and the level stay.
+      // A shape is stored: the down drops it with its columns, and the building and the level stay. Since 0037 a
+      // shape is stored with the model version it was read from, so a model exists and the down of 0029 is lossy:
+      // it is accepted here, as in bim.test.ts.
       await c.query(
-        `UPDATE core.building SET footprint = $2, footprint_source = 'model', footprint_kind = 'bounding_box', height_m = 12 WHERE id = $1`,
-        [b2, POLYGON],
+        `UPDATE core.building SET footprint = $2, footprint_source = 'model', footprint_kind = 'bounding_box', height_m = 12,
+                shape_updated_at = now(), shape_source_version_id = $3 WHERE id = $1`,
+        [b2, POLYGON, await modelVersion(c, p)],
       );
       await c.query(`UPDATE core.level SET height_m = 3, elevation_m = 4, elevation_source = 'model' WHERE id = $1`, [l2]);
 
+      await c.query(`ALTER DATABASE "${fresh.name}" SET nexus.allow_lossy_down = '0029'`);
       const reverted = await down();
+      await c.query(`ALTER DATABASE "${fresh.name}" RESET nexus.allow_lossy_down`);
       expect(reverted.applied).toEqual(FROM_0028);
       expect((await c.query(`SELECT 1 FROM core.building WHERE id = $1 UNION ALL SELECT 1 FROM core.level WHERE id = $2`, [b2, l1])).rowCount).toBe(2);
       // The elevation itself stays. A level also gets one under the old schema: the up marks both 'legacy'.

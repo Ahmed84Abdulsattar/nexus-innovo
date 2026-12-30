@@ -1,6 +1,7 @@
 import type { ModelViewableRefSource } from '@nexus/connectors-core';
 import {
   AutodeskShapedTree,
+  SyntheticModelShapeReader,
   SyntheticModelSourceConnector,
   SyntheticModelZoneReader,
   type SyntheticVersionDetail,
@@ -29,6 +30,11 @@ import {
   type BimSourceSyncOutcome,
 } from '../src/jobs/bim-source-sync/bim-source-sync.js';
 import { LEVELS_PLANS_STEP_NAME } from '../src/jobs/bim-source-sync/levels-plans-step.js';
+import {
+  BIM_SHAPE_FILL_STEP,
+  SHAPE_STEP_RUNS_AFTER,
+  withShapeStep,
+} from '../src/jobs/bim-shape-fill/bim-shape-fill.step.js';
 import { BIM_ZONE_SYNC_STEP } from '../src/jobs/bim-zone-sync/bim-zone-sync.step.js';
 
 /**
@@ -840,6 +846,36 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
       LEVELS_PLANS_STEP_NAME,
       MODEL_SYNC_STEP_NAME,
       BIM_ZONE_SYNC_STEP,
+    ]);
+    // P2-48b's shape fill, only with a shape reader: right after the model sync, the zones still last.
+    const all = createBimSourceSyncSteps(connector, {
+      shapeReader: new SyntheticModelShapeReader(),
+      zoneReader: new SyntheticModelZoneReader(),
+    });
+    expect(names(all)).toEqual([
+      MODEL_LINK_TRACK_STEP_NAME,
+      MODEL_TRACK_STEP_NAME,
+      LEVELS_PLANS_STEP_NAME,
+      MODEL_SYNC_STEP_NAME,
+      BIM_SHAPE_FILL_STEP,
+      BIM_ZONE_SYNC_STEP,
+    ]);
+    // The same place as P2-48b's own rule: withShapeStep on the factory's list moves nothing.
+    const afterVersions = all.afterVersions ?? [];
+    const shape = afterVersions.find((step) => step.name === BIM_SHAPE_FILL_STEP)!;
+    expect(withShapeStep(afterVersions, shape)).toEqual(afterVersions);
+    expect(afterVersions.map((step) => step.name).indexOf(SHAPE_STEP_RUNS_AFTER[0]) + 1).toBe(
+      afterVersions.indexOf(shape),
+    );
+    // With the shape reader alone: the shape fill is last, after the model sync.
+    expect(
+      names(createBimSourceSyncSteps(connector, { shapeReader: new SyntheticModelShapeReader() })),
+    ).toEqual([
+      MODEL_LINK_TRACK_STEP_NAME,
+      MODEL_TRACK_STEP_NAME,
+      LEVELS_PLANS_STEP_NAME,
+      MODEL_SYNC_STEP_NAME,
+      BIM_SHAPE_FILL_STEP,
     ]);
   });
 

@@ -118,12 +118,22 @@ const connectorLogger = new Logger('DatomsClient');
       useFactory: (connector: AutodeskFormaConnector | null): ModelSource | null =>
         connector ? autodeskModelSource(connector) : null,
     },
-    // The steps of P2-50, P2-39 (and P2-51's zones, LAST, once a room reader exists: Q506), in the order of one run.
+    // The production steps in the order of one run (createBimSourceSyncSteps). No shape reader (Q681) and no room
+    // reader (Q506) exist yet, so the shape fill and the zones are not in the list.
     {
       provide: BIM_SOURCE_SYNC_STEPS,
-      inject: [AUTODESK_CONNECTOR],
-      useFactory: (connector: AutodeskFormaConnector | null): BimSourceSyncSteps | null =>
-        connector ? createBimSourceSyncSteps(connector) : null,
+      inject: [AUTODESK_CONNECTOR, WORKER_CONFIG],
+      useFactory: (
+        connector: AutodeskFormaConnector | null,
+        config: WorkerConfig,
+      ): BimSourceSyncSteps | null =>
+        connector
+          ? createBimSourceSyncSteps(connector, {
+              ...(config.spatialMaxShapeDistanceM !== undefined
+                ? { shape: { maxDistanceM: config.spatialMaxShapeDistanceM } }
+                : {}),
+            })
+          : null,
     },
     BimSourceSyncJob,
   ],

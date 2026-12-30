@@ -41,6 +41,12 @@ const envSchema = z.object({
     blankToUndefined,
     z.coerce.number().int().min(1).max(100).default(10),
   ),
+  // P2-48b (05 section 7.2a): a building outline whose centroid is farther than this many metres from its project's
+  // boundary (or point) is not stored (too_far_from_project). Whole metres, 100 to 100,000. Blank: 5000.
+  SPATIAL_MAX_SHAPE_DISTANCE_M: z.preprocess(
+    blankToUndefined,
+    z.coerce.number().int().min(100).max(100_000).default(5000),
+  ),
 });
 
 export interface WorkerConfig {
@@ -79,6 +85,11 @@ export interface WorkerConfig {
    * model source and `bim-source-sync` is not registered. Some but not all set fails the start-up.
    */
   autodesk?: { env: Readonly<Record<string, string>> };
+  /**
+   * `SPATIAL_MAX_SHAPE_DISTANCE_M` (P2-48b): the distance limit of the building shape fill, in metres. Always set by
+   * `loadWorkerConfig` (5000 unless the variable says otherwise); optional only for configs built by hand in tests.
+   */
+  spatialMaxShapeDistanceM?: number;
 }
 
 export class WorkerConfigError extends Error {}
@@ -149,6 +160,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
     maxShareCeiling: ceiling,
     monthlyCreditAllowance: parsed.data.DATOMS_MONTHLY_CREDIT_ALLOWANCE,
     eventsNonProd: parsed.data.DATOMS_EVENTS_NONPROD === 'true',
+    spatialMaxShapeDistanceM: parsed.data.SPATIAL_MAX_SHAPE_DISTANCE_M,
     appEnv: parsed.data.APP_ENV,
     logLevel: parsed.data.LOG_LEVEL,
     database: {

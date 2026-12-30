@@ -1,4 +1,5 @@
 import type {
+  ModelShapeReader,
   ModelSourceConnector,
   ModelVersionDetailReader,
   ModelViewableRefSource,
@@ -10,6 +11,10 @@ import {
   type ModelLinkTrackOptions,
 } from '../bim-model-sync/link-track-step.js';
 import { createModelSyncStep, type ModelSyncOptions } from '../bim-model-sync/model-sync-step.js';
+import {
+  createShapeFillStep,
+  type BimShapeFillOptions,
+} from '../bim-shape-fill/bim-shape-fill.step.js';
 import {
   BimZoneSyncStep,
   withZoneStep,
@@ -34,6 +39,13 @@ export interface BimSourceSyncStepsOptions {
   zoneReader?: ModelZoneReader;
   /** The zones step's other options (the distance limit, its log). */
   zones?: Omit<BimZoneSyncOptions, 'reader'>;
+  /**
+   * P2-48b: the reader of a building's outline and height in a model. Given: the shape fill runs right after the
+   * model sync (`withShapeStep`). Not given: no shape step (no reader exists yet, Q678, Q681).
+   */
+  shapeReader?: ModelShapeReader;
+  /** The shape step's other options (`SPATIAL_MAX_SHAPE_DISTANCE_M`, its log). */
+  shape?: Omit<BimShapeFillOptions, 'reader'>;
   linkTrack?: ModelLinkTrackOptions;
   levelsPlans?: LevelsPlansStepOptions;
   modelSync?: ModelSyncOptions;
@@ -49,17 +61,23 @@ export interface BimSourceSyncStepsOptions {
  *   markTracked    `model-track`       P2-50: marks the files the walks found
  *   afterVersions  `levels-plans`      P2-39: manifest state, 2D views and levels of new versions
  *                  `model-sync`        P2-50: models, versions, buildings, levels, plan links
+ *                  `shape-fill`        P2-48b: right after the model sync, only with a shape reader
  *                  `zones`             P2-51: LAST, only with a room reader (`withZoneStep`)
  *
- * `jobs.module.ts` gives this to `BIM_SOURCE_SYNC_STEPS`, and the tests run the same list. TO ADD A STEP after the
- * model sync (P2-48b's building shape step, for example), put it in `afterModelSync` below: the zones step stays
- * last whatever is added.
+ * `jobs.module.ts` gives this to `BIM_SOURCE_SYNC_STEPS`, and the tests run the same list. A step after the model
+ * sync goes into `afterModelSync` below (P2-48b's shape fill is there); the zones step stays last whatever is added.
  */
 export function createBimSourceSyncSteps(
   connector: BimSourceStepsConnector,
   options: BimSourceSyncStepsOptions = {},
 ): BimSourceSyncSteps {
-  const afterModelSync: BimSourceSyncStep[] = [];
+  // The steps right after `model-sync`: P2-48b's shape fill first (its SHAPE_STEP_RUNS_AFTER; a test checks the
+  // list against its withShapeStep), only with a shape reader (none exists yet, Q681).
+  const afterModelSync: BimSourceSyncStep[] = [
+    ...(options.shapeReader
+      ? [createShapeFillStep({ ...options.shape, reader: options.shapeReader })]
+      : []),
+  ];
   const afterVersions: BimSourceSyncStep[] = [
     createLevelsPlansStep(connector, options.levelsPlans),
     createModelSyncStep(options.viewableRefs ?? connector, options.modelSync),
