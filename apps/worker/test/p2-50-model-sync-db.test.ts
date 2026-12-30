@@ -1,6 +1,7 @@
 import type { ModelViewableRefSource } from '@nexus/connectors-core';
 import {
   AutodeskShapedTree,
+  SyntheticModelShapeReader,
   SyntheticModelSourceConnector,
   SyntheticModelZoneReader,
   type SyntheticVersionDetail,
@@ -11,26 +12,36 @@ import { SYNC_NOT_SHOWN_MAX, syncRunDetailsSchema, type SyncNotShownItem } from 
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { JobRunContext } from '../src/common/job-runner.js';
-import { createModelLinkTrackStep } from '../src/jobs/bim-model-sync/link-track-step.js';
+import {
+  MODEL_LINK_TRACK_STEP_NAME,
+  MODEL_TRACK_STEP_NAME,
+} from '../src/jobs/bim-model-sync/link-track-step.js';
 import {
   MODEL_SYNC_RETRY_MS,
   MODEL_SYNC_STEP_NAME,
-  createModelSyncStep,
   type ModelSyncSummary,
 } from '../src/jobs/bim-model-sync/model-sync-step.js';
+import { createBimSourceSyncSteps } from '../src/jobs/bim-source-sync/bim-source-sync-steps.factory.js';
 import {
+  cutNotShown,
   runBimSourceSync,
   sortNotShown,
   type BimSourceSyncMemory,
   type BimSourceSyncOutcome,
 } from '../src/jobs/bim-source-sync/bim-source-sync.js';
-import { createLevelsPlansStep } from '../src/jobs/bim-source-sync/levels-plans-step.js';
-import { BimZoneSyncStep, withZoneStep } from '../src/jobs/bim-zone-sync/bim-zone-sync.step.js';
+import { LEVELS_PLANS_STEP_NAME } from '../src/jobs/bim-source-sync/levels-plans-step.js';
+import {
+  BIM_SHAPE_FILL_STEP,
+  SHAPE_STEP_RUNS_AFTER,
+  withShapeStep,
+} from '../src/jobs/bim-shape-fill/bim-shape-fill.step.js';
+import { BIM_ZONE_SYNC_STEP } from '../src/jobs/bim-zone-sync/bim-zone-sync.step.js';
 
 /**
- * P2-50 on PostgreSQL, as the role `nexus_worker`: the automatic model sync, as the three steps run inside
- * `bim-source-sync` (link and track, then P2-39's levels and plans, then the model sync), against the synthetic
- * tree of the test kit. Nothing names a real project: every name and code is made up.
+ * P2-50 on PostgreSQL, as the role `nexus_worker`: the automatic model sync, as the production list of steps runs
+ * inside `bim-source-sync` (`createBimSourceSyncSteps`: link and track before the walks, track after them, then
+ * P2-39's levels and plans, then the model sync), against the synthetic tree of the test kit. Nothing names a real
+ * project: every name and code is made up.
  */
 
 const SOURCE = 'autodesk_forma';
@@ -95,16 +106,13 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
       {
         db,
         source: { connector },
-        steps: {
-          markTracked: createModelLinkTrackStep(),
-          afterVersions: [
-            createLevelsPlansStep(connector),
-            createModelSyncStep(refs, {
-              onSummary: (s) => summaries.push(s),
-              onError: (e) => errors.push(e),
-            }),
-          ],
-        },
+        steps: createBimSourceSyncSteps(connector, {
+          viewableRefs: refs,
+          modelSync: {
+            onSummary: (s) => summaries.push(s),
+            onError: (e) => errors.push(e),
+          },
+        }),
         memory,
         now: () => new Date(clock),
       },
@@ -434,31 +442,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
     ]);
     expect(await models()).toEqual([]);
     expect(await moduleRows()).toEqual([]);
-    // No version list and no file was read for a project that is not linked.
-    expect(
-      connector.calls.filter(
-        (c) => c.endpointClass !== 'projects' && c.endpointClass !== 'folders',
-      ),
-    ).toEqual([]);
+    // No folder, no version list and no file was read for a project that is not linked.
+    expect(connector.calls.filter((c) => c.endpointClass !== 'projects')).toEqual([]);
+    // A code that names two is one line each; the projects that match nothing are one counted line (Q703).
     expect(outcome.details.notShown).toEqual([
-      {
-        kind: 'source_project',
-        projectId: null,
-        name: 'Case source',
-        reason: 'no_project_code_match',
-      },
-      {
-        kind: 'source_project',
-        projectId: null,
-        name: 'Marina Tower',
-        reason: 'no_project_code_match',
-      },
-      {
-        kind: 'source_project',
-        projectId: null,
-        name: 'Stranger',
-        reason: 'no_project_code_match',
-      },
       {
         kind: 'source_project',
         projectId: null,
@@ -477,7 +464,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
         name: 'Twin source',
         reason: 'several_project_code_matches',
       },
+      {
+        kind: 'source_project',
+        projectId: null,
+        name: null,
+        reason: 'no_project_code_match',
+        count: 3,
+      },
     ]);
+    // A project that is not linked is never walked (Q701).
+    expect(connector.calls.filter((c) => c.endpointClass === 'folders')).toEqual([]);
+    expect(await rows(`SELECT count(*)::int AS n FROM bim.source_item`)).toEqual([{ n: 0 }]);
   });
 
   it('a new file in a linked project becomes a second model, with its own building', async () => {
@@ -665,8 +662,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
       {
         kind: 'source_project',
         projectId: null,
-        name: 'Source Tower.rvt',
+        name: null,
         reason: 'no_project_code_match',
+        count: 1,
       },
     ]);
 
@@ -728,20 +726,65 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
     );
   });
 
-  it('a list over 200 lines is cut to 200, in a fixed order, with the real count', async () => {
-    for (let i = 1; i <= SYNC_NOT_SHOWN_MAX + 30; i++) {
-      tree.addProject(`Unlinked ${String(i).padStart(3, '0')}`);
-    }
+  it('Q703: the projects that match no Nexus project are ONE counted line, last and always kept; the lines of linked projects come first; over 200 lines the list is cut with the real count', async () => {
+    const m = await linked();
+    tree.setDetail(newest(m.file), tower());
+    for (let i = 1; i <= 250; i++) tree.addProject(`Unlinked ${String(i).padStart(3, '0')}`);
     const outcome = await run();
-    expect(outcome.details.notShown).toHaveLength(SYNC_NOT_SHOWN_MAX);
-    expect(outcome.details.notShownCount).toBe(SYNC_NOT_SHOWN_MAX + 30);
-    expect(outcome.details.notShownTruncated).toBe(true);
-    expect(outcome.details.notShown![0]).toMatchObject({ name: 'Unlinked 001' });
-    expect(outcome.details.notShown!.at(-1)).toMatchObject({ name: 'Unlinked 200' });
+    const unlinkedLine: SyncNotShownItem = {
+      kind: 'source_project',
+      projectId: null,
+      name: null,
+      reason: 'no_project_code_match',
+      count: 250,
+    };
+    const lines = outcome.details.notShown!;
+    // The linked project's own lines (its floors with no 2D view, its levels with no unit), then the one line.
+    expect(lines.length).toBeGreaterThanOrEqual(3);
+    expect(lines.slice(0, -1).every((l) => l.projectId === m.nexus.id)).toBe(true);
+    expect(lines).toContainEqual({
+      kind: 'floor_plan',
+      projectId: m.nexus.id,
+      name: 'B1',
+      reason: 'no_view_for_level',
+    });
+    expect(lines.at(-1)).toEqual(unlinkedLine);
+    expect(outcome.details).toMatchObject({
+      notShownCount: lines.length,
+      notShownTruncated: false,
+    });
     expect(syncRunDetailsSchema.safeParse(outcome.details).success).toBe(true);
+    // None of the 250 was walked (Q701).
+    expect(
+      await rows(
+        `SELECT count(*)::int AS n FROM bim.source_item i
+           JOIN bim.source_project p ON p.id = i.source_project_id WHERE p.project_id IS NULL`,
+      ),
+    ).toEqual([{ n: 0 }]);
+
+    // 230 source projects whose code names two Nexus projects: one line each, a mistake an admin can fix. With them
+    // the list is over 200 lines: it is cut, the linked project's lines stay first and the counted line is kept.
+    await nexusProject('Twin one', 'JOB-TWIN');
+    await nexusProject('Twin two', 'JOB-TWIN');
+    for (let i = 1; i <= 230; i++) {
+      tree.addProject(`Twin source ${String(i).padStart(3, '0')}`, { jobNumber: 'JOB-TWIN' });
+    }
+    nextDay();
+    const cut = await run();
+    const own = lines.length - 1;
+    expect(cut.details.notShown).toHaveLength(SYNC_NOT_SHOWN_MAX);
+    expect(cut.details.notShownCount).toBe(own + 230 + 1);
+    expect(cut.details.notShownTruncated).toBe(true);
+    expect(cut.details.notShown!.slice(0, own)).toEqual(lines.slice(0, own));
+    expect(cut.details.notShown![own]).toMatchObject({
+      name: 'Twin source 001',
+      reason: 'several_project_code_matches',
+    });
+    expect(cut.details.notShown!.at(-1)).toEqual(unlinkedLine);
+    expect(syncRunDetailsSchema.safeParse(cut.details).success).toBe(true);
 
     // The order does not depend on the order the steps gave the lines in, and a long name is cut to the contract.
-    const lines: SyncNotShownItem[] = [
+    const given: SyncNotShownItem[] = [
       { kind: 'floor_plan', projectId: 'b', name: 'L2', reason: 'no_view_for_level' },
       {
         kind: 'source_project',
@@ -749,16 +792,90 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
         name: 'x'.repeat(400),
         reason: 'several_project_code_matches',
       },
+      {
+        kind: 'source_project',
+        projectId: null,
+        name: null,
+        reason: 'no_project_code_match',
+        count: 9,
+      },
+      { kind: 'zone', projectId: 'a', name: null, reason: 'unknown_level', count: 4 },
       { kind: 'floor_plan', projectId: 'a', name: 'L9', reason: 'no_view_for_level' },
-      { kind: 'source_project', projectId: null, name: 'B', reason: 'no_project_code_match' },
     ];
-    const sorted = sortNotShown(lines);
-    expect(sortNotShown([...lines].reverse())).toEqual(sorted);
-    expect(sorted.map((l) => [l.kind, l.name?.length])).toEqual([
-      ['source_project', 1],
-      ['source_project', 300],
-      ['floor_plan', 2],
-      ['floor_plan', 2],
+    const sorted = sortNotShown(given);
+    expect(sortNotShown([...given].reverse())).toEqual(sorted);
+    expect(sorted.map((l) => [l.kind, l.projectId, l.name?.length ?? null])).toEqual([
+      ['zone', 'a', null],
+      ['floor_plan', 'a', 2],
+      ['floor_plan', 'b', 2],
+      ['source_project', null, 300],
+      ['source_project', null, null],
+    ]);
+    // Cut to the limit: the counted line with no project is always kept.
+    const many: SyncNotShownItem[] = Array.from({ length: SYNC_NOT_SHOWN_MAX + 5 }, (_, i) => ({
+      kind: 'floor_plan',
+      projectId: 'a',
+      name: `L${String(i).padStart(3, '0')}`,
+      reason: 'no_view_for_level',
+    }));
+    const kept = cutNotShown(sortNotShown([...many, given[2]!]));
+    expect(kept).toHaveLength(SYNC_NOT_SHOWN_MAX);
+    expect(kept.at(-1)).toEqual(given[2]);
+    expect(kept.at(-2)).toMatchObject({
+      name: `L${String(SYNC_NOT_SHOWN_MAX - 2).padStart(3, '0')}`,
+    });
+  });
+
+  it('Q706: the production list of steps, in the order of one run; the zones step last, only with a room reader', () => {
+    const names = (steps: ReturnType<typeof createBimSourceSyncSteps>) => [
+      steps.link?.name,
+      steps.markTracked?.name,
+      ...(steps.afterVersions ?? []).map((step) => step.name),
+    ];
+    expect(names(createBimSourceSyncSteps(connector))).toEqual([
+      MODEL_LINK_TRACK_STEP_NAME,
+      MODEL_TRACK_STEP_NAME,
+      LEVELS_PLANS_STEP_NAME,
+      MODEL_SYNC_STEP_NAME,
+    ]);
+    expect(
+      names(createBimSourceSyncSteps(connector, { zoneReader: new SyntheticModelZoneReader() })),
+    ).toEqual([
+      MODEL_LINK_TRACK_STEP_NAME,
+      MODEL_TRACK_STEP_NAME,
+      LEVELS_PLANS_STEP_NAME,
+      MODEL_SYNC_STEP_NAME,
+      BIM_ZONE_SYNC_STEP,
+    ]);
+    // P2-48b's shape fill, only with a shape reader: right after the model sync, the zones still last.
+    const all = createBimSourceSyncSteps(connector, {
+      shapeReader: new SyntheticModelShapeReader(),
+      zoneReader: new SyntheticModelZoneReader(),
+    });
+    expect(names(all)).toEqual([
+      MODEL_LINK_TRACK_STEP_NAME,
+      MODEL_TRACK_STEP_NAME,
+      LEVELS_PLANS_STEP_NAME,
+      MODEL_SYNC_STEP_NAME,
+      BIM_SHAPE_FILL_STEP,
+      BIM_ZONE_SYNC_STEP,
+    ]);
+    // The same place as P2-48b's own rule: withShapeStep on the factory's list moves nothing.
+    const afterVersions = all.afterVersions ?? [];
+    const shape = afterVersions.find((step) => step.name === BIM_SHAPE_FILL_STEP)!;
+    expect(withShapeStep(afterVersions, shape)).toEqual(afterVersions);
+    expect(afterVersions.map((step) => step.name).indexOf(SHAPE_STEP_RUNS_AFTER[0]) + 1).toBe(
+      afterVersions.indexOf(shape),
+    );
+    // With the shape reader alone: the shape fill is last, after the model sync.
+    expect(
+      names(createBimSourceSyncSteps(connector, { shapeReader: new SyntheticModelShapeReader() })),
+    ).toEqual([
+      MODEL_LINK_TRACK_STEP_NAME,
+      MODEL_TRACK_STEP_NAME,
+      LEVELS_PLANS_STEP_NAME,
+      MODEL_SYNC_STEP_NAME,
+      BIM_SHAPE_FILL_STEP,
     ]);
   });
 
@@ -957,9 +1074,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
     const off = await run();
     expect(await misses()).toEqual({ job_number: 'JOB-SOMEONE-ELSE', misses: 0, linked: false });
     expect((await models())[0]).toMatchObject({ retired: true });
-    expect(off.details.notShown).toContainEqual(
-      line(null, 'source_project', 'no_project_code_match', 'Source Tower.rvt'),
-    );
+    expect(off.details.notShown).toContainEqual({
+      ...line(null, 'source_project', 'no_project_code_match'),
+      name: null,
+      count: 1,
+    });
   });
 
   it('M2: a second source project with the code of a project that is already fed is not linked; the link stays, and the run warns with both ids', async () => {
@@ -1339,13 +1458,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
         {
           db,
           source: { connector },
-          steps: {
-            markTracked: createModelLinkTrackStep(),
-            afterVersions: withZoneStep(
-              [createLevelsPlansStep(connector), createModelSyncStep(connector)],
-              new BimZoneSyncStep({ reader }),
-            ),
-          },
+          steps: createBimSourceSyncSteps(connector, { zoneReader: reader }),
           memory,
           now: () => new Date(clock),
         },

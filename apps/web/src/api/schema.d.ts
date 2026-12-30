@@ -1696,7 +1696,8 @@ export interface components {
                             projectId: string | null;
                             name: string | null;
                             /** @enum {string} */
-                            reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level";
+                            reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point";
+                            count?: number;
                         }[];
                         notShownCount?: number;
                         notShownTruncated?: boolean;
@@ -1743,7 +1744,8 @@ export interface components {
                         projectId: string | null;
                         name: string | null;
                         /** @enum {string} */
-                        reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level";
+                        reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point";
+                        count?: number;
                     }[];
                     notShownCount: number;
                     notShownTruncated: boolean;
@@ -1829,7 +1831,8 @@ export interface components {
                         projectId: string | null;
                         name: string | null;
                         /** @enum {string} */
-                        reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level";
+                        reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point";
+                        count?: number;
                     }[];
                     notShownCount?: number;
                     notShownTruncated?: boolean;

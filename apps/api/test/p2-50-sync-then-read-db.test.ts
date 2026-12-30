@@ -67,12 +67,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       // The worker's own code, as it runs in the worker (the precedent: admin-integrations-db.test.ts).
       const { runBimSourceSync } =
         await import('../../worker/src/jobs/bim-source-sync/bim-source-sync.js');
-      const { createLevelsPlansStep } =
-        await import('../../worker/src/jobs/bim-source-sync/levels-plans-step.js');
-      const { createModelLinkTrackStep } =
-        await import('../../worker/src/jobs/bim-model-sync/link-track-step.js');
-      const { createModelSyncStep } =
-        await import('../../worker/src/jobs/bim-model-sync/model-sync-step.js');
+      // The production list of steps (P2-INTEG-W, Q706): link before the walks, then the levels and the models.
+      const { createBimSourceSyncSteps } =
+        await import('../../worker/src/jobs/bim-source-sync/bim-source-sync-steps.factory.js');
       worker = createDatabase({
         url: testDb.adminUrl,
         applicationName: 'test-worker',
@@ -84,10 +81,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         {
           db: worker,
           source: { connector },
-          steps: {
-            markTracked: createModelLinkTrackStep(),
-            afterVersions: [createLevelsPlansStep(connector), createModelSyncStep(connector)],
-          },
+          steps: createBimSourceSyncSteps(connector),
           memory: { budgetRestored: false },
         },
         {

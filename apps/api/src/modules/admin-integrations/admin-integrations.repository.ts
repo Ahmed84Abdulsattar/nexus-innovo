@@ -3,6 +3,7 @@ import type { DB, Database } from '@nexus/db';
 import {
   API_CALL_ENDPOINTS,
   API_CALL_SOURCES,
+  AUTODESK_SOURCE_SYSTEM,
   BUDGET_WINDOWS,
   HEALTH_NOT_SHOWN_DETAILS_MAX_CHARS,
   INTEGRATION_HEALTH_DEFAULT_SOURCE,
@@ -42,7 +43,7 @@ export const SOURCE_SYSTEM = INTEGRATION_HEALTH_DEFAULT_SOURCE;
 const JOB_SOURCE: Partial<Record<SyncRunJob, string>> = {
   maintenance: 'nexus',
   rollup: 'nexus',
-  bim_source_sync: 'autodesk_forma',
+  bim_source_sync: AUTODESK_SOURCE_SYSTEM,
 };
 export const sourceOf = (job: SyncRunJob): string => JOB_SOURCE[job] ?? SOURCE_SYSTEM;
 
@@ -122,8 +123,11 @@ function errorOf(error: unknown): { message: string | null } | null {
 /**
  * Details over `maxChars` with a `notShown[]` list (P2-50b, Q671): the lines are cut from the end of the list until
  * the details fit, `notShownTruncated` becomes true and `notShownCount` stays the real number (the length of the
- * whole list when the worker wrote no count). The list is in the worker's fixed order, so the first lines stay. null
- * when they do not fit even with no line.
+ * whole list when the worker wrote no count). The lines of the hubs not read (`source_hub`: at most 20 named and one
+ * counted, P2-50c review M2) get room first, then the counted lines with no project (`projectId` null, a `count`: one
+ * line for many things, Q703), as in the worker's cut; the other lines then fill the rest in the worker's
+ * fixed order, so the first of them stay. The answer keeps the worker's order. null when they do not fit even with
+ * no line.
  */
 export function cutNotShown(
   details: Record<string, unknown>,
@@ -142,16 +146,35 @@ export function cutNotShown(
   // The size with no line; each kept line adds its own JSON and one comma (none for the first).
   let size = JSON.stringify(cut).length;
   if (size > maxChars) return null;
-  const kept: unknown[] = [];
-  for (const line of lines) {
-    const add = JSON.stringify(line).length + (kept.length > 0 ? 1 : 0);
-    if (size + add > maxChars) break;
-    size += add;
-    kept.push(line);
-  }
-  cut.notShown = kept;
+  const kept = new Set<unknown>();
+  const fill = (candidates: readonly unknown[]): void => {
+    for (const line of candidates) {
+      const add = JSON.stringify(line).length + (kept.size > 0 ? 1 : 0);
+      if (size + add > maxChars) break;
+      size += add;
+      kept.add(line);
+    }
+  };
+  fill(lines.filter(isSourceHubLine));
+  fill(lines.filter((line) => !isSourceHubLine(line) && isNotShownSummary(line)));
+  fill(lines.filter((line) => !isSourceHubLine(line) && !isNotShownSummary(line)));
+  cut.notShown = lines.filter((line) => kept.has(line));
   // The sum above is exact for JSON.stringify; this check only guards the answer against a mistake in it.
   return JSON.stringify(cut).length <= maxChars ? cut : null;
+}
+
+/** A line of a hub the connector did not read (P2-50c, Q692), as the worker's `isSourceHubLine`. */
+function isSourceHubLine(line: unknown): boolean {
+  return (
+    typeof line === 'object' && line !== null && (line as { kind?: unknown }).kind === 'source_hub'
+  );
+}
+
+/** A counted line with no project (Q703), as the worker's `isNotShownSummary`. */
+function isNotShownSummary(line: unknown): boolean {
+  if (typeof line !== 'object' || line === null) return false;
+  const { projectId, count } = line as { projectId?: unknown; count?: unknown };
+  return projectId === null && typeof count === 'number';
 }
 
 /**

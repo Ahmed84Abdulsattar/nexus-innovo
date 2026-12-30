@@ -11519,8 +11519,15 @@
                                           "too_far_from_project",
                                           "no_boundary",
                                           "no_view_for_level",
-                                          "several_views_for_level"
+                                          "several_views_for_level",
+                                          "unknown_level",
+                                          "no_project_point"
                                         ]
+                                      },
+                                      "count": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 9007199254740991
                                       }
                                     },
                                     "required": [
@@ -11853,8 +11860,15 @@
                                   "too_far_from_project",
                                   "no_boundary",
                                   "no_view_for_level",
-                                  "several_views_for_level"
+                                  "several_views_for_level",
+                                  "unknown_level",
+                                  "no_project_point"
                                 ]
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
                               }
                             },
                             "required": [
@@ -12433,8 +12447,15 @@
                                   "too_far_from_project",
                                   "no_boundary",
                                   "no_view_for_level",
-                                  "several_views_for_level"
+                                  "several_views_for_level",
+                                  "unknown_level",
+                                  "no_project_point"
                                 ]
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
                               }
                             },
                             "required": [

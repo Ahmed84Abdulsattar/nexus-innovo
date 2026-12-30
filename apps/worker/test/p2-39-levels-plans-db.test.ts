@@ -180,6 +180,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         return { read: 0, written: Number(result.numUpdatedRows) };
       },
     };
+    /** P2-50's `link` step: here, each source project gets a Nexus project of its own. Only linked ones are walked. */
+    const linkAll: BimSourceSyncStep = {
+      name: 'link-test',
+      run: async () => {
+        const result = await admin.query(
+          `WITH due AS (SELECT id FROM bim.source_project WHERE project_id IS NULL AND retired_at IS NULL),
+                made AS (INSERT INTO core.project (name, code)
+                         SELECT 'Linked ' || due.id, 'LINK-' || due.id FROM due RETURNING id, code)
+           UPDATE bim.source_project sp SET project_id = made.id FROM made WHERE made.code = 'LINK-' || sp.id`,
+        );
+        return { read: 0, written: result.rowCount ?? 0 };
+      },
+    };
     const run = (reader: ModelVersionDetailReader = connector): Promise<BimSourceSyncOutcome> =>
       runBimSourceSync(
         {
@@ -190,6 +203,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
             ...(waits ? { setBudgetWait: (ms: number) => connector.setMaxBudgetWaitMs(ms) } : {}),
           },
           steps: {
+            link: linkAll,
             markTracked: trackRvt,
             afterVersions: [
               createLevelsPlansStep(reader, {
@@ -853,8 +867,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         now: () => new Date(clock),
       });
       const first = await run();
-      // The step says it was cut and keeps its counts; nothing failed.
-      expect(first.details.warnings).toEqual([]);
+      // The step says it was cut and keeps its counts; nothing failed. The run is partial (Q705).
+      expect(first.details.warnings).toEqual([
+        { code: 'step_cut', step: LEVELS_PLANS_STEP_NAME, reason: 'budget' },
+      ]);
+      expect(first.status).toBe('partial');
       expect(stepOf(first)).toMatchObject({ status: 'cut' });
       expect(lastSummary()).toMatchObject({ due: 3, complete: 2, cut: true });
       expect(connector.calls.filter((c) => c.endpointClass === 'manifest')).toHaveLength(2);

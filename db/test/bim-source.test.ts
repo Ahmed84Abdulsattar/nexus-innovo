@@ -270,9 +270,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0032_bim_source (PostgreSQL
     ]);
   });
 
-  it('adds the source system (not enabled) and the seven deploy-only settings', async () => {
+  it('adds the source system (enabled since 0038, Q717) and the seven deploy-only settings', async () => {
+    // 0032 added it not enabled; 0038_autodesk_source_enabled enables it (the worker's AUTODESK_* are the gate).
     expect((await admin.query(`SELECT name, enabled FROM core.source_system WHERE code = 'autodesk_forma'`)).rows).toEqual([
-      { name: 'Autodesk Forma', enabled: false },
+      { name: 'Autodesk Forma', enabled: true },
     ]);
     const rows = (await admin.query<{ key: string }>(`SELECT key FROM core.setting WHERE key = ANY($1) ORDER BY key`, [SETTINGS])).rows;
     expect(rows.map((r) => r.key)).toEqual(SETTINGS);

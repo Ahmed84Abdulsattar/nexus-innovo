@@ -525,9 +525,16 @@ describe('modules: the live fields, the modules list and the overview', () => {
     expect(component('SyncNotShownItem', 'properties', 'name', 'maxLength')).toBe(
       shared.SYNC_NOT_SHOWN_NAME_MAX,
     );
+    // Every member but the optional `count` of a counted line (P2-INTEG-W) is required.
     expect(component('SyncNotShownItem', 'required')).toEqual(
+      Object.keys(shared.syncNotShownItemSchema.shape).filter((key) => key !== 'count'),
+    );
+    expect(Object.keys(component('SyncNotShownItem', 'properties') as Json)).toEqual(
       Object.keys(shared.syncNotShownItemSchema.shape),
     );
+    accepts(shared.syncNotShownItemSchema, { ...item, projectId: null, name: null, count: 250 });
+    refuses(shared.syncNotShownItemSchema, { ...item, count: 0 });
+    refuses(shared.syncNotShownItemSchema, { ...item, count: 1.5 });
   });
 
   it('client configuration: the phase 1 answer plus the building shape settings (P2-48)', () => {

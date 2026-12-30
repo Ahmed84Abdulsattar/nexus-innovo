@@ -1,6 +1,8 @@
-import { syncNotShownItemSchema } from '@nexus/shared';
+import { SYNC_NOT_SHOWN_MAX, syncNotShownItemSchema, type SyncNotShownItem } from '@nexus/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  SOURCE_HUB_LINES_MAX,
+  cutNotShown,
   hubNotShownLines,
   hubsNotReadOf,
   sortNotShown,
@@ -51,6 +53,74 @@ describe('hubs not read', () => {
       ...lines,
     ]);
     expect(sorted.map((l) => l.kind)).toEqual(['source_hub', 'source_hub', 'source_project']);
+  });
+});
+
+/** P2-50c review M2: the hub lines are always kept, first, at most 20 named and one counted line. */
+describe('the hub lines when the list is cut', () => {
+  const PROJECT = '00000000-0000-4000-8000-00000000c001';
+  const projectLines = (n: number): SyncNotShownItem[] =>
+    Array.from({ length: n }, (_, i) => ({
+      kind: 'floor_plan',
+      projectId: PROJECT,
+      name: `Floor ${String(i).padStart(3, '0')}`,
+      reason: 'no_view_for_level',
+    }));
+  const hubs = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `b.hub-${String(i).padStart(3, '0')}`,
+      name: null,
+    }));
+
+  it('200 project lines and one hub line: the hub line is kept, first, and a project line goes', () => {
+    const [hub] = hubNotShownLines(hubs(1));
+    const sorted = sortNotShown([...projectLines(200), hub!]);
+    expect(sorted[0]).toEqual(hub);
+    const cut = cutNotShown(sorted);
+    expect(cut).toHaveLength(SYNC_NOT_SHOWN_MAX);
+    expect(cut[0]).toEqual(hub);
+    expect(cut.slice(1)).toEqual(projectLines(199));
+  });
+
+  it('more than 20 hubs: 20 named lines and one counted line for the rest, still ahead of the counted lines', () => {
+    const lines = hubNotShownLines(hubs(25));
+    expect(lines).toHaveLength(SOURCE_HUB_LINES_MAX + 1);
+    expect(lines.slice(0, SOURCE_HUB_LINES_MAX).map((l) => l.name)).toEqual(
+      hubs(20).map((h) => h.id),
+    );
+    expect(lines.at(-1)).toEqual({
+      kind: 'source_hub',
+      projectId: null,
+      name: null,
+      reason: 'hub_region_unknown',
+      count: 5,
+    });
+    for (const line of lines) expect(syncNotShownItemSchema.parse(line)).toEqual(line);
+    const counted: SyncNotShownItem = {
+      kind: 'source_project',
+      projectId: null,
+      name: null,
+      reason: 'no_project_code_match',
+      count: 40,
+    };
+    const sorted = sortNotShown([counted, ...projectLines(200), ...[...lines].reverse()]);
+    // The named hub lines, then the counted one, then the project lines, then the other counted lines.
+    expect(sorted.slice(0, 21)).toEqual(lines);
+    const cut = cutNotShown(sorted);
+    expect(cut).toHaveLength(SYNC_NOT_SHOWN_MAX);
+    expect(cut.slice(0, 21)).toEqual(lines);
+    expect(cut.at(-1)).toEqual(counted);
+    expect(cut.slice(21, -1)).toEqual(projectLines(SYNC_NOT_SHOWN_MAX - 22));
+    // Given more named hub lines than the limit, the cut keeps the limit and counts the rest.
+    const named = hubs(30).map((h) => ({
+      kind: 'source_hub' as const,
+      projectId: null,
+      name: h.id,
+      reason: 'hub_region_unknown' as const,
+    }));
+    const recut = cutNotShown(sortNotShown(named));
+    expect(recut).toHaveLength(21);
+    expect(recut.at(-1)).toMatchObject({ kind: 'source_hub', name: null, count: 10 });
   });
 });
 
