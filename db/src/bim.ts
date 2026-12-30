@@ -92,7 +92,13 @@ export type BuildingShapeWorkerUpdate = Pick<
   Updateable<CoreBuilding>,
   'footprint' | 'base_elevation_m' | 'height_m' | 'shape_updated_at' | 'shape_source_version_id'
 > & {
-  footprint_missing_reason?: 'no_georeference' | 'outline_not_readable' | 'geometry_invalid' | 'too_far_from_project' | null;
+  footprint_missing_reason?:
+    | 'no_georeference'
+    | 'outline_not_readable'
+    | 'geometry_invalid'
+    | 'too_far_from_project'
+    | 'no_project_point'
+    | null;
   footprint_source?: 'model' | null;
   footprint_kind?: 'outline' | 'bounding_box' | null;
 };

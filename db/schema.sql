@@ -484,7 +484,8 @@ CREATE TABLE core.building (
   footprint_kind    text CONSTRAINT building_footprint_kind_chk CHECK (footprint_kind IN ('outline', 'bounding_box')),
   footprint_missing_reason text    -- why there is no outline; NULL when there is one
                     CONSTRAINT building_footprint_missing_reason_chk CHECK (
-                      footprint_missing_reason IN ('no_georeference', 'outline_not_readable', 'geometry_invalid', 'too_far_from_project')
+                      -- no_project_point since migration 0040 (Q767)
+                      footprint_missing_reason IN ('no_georeference', 'outline_not_readable', 'geometry_invalid', 'too_far_from_project', 'no_project_point')
                     ),
   base_elevation_m  numeric(8,2)   -- the ground level, metres
                     CONSTRAINT building_base_elevation_chk CHECK (base_elevation_m BETWEEN -1000 AND 10000),

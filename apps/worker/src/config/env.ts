@@ -42,7 +42,8 @@ const envSchema = z.object({
     z.coerce.number().int().min(1).max(100).default(10),
   ),
   // P2-48b (05 section 7.2a): a building outline whose centroid is farther than this many metres from its project's
-  // boundary (or point) is not stored (too_far_from_project). Whole metres, 100 to 100,000. Blank: 5000.
+  // boundary (or point) is not stored (too_far_from_project); a project with neither stores none (no_project_point,
+  // Q767). Whole metres, 100 to 100,000. Blank: 5000.
   SPATIAL_MAX_SHAPE_DISTANCE_M: z.preprocess(
     blankToUndefined,
     z.coerce.number().int().min(100).max(100_000).default(5000),
