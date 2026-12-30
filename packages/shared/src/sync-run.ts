@@ -324,6 +324,8 @@ export const maintenanceDetailsSchema = z.object({
    * partitions, never a parent. Absent on runs written before this field existed, and when the step failed.
    */
   analyzed: z.array(z.string().max(100)).optional(),
+  /** How long the ANALYZE step took, in ms, also when it failed (capped by its 120 s statement timeout). */
+  analyzeMs: z.number().int().min(0).optional(),
   warnings: z.array(maintenanceWarningSchema),
 });
 export type MaintenanceDetails = z.infer<typeof maintenanceDetailsSchema>;
