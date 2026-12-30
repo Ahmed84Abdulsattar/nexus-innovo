@@ -11,6 +11,9 @@ import {
 /**
  * P2-48b review M1: the geometry checks of a zone and of a building outline are bounded in time, and the
  * bounding-box pre-filter that makes them so changes no result.
+ *
+ * A timing file (P2-TIMING): `pnpm --filter @nexus/shared test:timing` runs it alone, one worker, after the parallel
+ * tests (docs/14 "Timing tests in the unit suites"). The package's `test` leaves it out; `pnpm test` runs both.
  */
 
 const r7 = (n: number): number => Math.round(n * 1e7) / 1e7;

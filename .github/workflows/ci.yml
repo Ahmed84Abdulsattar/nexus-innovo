@@ -178,7 +178,7 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Tests (${{ matrix.part.name }})
+      - name: Tests (${{ matrix.part.name }}), the packages of this part at once
         env:
           TEST_TASK: ${{ matrix.part.task }}
           TEST_FILTER: ${{ matrix.part.filter }}
@@ -191,6 +191,13 @@ jobs:
         run: |
           read -r -a filters <<< "$TEST_FILTER"
           pnpm turbo run "$TEST_TASK" "${filters[@]}"
+      # P2-TIMING: the timing tests of @nexus/shared (`packages/shared/test/*.timing.test.ts`, the 1 s bound of the
+      # geometry checks, min of 5 runs) after the parallel tests, alone on the runner: run in the step above, with
+      # every package of the part at once, all 5 runs took 1.2 to 1.5 s. The script runs vitest with --maxWorkers=1
+      # --no-file-parallelism (packages/shared/vitest.timing.config.ts); `pnpm test` runs it after `test` too.
+      - name: Timing tests of @nexus/shared, alone, after the parallel tests (rest)
+        if: matrix.part.name == 'rest'
+        run: pnpm turbo run test:timing --filter=@nexus/shared
 
   # P2-36a: `pnpm perf:check`, the gate of the loading measurement (docs/14 "Loading performance"; `06` section 8.3,
   # trimmed by ADR 0026, Q713). The first view of a made-up large site (20 buildings x 40 levels, 50 rooms a level,
