@@ -240,6 +240,22 @@ describe('the model host when Autodesk is not configured (P2-38)', () => {
     expectNoSecret(logged);
   });
 
+  it('nothing set: a plain line in local development, an error line anywhere else (Q711)', () => {
+    const levels: string[] = [];
+    for (const level of ['log', 'warn', 'error'] as const) {
+      vi.spyOn(Logger.prototype, level).mockImplementation(() => {
+        levels.push(level);
+      });
+    }
+    createModelHost({ env: {}, viewerTokenChoice: undefined, appEnv: 'local' });
+    expect(levels).toEqual(['log']);
+    for (const appEnv of ['dev', 'prod'] as const) {
+      levels.length = 0;
+      createModelHost({ env: {}, viewerTokenChoice: undefined, appEnv });
+      expect(levels, appEnv).toEqual(['error']);
+    }
+  });
+
   it('a viewer token choice that is not on the list is not guessed', async () => {
     quiet();
     await unconfigured(fakeModelHost(fakeAutodesk(), { viewerTokenChoice: 'data:write' }));

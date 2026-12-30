@@ -762,7 +762,7 @@
     },
     "/v1/projects/{projectId}/modules": {
       "get": {
-        "operationId": "ModulesController_modules",
+        "operationId": "listProjectModules",
         "parameters": [
           {
             "name": "projectId",
@@ -820,6 +820,7 @@
             "entra": []
           }
         ],
+        "summary": "The modules connected to a project, with source name and freshness.",
         "tags": [
           "modules"
         ]
@@ -827,7 +828,7 @@
     },
     "/v1/projects/{projectId}/overview": {
       "get": {
-        "operationId": "ModulesController_overview",
+        "operationId": "getProjectOverview",
         "parameters": [
           {
             "name": "projectId",
@@ -885,6 +886,7 @@
             "entra": []
           }
         ],
+        "summary": "One request for the panel under the map and the Overview tab.",
         "tags": [
           "modules"
         ]
@@ -6151,6 +6153,20 @@
                   "$ref": "#/components/schemas/BuildingListDto_Output"
                 }
               }
+            },
+            "headers": {
+              "ETag": {
+                "description": "A strong tag of the bytes of this answer. Send it back in `If-None-Match` to get 304 while it is unchanged.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "`private, no-cache`: keep the answer for this user only, and ask before every use.",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "304": {
@@ -6253,6 +6269,20 @@
                   "$ref": "#/components/schemas/ZoneListDto_Output"
                 }
               }
+            },
+            "headers": {
+              "ETag": {
+                "description": "A strong tag of the bytes of this answer. Send it back in `If-None-Match` to get 304 while it is unchanged.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "`private, no-cache`: keep the answer for this user only, and ask before every use.",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "304": {
@@ -6339,6 +6369,20 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ModelListDto_Output"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "A strong tag of the bytes of this answer. Send it back in `If-None-Match` to get 304 while it is unchanged.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "`private, no-cache`: keep the answer for this user only, and ask before every use.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -8919,6 +8963,29 @@
                   {
                     "type": "string",
                     "maxLength": 600
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 600
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "districtId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                   },
                   {
                     "type": "null"
