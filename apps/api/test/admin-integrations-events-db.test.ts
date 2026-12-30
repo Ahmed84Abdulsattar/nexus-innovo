@@ -304,7 +304,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         await call('6 minutes', 'events.list', 'events', 403);
         await call('3 hours', 'events.list', 'events');
         await call('5 days', 'events.list', 'events', 429);
-        const w = Object.fromEntries((await health()).budget.windows.map((x) => [x.window, x]));
+        const w = Object.fromEntries((await health()).budget!.windows.map((x) => [x.window, x]));
         expect(w['1h']).toMatchObject({
           calls: 4,
           listCalls: 1,

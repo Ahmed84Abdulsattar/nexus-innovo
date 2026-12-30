@@ -228,7 +228,7 @@ export type ProjectOverview = z.infer<typeof projectOverviewSchema>;
 /** The source of the health screen when the query names none. */
 export const INTEGRATION_HEALTH_DEFAULT_SOURCE = 'datoms';
 
-/** The query the health endpoint gains: any enabled code of `core.source_system`. */
+/** The query the health endpoint gains: any code of `core.source_system`, enabled or not; 422 for any other (Q670). */
 export const integrationHealthQuerySchema = z.strictObject({
   sourceSystem: sourceSystemQuerySchema.default(INTEGRATION_HEALTH_DEFAULT_SOURCE),
 });
@@ -297,24 +297,7 @@ export const syncNotShownDetailsSchema = z.object({
   notShownTruncated: z.boolean().optional(),
 });
 export type SyncNotShownDetails = z.infer<typeof syncNotShownDetailsSchema>;
-
-/**
- * The part of the integration health answer that phase 2 adds: `jobs[].lastRun.details` of an Autodesk job. The
- * rest of the answer is the phase 1 shape (`admin-integrations.ts`) and is dropped by this schema.
- */
-export const integrationHealthNotShownSchema = z.object({
-  jobs: z
-    .array(
-      z.object({
-        job: z.string().optional(),
-        lastRun: orNull(
-          z.object({ details: orNull(syncNotShownDetailsSchema).optional() }),
-        ).optional(),
-      }),
-    )
-    .optional(),
-});
-export type IntegrationHealthNotShown = z.infer<typeof integrationHealthNotShownSchema>;
+// In the health answer these fields are typed in `integrationRunDetailsSchema` (admin-integrations.ts, P2-50b).
 
 /** One source system Nexus knows, with the result of its last run. */
 export const integrationSourceSchema = z.object({

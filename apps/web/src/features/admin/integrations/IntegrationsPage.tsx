@@ -114,7 +114,8 @@ export function IntegrationsPage() {
             ))}
           </div>
           <div className="grid gap-4 xl:grid-cols-2">
-            <BudgetPanel budget={health.budget} />
+            {/* null for a source that records no calls (P2-50b, Q676); this page reads DATOMS, which always has it. */}
+            {health.budget === null ? null : <BudgetPanel budget={health.budget} />}
             <LinkTodoPanel items={health.linkTodos} />
           </div>
         </div>
