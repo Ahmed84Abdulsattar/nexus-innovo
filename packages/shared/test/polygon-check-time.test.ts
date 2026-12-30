@@ -291,7 +291,12 @@ describe('the time of the worst inputs the limits allow', () => {
   const RUNS = 5;
   const BOUND_MS = 1000;
   const TIMED_TEST_TIMEOUT_MS = 30_000;
-  function timed<T>(check: () => T): { result: T; minMs: number; medianMs: number } {
+  function timed<T>(check: () => T): {
+    result: T;
+    minMs: number;
+    medianMs: number;
+    tookMs: number[];
+  } {
     const took: number[] = [];
     let result: T | undefined;
     for (let run = 0; run < RUNS; run += 1) {
@@ -300,11 +305,18 @@ describe('the time of the worst inputs the limits allow', () => {
       took.push(performance.now() - started);
     }
     took.sort((a, b) => a - b);
-    return { result: result as T, minMs: took[0]!, medianMs: took[Math.floor(RUNS / 2)]! };
+    return {
+      result: result as T,
+      minMs: took[0]!,
+      medianMs: took[Math.floor(RUNS / 2)]!,
+      tookMs: took,
+    };
   }
-  const expectInTime = ({ minMs, medianMs }: { minMs: number; medianMs: number }): void => {
-    expect(minMs).toBeLessThan(BOUND_MS);
-    expect(medianMs).toBeLessThan(2 * BOUND_MS);
+  const expectInTime = (time: { minMs: number; medianMs: number; tookMs: number[] }): void => {
+    // Every run's time in the message, so a failure shows whether one run or all were slow.
+    const runs = `runs (ms, sorted): ${time.tookMs.map((ms) => ms.toFixed(1)).join(', ')}`;
+    expect(time.minMs, runs).toBeLessThan(BOUND_MS);
+    expect(time.medianMs, runs).toBeLessThan(2 * BOUND_MS);
   };
 
   it.each(cases)(
