@@ -497,7 +497,13 @@ CREATE TABLE core.building (
   -- The source and the kind are NULL exactly when the footprint is NULL.
   CONSTRAINT building_footprint_source_pair_chk CHECK ((footprint IS NULL) = (footprint_source IS NULL)),
   CONSTRAINT building_footprint_kind_pair_chk CHECK ((footprint IS NULL) = (footprint_kind IS NULL)),
-  CONSTRAINT building_footprint_missing_chk CHECK (footprint IS NULL OR footprint_missing_reason IS NULL)
+  CONSTRAINT building_footprint_missing_chk CHECK (footprint IS NULL OR footprint_missing_reason IS NULL),
+  -- One unit from one version (migration 0037, P2-48b): the time and the version are set together, and an outline or
+  -- a reason exactly when they are. The worker's shape fill writes the whole unit in one statement.
+  CONSTRAINT building_shape_unit_chk CHECK (
+    (shape_updated_at IS NULL) = (shape_source_version_id IS NULL)
+    AND (footprint IS NOT NULL OR footprint_missing_reason IS NOT NULL) = (shape_source_version_id IS NOT NULL)
+  )
 );
 CREATE UNIQUE INDEX building_live_name_uq ON core.building (project_id, name)
   WHERE retired_at IS NULL AND source_system IS DISTINCT FROM 'bim';
@@ -2591,8 +2597,9 @@ INSERT INTO core.source_system (code, name) VALUES ('datoms', 'DATOMS IoT Platfo
 -- The model registry of Nexus (schema bim): the source of the buildings, levels and zones a model version made, and of
 -- the site_layout row of core.project_module (migration 0028). A source inside Nexus: no connector polls it.
 INSERT INTO core.source_system (code, name) VALUES ('bim', 'BIM model registry');
--- The model source of the BIM team (migration 0032). Not enabled: no connector is wired yet (P2-29).
-INSERT INTO core.source_system (code, name, enabled) VALUES ('autodesk_forma', 'Autodesk Forma', false);
+-- The model source of the BIM team (migration 0032). Enabled since migration 0038 (Q717): the worker's five AUTODESK_*
+-- variables are the real gate, and enabled = false is a deploy kill switch (bim-source-sync skips its runs).
+INSERT INTO core.source_system (code, name, enabled) VALUES ('autodesk_forma', 'Autodesk Forma', true);
 
 INSERT INTO core.setting (key, value, description) VALUES
   ('poll.interval_seconds',       '60',  'Default live poll interval. Budget tracker may slow it, never speed it beyond limits. Per-type override: asset_type.poll_interval_seconds (ADR 0006).'),

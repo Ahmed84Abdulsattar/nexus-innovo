@@ -14,6 +14,7 @@
   "dependencies": {
     "@nestjs/common": "catalog:",
     "@nestjs/core": "catalog:",
+    "@nexus/connectors-autodesk-forma": "workspace:*",
     "@nexus/connectors-core": "workspace:*",
     "@nexus/connectors-datoms": "workspace:*",
     "@nexus/db": "workspace:*",

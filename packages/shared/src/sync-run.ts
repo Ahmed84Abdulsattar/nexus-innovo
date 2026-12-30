@@ -621,6 +621,27 @@ export const bimSourceSyncWarningSchema = z.discriminatedUnion('code', [
   /** A step of another task (mark tracked, levels and views) threw. Its name is a fixed code of the worker. */
   z.object({ code: z.literal('step_failed'), step: z.string().regex(/^[a-z0-9_-]{1,64}$/) }),
   /**
+   * P2-INTEG-W (Q705): a step stopped early and goes on at the next run (`steps[].status = 'cut'`): the source's
+   * request budget refused a read, or the run's time was up. The run is `partial`, so a step that is cut at every
+   * run shows on integration health.
+   */
+  z.object({
+    code: z.literal('step_cut'),
+    step: z.string().regex(/^[a-z0-9_-]{1,64}$/),
+    reason: z.enum(['budget', 'time_limit']),
+  }),
+  /**
+   * P2-INTEG-W (Q702): the folder walks are behind. `projects` live linked projects last finished a walk more than
+   * 24 hours ago; `oldestWalkHours` is the age, in whole hours, of the oldest of those walks. At the design target
+   * the folder budget, not `bim.source_linked_walk_hours`, sets how often a project is walked, so the lag is shown
+   * and the run is `partial`. A linked project never walked is not counted: it is walked first.
+   */
+  z.object({
+    code: z.literal('walks_behind'),
+    oldestWalkHours: z.number().int().min(24),
+    projects: z.number().int().min(1),
+  }),
+  /**
    * P2-50 (review M3): model files whose rows the database refused, in this run or in an earlier one whose 24 hour
    * back-off has not ended yet. What they showed before stays. Count only.
    */

@@ -263,14 +263,19 @@ nexus/
 │           │   ├── bim-source-sync/        # P2-28: the model source's catalogue job (bim-source-sync.job.ts, the run in
 │           │   │                           #   bim-source-sync.ts, settings, store, the MODEL_SOURCE seam in bim-source-steps.ts)
 │           │   │                           #   and P2-39's levels-plans-step.ts (levels, 2D sheets and views of a version).
-│           │   │                           #   NOT WIRED: JobsModule gives no MODEL_SOURCE until the keys exist (Q527)
+│           │   │                           #   bim-source-sync-steps.factory.ts: the production list of steps; autodesk-model-source.ts:
+│           │   │                           #   the connector from the five AUTODESK_* (Q706). Wired 2026-12-30 (Q706); never run: waits for
+│           │   │                           #   the APS account and its Key Vault entries (DevOps), Q527 open until the first real run
 │           │   ├── bim-model-sync/         # P2-50: steps of bim-source-sync that read only the catalogue: link-track-step.ts
 │           │   │                           #   (link a source project, track its model files), model-sync-step.ts (models,
 │           │   │                           #   versions, core.building, core.level, plan links) and model-rules.ts (the two
-│           │   │                           #   rules that replace an admin, ADR 0026). Not wired, as above
+│           │   │                           #   rules that replace an admin, ADR 0026). Wired, never run, as above
+│           │   ├── bim-shape-fill/         # P2-48b: the building's outline and height from the current model version. A step of
+│           │   │                           #   bim-source-sync (bim-shape-fill.step.ts), the pure plan (bim-shape-plan.ts) and the
+│           │   │                           #   store. NOT WIRED: no shape reader exists until the spike (Q678, Q681); the factory adds it after model-sync only with one
 │           │   ├── bim-zone-sync/          # P2-51: the model's rooms and areas become core.zone rows. A step of bim-source-sync
 │           │   │                           #   (bim-zone-sync.step.ts), the pure plan (bim-zone-plan.ts) and the store. NOT WIRED: no
-│           │   │                           #   room reader exists (Q506) and there are no keys (Q527)
+│           │   │                           #   room reader exists (Q506); the factory adds it only with one
 │           │   └── maintenance.job.ts      # daily: create future partitions (and the back months of events.event /
 │           │                               #   event_read for the events backfill), drop old ones (archive deferred, ADR 0008)
 │           │   # history-backfill: ON HOLD until a DATOMS history feed is decided by ADR (ADR 0010)

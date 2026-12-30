@@ -6,6 +6,7 @@ import {
   resolveDatabaseUrl,
   type DatabaseAuth,
 } from '@nexus/db';
+import { AUTODESK_ENV } from '@nexus/connectors-autodesk-forma';
 import { logLevelEnvSchema, type LogLevel } from '@nexus/shared';
 import { z } from 'zod';
 
@@ -40,6 +41,12 @@ const envSchema = z.object({
     blankToUndefined,
     z.coerce.number().int().min(1).max(100).default(10),
   ),
+  // P2-48b (05 section 7.2a): a building outline whose centroid is farther than this many metres from its project's
+  // boundary (or point) is not stored (too_far_from_project). Whole metres, 100 to 100,000. Blank: 5000.
+  SPATIAL_MAX_SHAPE_DISTANCE_M: z.preprocess(
+    blankToUndefined,
+    z.coerce.number().int().min(100).max(100_000).default(5000),
+  ),
 });
 
 export interface WorkerConfig {
@@ -72,9 +79,42 @@ export interface WorkerConfig {
    * D21-03d security review L4). Ignored in prod and in fixtures mode.
    */
   eventsNonProd: boolean;
+  /**
+   * The Autodesk service account of the model source (P2-28, P2-29; Q706), from the five `AUTODESK_*` variables of
+   * docs/04, by name. Values are SECRETS: never log them. Absent when none of the five is set: then there is no
+   * model source and `bim-source-sync` is not registered. Some but not all set fails the start-up.
+   */
+  autodesk?: { env: Readonly<Record<string, string>> };
+  /**
+   * `SPATIAL_MAX_SHAPE_DISTANCE_M` (P2-48b): the distance limit of the building shape fill, in metres. Always set by
+   * `loadWorkerConfig` (5000 unless the variable says otherwise); optional only for configs built by hand in tests.
+   */
+  spatialMaxShapeDistanceM?: number;
 }
 
 export class WorkerConfigError extends Error {}
+
+/** The five variables of the Autodesk service account, by name (the connector's own list, as in the API). */
+export const AUTODESK_ENV_NAMES: readonly string[] = Object.values(AUTODESK_ENV);
+
+/**
+ * The Autodesk variables (Q706): none set (blank counts as unset), no model source; all five set, the connector's
+ * environment; anything between, a start-up error that names the missing variables and never a value. Whether the
+ * values themselves are right (a PEM key, an RSA key) is checked by the connector's factory when the worker starts.
+ */
+export function readAutodeskEnv(
+  env: NodeJS.ProcessEnv,
+): { env: Readonly<Record<string, string>> } | undefined {
+  const set = AUTODESK_ENV_NAMES.filter((name) => (env[name] ?? '').trim() !== '');
+  if (set.length === 0) return undefined;
+  const missing = AUTODESK_ENV_NAMES.filter((name) => !set.includes(name));
+  if (missing.length > 0) {
+    throw new WorkerConfigError(
+      `Invalid environment:\n  ${missing.join(', ')}: not set. The Autodesk service account needs all of ${AUTODESK_ENV_NAMES.join(', ')}, or none of them (then the model source sync does not run)`,
+    );
+  }
+  return { env: Object.fromEntries(AUTODESK_ENV_NAMES.map((name) => [name, env[name]!])) };
+}
 
 export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
   const parsed = envSchema.safeParse(env);
@@ -109,6 +149,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
       throw new WorkerConfigError(`Invalid environment:\n  ${error.message}`);
     throw error;
   }
+  const autodesk = readAutodeskEnv(env);
   // Fixtures must never be written as current data in prod (L4): prod only runs against the real DATOMS API.
   if (parsed.data.APP_ENV === 'prod' && env['DATOMS_LIVE'] !== 'true') {
     throw new WorkerConfigError(
@@ -119,6 +160,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
     maxShareCeiling: ceiling,
     monthlyCreditAllowance: parsed.data.DATOMS_MONTHLY_CREDIT_ALLOWANCE,
     eventsNonProd: parsed.data.DATOMS_EVENTS_NONPROD === 'true',
+    spatialMaxShapeDistanceM: parsed.data.SPATIAL_MAX_SHAPE_DISTANCE_M,
     appEnv: parsed.data.APP_ENV,
     logLevel: parsed.data.LOG_LEVEL,
     database: {
@@ -127,6 +169,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
       poolMax: parsed.data.DATABASE_POOL_MAX,
       fellBack: database.fellBack,
     },
+    ...(autodesk ? { autodesk } : {}),
   };
 }
 

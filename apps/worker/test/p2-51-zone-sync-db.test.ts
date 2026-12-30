@@ -2,6 +2,7 @@ import { RequestBudgetExceededError, type ModelSourceConnector } from '@nexus/co
 import { SyntheticModelZoneReader, syntheticRooms } from '@nexus/connectors-core/testing';
 import { createDatabase, type Database } from '@nexus/db';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
+import { syncNotShownItemSchema, type SyncNotShownItem } from '@nexus/shared';
 import {
   InsertQueryNode,
   type KyselyPlugin,
@@ -511,6 +512,59 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-51 zone sync (PostgreSQL
     expect(lines).toEqual([
       { event: 'nexus.bim_zone.not_shown', reason: 'boundary_no_project_point', count: 3 },
     ]);
+  });
+
+  it('Q704: what is not shown goes to integration health, one counted line per project and reason, at every run, also when nothing is read', async () => {
+    const far = SQUARE.map(([x, y]) => [(x as number) + 1, y as number]);
+    reader.setZones(await nextVersion(), [
+      {
+        externalId: 'r1',
+        name: 'Near',
+        levelGuid: G1,
+        boundary: { type: 'Polygon', coordinates: [SQUARE] },
+      },
+      {
+        externalId: 'r2',
+        name: 'Far',
+        levelGuid: G1,
+        boundary: { type: 'Polygon', coordinates: [far] },
+      },
+      {
+        externalId: 'r3',
+        name: 'Open ring',
+        levelGuid: G1,
+        boundary: { type: 'Polygon', coordinates: [SQUARE.slice(0, 4)] },
+      },
+      { externalId: 'r4', name: 'Nowhere', levelGuid: 'level-guid-unknown' },
+      { externalId: 'r5', name: 'No level', levelGuid: '' },
+    ]);
+    const byReason = (items: readonly SyncNotShownItem[] | undefined) =>
+      [...(items ?? [])].sort((a, b) => (a.reason < b.reason ? -1 : a.reason > b.reason ? 1 : 0));
+    const expected: SyncNotShownItem[] = [
+      { kind: 'zone', projectId, name: null, reason: 'geometry_invalid', count: 1 },
+      { kind: 'zone', projectId, name: null, reason: 'too_far_from_project', count: 1 },
+      { kind: 'zone', projectId, name: null, reason: 'unknown_level', count: 2 },
+    ];
+    const first = await run();
+    expect(byReason(first.notShown)).toEqual(expected);
+    for (const item of first.notShown!) {
+      expect(syncNotShownItemSchema.safeParse(item).success).toBe(true);
+    }
+    // The next run reads nothing, and the list is the same: it is the whole current picture.
+    const second = await run();
+    expect(second).toMatchObject({ read: 0, calls: 0 });
+    expect(byReason(second.notShown)).toEqual(expected);
+    // A new version whose rooms are all shown: no line.
+    reader.setZones(await nextVersion(), [
+      {
+        externalId: 'r1',
+        name: 'Near',
+        levelGuid: G1,
+        boundary: { type: 'Polygon', coordinates: [SQUARE] },
+      },
+    ]);
+    const third = await run();
+    expect(third.notShown).toBeUndefined();
   });
 
   it('a list that may be incomplete retires nothing', async () => {

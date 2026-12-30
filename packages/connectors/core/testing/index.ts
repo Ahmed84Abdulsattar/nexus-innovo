@@ -25,6 +25,7 @@ export * from './synthetic-daily-fact-connector.js';
 export * from './synthetic-camera-connector.js';
 export * from './synthetic-model-source-connector.js';
 export * from './synthetic-model-zone-reader.js';
+export * from './synthetic-model-shape-reader.js';
 export * from './fixtures/daily-facts.js';
 export * from './fixtures/cameras.js';
 export * from './fixtures/autodesk.js';

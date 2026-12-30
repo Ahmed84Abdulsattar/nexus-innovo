@@ -562,13 +562,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
       (await admin.query(`SELECT format_type(atttypid, atttypmod) AS t, attnotnull FROM pg_attribute
                            WHERE attrelid = 'core.building'::regclass AND attname = 'shape_source_version_id'`)).rows,
     ).toEqual([{ t: 'uuid', attnotnull: false }]);
-    expect(await sqlState(worker.query(`UPDATE core.building SET shape_source_version_id = $2 WHERE id = $1`, [b, foreign]))).toBe('23503');
+    // Since 0037 (P2-48b) the version comes with the time and an outline or a reason, as one written unit.
+    const unit = `shape_updated_at = now(), footprint_missing_reason = 'no_georeference'`;
+    expect(await sqlState(worker.query(`UPDATE core.building SET shape_source_version_id = $2, ${unit} WHERE id = $1`, [b, foreign]))).toBe('23503');
     for (const c of [api, entraApi]) {
       expect(await sqlState(c.query(`UPDATE core.building SET shape_source_version_id = $2 WHERE id = $1`, [b, v]))).toBe('42501');
     }
-    await entraWorker.query(`UPDATE core.building SET shape_source_version_id = $2, shape_updated_at = now() WHERE id = $1`, [b, v]);
+    await entraWorker.query(`UPDATE core.building SET shape_source_version_id = $2, ${unit} WHERE id = $1`, [b, v]);
     expect((await admin.query(`SELECT shape_source_version_id FROM core.building WHERE id = $1`, [b])).rows).toEqual([{ shape_source_version_id: v }]);
-    await worker.query(`UPDATE core.building SET shape_source_version_id = NULL WHERE id = $1`, [b]);
+    // A version alone, or a unit with no version, is not one written unit (0037).
+    expect(await sqlState(worker.query(`UPDATE core.building SET shape_source_version_id = NULL WHERE id = $1`, [b]))).toBe('23514');
+    await worker.query(
+      `UPDATE core.building SET shape_source_version_id = NULL, shape_updated_at = NULL, footprint_missing_reason = NULL WHERE id = $1`,
+      [b],
+    );
   });
 
   it('retire, never delete: a retired model keeps its rows and its building', async () => {
@@ -615,7 +622,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
       const b = await building(p, c);
       const m = await insert(c, 'bim.model', { project_id: p, building_id: b, kind: 'building', name: 'Tower', source_system: 'bim', external_id: 'f1' });
       const v = await insert(c, 'bim.model_version', { model_id: m, project_id: p, version_no: 1, source_version_id: 'v1', delivery: 'aps_viewable', provider_ref: APS_JSON });
-      await c.query(`UPDATE core.building SET shape_source_version_id = $2, height_m = 12 WHERE id = $1`, [b, v]);
+      await c.query(
+        `UPDATE core.building SET shape_source_version_id = $2, height_m = 12, shape_updated_at = now(),
+                footprint_missing_reason = 'no_georeference' WHERE id = $1`,
+        [b, v],
+      );
 
       // Lossy: refused while a model exists, with no setting and with another migration's setting. Nothing changes.
       await expect(down()).rejects.toThrow(/would drop every model and model version/);
@@ -628,6 +639,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0029_bim (PostgreSQL)', () 
       expect(reverted.applied).toEqual(FROM_0029);
       await c.query(`ALTER DATABASE "${fresh.name}" RESET nexus.allow_lossy_down`);
       expect(await state(b)).toEqual([{ schemas: 0, functions: 0, columns: 0, buildings: 1, source: 1 }]);
+      // The shape's version went with the lossy down, so its time and reason are no longer one written unit: the up
+      // of 0037 would refuse them (building_shape_unit_chk). The operator clears them; the row and its height stay.
+      await expect(migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' })).rejects.toThrow(/building_shape_unit up: 1 building/);
+      await c.query(`UPDATE core.building SET shape_updated_at = NULL, footprint_missing_reason = NULL WHERE id = $1`, [b]);
 
       const up = await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
       expect(up.applied).toEqual(FROM_0029);
