@@ -3,7 +3,7 @@
 - **Rule (Ahmed, 2026-11-27):** "If anything we can extract from the API, make it appear. If we cannot, do not make it, even if it is mentioned to appear." The API is the DATOMS Public API v4, the only data source in phase 1.
 - **Decision record:** ADR 0014 (`docs/adr/0014-api-only-scope.md`). This file applies the rule item by item. A decision here takes effect when Ahmed merges it.
 - **Task:** S3-10 (docs only), architect agent, 2026-11-27.
-- **Evidence used:** the recorded responses in `packages/datoms-client/fixtures/` (Asset List of 2026-10-22, 74 assets; four bulk fleet runs of 2026-10-14, 22 assets), `docs/07` sections 2 to 3.6, `docs/source/datoms-parameters.md`, `docs/open-questions.md` and the approved energy parameter list (`docs/proposals/energy-parameters.md`, on branch `S4-03-project-summary-apis`, Q60). No live call was made: the test key expired on 10 Nov 2026 (Q7). The v4 PDF could not be rendered in this session, so its content is taken from its summary in `docs/07` section 2.
+- **Evidence used:** the recorded responses in `packages/datoms-client/fixtures/` (Asset List of 2026-10-22, 74 assets; four bulk fleet runs of 2026-10-14, 22 assets), `docs/07` sections 2 to 3.6, `docs/source/datoms-parameters.md`, `docs/open-questions.md` and the approved energy parameter list (`docs/proposals/energy-parameters.md`, merged with S4-03, Q60). No live call was made: the test key expired on 10 Nov 2026 (Q7). The v4 PDF could not be rendered in this session, so its content is taken from its summary in `docs/07` section 2.
 - **Re-run this audit** whenever DATOMS sends new fields or parameter lists (Q21, Q22, Q51, Q63, Q65) or the fixtures are re-recorded. A row moves from "Do not build" to "Build" only through a new backlog task.
 - **Re-run 2026-12-04 for ADR 0015:** Customer Events supply alerts; the rows below for R-23, R-33, R-40, R-41, S4-02, S4-07, S6-04, S6-07, S6-08, S7-04 and C5 are updated.
 
@@ -52,7 +52,7 @@ What counts as "from the API":
 | R-13 | Project list, tiles by state and district, filters | Partly | Name and site link from DATOMS; state, district and type are admin-held (Q2, Q44) | **Ask** Ahmed (Q62). Built in S2-04 and S2-05; kept as built until Q62; no new admin-held field. |
 | R-20 | Site map 2D / satellite / 3D | n/a (ArcGIS); positions Partly | `09`; positions as for R-21 | Build |
 | R-21 | Asset pins: position, DATOMS status, icon per type | Partly | Position and status on the 22 energy assets only; none on the 52 new-category assets (section 2, Q63); no hoist category (Q33); Car, Bus, Truck positions withheld (Q55) | **Build partly.** Built: a pin for every physical asset with a reported position (privacy setting applied), icon from `asset_type.icon` (data), colour from the DATOMS label through `status_map`, the label as text, a "Not on map" list. Dropped: the hoist icon; the promise of all four colours: amber (idle) and red (maintenance) appear only if DATOMS reports a label an admin maps to them, and no such label exists today. Pulse or blink stays Q19. |
-| R-22 | Live updates | Yes | Values: bulk poll every 60 s. Status and position: Asset List every 60 s (`07` §3.6, Q54, D21-02) | Build. A status change reaches the screen within about the Asset List interval (300 s) plus one push, not within 2 poll cycles (note added to `02`). |
+| R-22 | Live updates | Yes | Values: bulk poll every 60 s. Status and position: Asset List every 60 s (`07` §3.6, Q54, D21-02) | Build. A status change reaches the screen within about two minutes: the Asset List interval (60 s) plus the 60 s screen refresh (no push, ADR 0017), not within 2 poll cycles (note added to `02`). |
 | R-23 | Side panel: all readings, last update, faults and alerts, today's timeline | Yes | Readings and `data.time` from bulk: Yes. Faults: only the DG flag parameters (section 2), always `null` so far. Events: DATOMS Customer Events (`GET /events`, ADR 0015). Timeline: `asset_status_history`, written from the DATOMS status: Yes | **Build.** Built: every parameter with its per-type name and unit, last update, the DG fault and warning flags as ordinary readings, the timeline "observed by Nexus", plus recent DATOMS events (ADR 0015). |
 | R-24 | Box 2: tower cranes, hoists, total equipment, each with idle | Partly | Asset counts per category: Yes (Tower Crane 5, Construction Equipment 36, Car 9, Bus 1, Truck 1). Their status is `null` (section 2). No idle label. No hoist category. The five new categories are not mapped to Nexus asset types yet (Q51), so they are `generic` | **Build partly.** Built: the count per asset type present in the project (rows come from the data, no fixed rows) and per DATOMS status label where one is reported ("no data yet" otherwise). Dropped: the idle counts and the hoist row. Tower cranes count in a project only after an admin assigns them (DATOMS gives them no site link). |
 | R-25 | Box 3: DGs with running state, total load or energy produced, solar generation, mains-to-solar ratio | Partly | Per-asset bulk values (approved list, Q60); DG labels `running`, `stopped`, `offline`; no site-level row, no ratio, no CO2 key (section 2, Q3) | **Build partly.** Built: the DG count and each DG's DATOMS status; per-asset load and energy (`watt`, `enrg`, `calculated_energy`, `mt_power`, `mt_energy`), solar generation per inverter (`inv_power`, `sol_enrg`), fuel (fuel tanks included, Q36). Dropped: total energy load (a sum), site totals, the mains-to-solar ratio (also "from both inputs", which would be a calculated value). |
@@ -66,8 +66,8 @@ What counts as "from the API":
 | R-41 | Bell with unread count, filtered list | n/a (Nexus DB over R-40 data) | Read state in `events.event_read` and `events.read_marker` (`06` §3 item 11) | **Build** (D21-04b to D21-04d) |
 | R-50 | Explorer: any site, asset, parameter, range; CSV | Yes | Every bulk key is stored in `telemetry.parameter` per source type (ADR 0011); rollups | Build. This is the main place where every DATOMS value appears. |
 | R-60 | Users and roles | n/a | S2-06, S3-07 merged | Build |
-| R-61 | Integration health | Yes | Rate-limit headers, `integration.api_call`, `sync_run` | Build (S3-06 in review) |
-| R-62 | Linking to-do | Yes | `site_id`, `category_name`, `status` labels | Build (S3-02 in review) (sites also from List Sites, D21-06) |
+| R-61 | Integration health | Yes | Rate-limit headers, `integration.api_call`, `sync_run` | Build (S3-06, merged) |
+| R-62 | Linking to-do | Yes | `site_id`, `category_name`, `status` labels | Build (S3-02, merged) (sites also from List Sites, D21-06) |
 | R-63 | Admin project management | n/a (Nexus DB) | S3-09 merged | Build. Which admin-held fields users see is Q62. |
 | N-01 | 5,000 users | n/a | `12` | Build |
 | N-02 | 500 sites, 20,000 assets | n/a | `12` | Build |
@@ -83,11 +83,11 @@ What counts as "from the API":
 
 ## 4. Backlog tasks S4 to S10 not done yet
 
-Done and not listed: S4-01 (rollups, merged) and S5-04 (load-test harness, merged). S4-03 is built on its branch but not merged, so it is listed.
+Done and not listed: S4-01 (rollups, merged) and S5-04 (load-test harness, merged). S4-03 is merged since this audit; it stays listed.
 
 | ID | What it needs from data | Available from DATOMS API? | Evidence | Decision |
 |---|---|---|---|---|
-| S4-02 | Status and position changes to push | Yes | Asset-state job (`07` §5); bulk poll | Build. `asset.updated` comes from the asset-state job (60 s), `values.updated` from the poll. `event.created` comes back with D21-04f after S4-02. |
+| S4-02 | Status and position changes to push | Yes | Asset-state job (`07` §5); bulk poll | **Deferred** (ADR 0017): screens refresh every 60 s from Nexus's database instead. When push is built, `asset.updated` comes from the asset-state job (60 s), `values.updated` from the poll. `event.created` comes back with D21-04f after S4-02. |
 | S4-03 | Box 2 counts, Box 3 values | Partly | As R-24, R-25 | **Build partly.** Built: counts per type and per DATOMS status label; per-asset energy values (Q60 list). Dropped: idle counts, hoist row, site totals display (`siteMetrics` stays empty and the UI shows nothing for it), the "coming later" Boxes 1 and 4 in the acceptance check. |
 | S4-04 | Project page layout | n/a (layout) | R-26 | **Build partly.** Built: site map, Box 2, Box 3, asset side panel. Dropped: the space kept for manpower and materials (R-26). |
 | S4-05 | Pins: icon per type, colour per DATOMS status | Partly | As R-21 | **Build partly.** Built and dropped as R-21. |
@@ -146,7 +146,7 @@ Done and not listed: S4-01 (rollups, merged) and S5-04 (load-test harness, merge
 | C9 | Hoists | No | No hoist category (Q33) | **Do not build** (no row, no icon). A hoist category, if DATOMS adds one, appears as a new asset type through the data. |
 | C10 | Tower crane count | Yes | 5 assets in category Tower Crane (id 135) | **Build.** Counted per project once an admin assigns them; no site link from DATOMS. |
 | C11 | Tower crane parameters (utilisation, load, lifts, idle time) | Unknown | No parameter list (Q51) and no bulk rows recorded (Q63). The four crane sub-meters (for example "TC-14") give electrical readings only | **Ask** DATOMS (Q51, Q63). Whatever keys cranes send appear as raw keys in the device card and explorer; no crane-specific figure is built. |
-| C12 | Device card "today's running timeline" | Yes | Stored DATOMS status history (`asset_status_history`, written on change from the Asset List) | **Build**, labelled "observed by Nexus", precision about 300 s |
+| C12 | Device card "today's running timeline" | Yes | Stored DATOMS status history (`asset_status_history`, written on change from the Asset List) | **Build**, labelled "observed by Nexus", precision about 60 s (the Asset List interval) |
 | C13 | Trends | Yes | Nexus rollups of DATOMS values (ADR 0007) | **Build** |
 | C14 | Weather, CCTV, gallery, drone, BIM, manpower, materials | No | Future sources (`13`) | **Do not build** in phase 1 (out of scope; see `13-roadmap-future.md`) |
 | C15 | Equipment utilisation rate (brief) | No | Would be computed from status history | **Do not build.** DATOMS's own `load_percentage` (DG) is shown as reported. |
@@ -188,14 +188,14 @@ DATOMS fields and values that no planned screen shows, and where they should app
 
 ## 8. Web navigation (recommendation for the frontend task)
 
-Current nav (`apps/web/src/app/navigation.ts`, `router.tsx`): Portfolio, Notifications, Data explorer, the open project's Project / Equipment / Energy, and the Admin menu. Equipment, Energy, Notifications and Data explorer render the "coming later" page today.
+Current nav (`apps/web/src/app/navigation.ts`, `router.tsx`): Portfolio, Notifications, Data explorer, the open project's Project / Equipment / Energy, and the Admin menu. Equipment, Energy, Notifications and Data explorer render their real pages (`router.tsx`).
 
 | Item | Route | Keep? | Why |
 |---|---|---|---|
 | Portfolio | `/` | Keep | Projects and DATOMS site links exist. |
 | Project | `/projects/:projectId` | Keep | Positions, statuses and values exist. No "coming later" slots on the page (R-26). |
-| Equipment | `/projects/:projectId/equipment` | Keep | Asset List and bulk data exist for every asset (R-30). The placeholder page stays only until S6-06 ships. |
-| Energy | `/projects/:projectId/energy` | Keep | 22 energy assets with status and parameters (R-31). The placeholder page stays only until S5-06 to S5-08 ship. |
+| Equipment | `/projects/:projectId/equipment` | Keep | Asset List and bulk data exist for every asset (R-30). Built in S6-06; the placeholder is gone. |
+| Energy | `/projects/:projectId/energy` | Keep | 22 energy assets with status and parameters (R-31). Built in S5-06 to S5-08; the placeholder is gone. |
 | Data explorer | `/explorer` | Keep | The main place where every DATOMS value appears (R-50). Built in S7-03 (docs/11 "Data explorer screen"); the placeholder is gone. |
 | Notifications | `/notifications` | **Keep** (restored by D21-04c, ADR 0015) | DATOMS Customer Events supply the data (R-40, R-41). |
 | Header bell | (`NotificationBell`, S1-05) | **Keep** (restored) | Same reason. |
