@@ -20,6 +20,7 @@ export * from './modules.js';
 export * from './spatial.js';
 export * from './spatial-shape.js';
 export * from './zone-boundary.js';
+export * from './building-footprint.js';
 export * from './bim.js';
 export * from './daily-facts.js';
 export * from './materials.js';
