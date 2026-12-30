@@ -2,7 +2,9 @@
 // Starts the laptop demo (P2-24, docs/runbooks/laptop-demo.md):
 //   1. refuses when a real secret, a live switch or APP_ENV other than local is set, or when .env.demo holds a
 //      name that is not a demo setting (lib.mjs environmentRefusals, parseDemoFile);
-//   2. refuses when a demo is already running, or a demo port is taken;
+//   2. takes .demo/lock (one start or reset at a time), and refuses when a demo is already running, when a recorded
+//      pid is alive but cannot be verified, or when a demo port is taken; the old state file is replaced only when a
+//      new process starts;
 //   3. builds the workspace packages the apps import (skip with --skip-build when nothing changed);
 //   4. creates the demo database (nexus_demo, never nexus or nexus_preview), migrates it, seeds the local roles and
 //      sample projects, and loads the synthetic phase 2 content once, through the worker's own steps (ADR 0026);
@@ -12,40 +14,40 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
+  acquireLock,
   apiOrigin,
+  assertNothingRecordedRuns,
   buildPackages,
   childEnvs,
   clearState,
   ensureDatabase,
   exitWithRefusal,
-  isOurProcess,
+  processOwnership,
   loadDemoConfig,
   portInUse,
   postgresAnswers,
   prepareDatabase,
   processSpecs,
-  runningProcesses,
+  readState,
+  secondsFromEnv,
   sleep,
   startDetached,
-  stopProcess,
+  stopRecorded,
   webOrigin,
   writeState,
   DemoRefusal,
 } from './lib.mjs';
 
-const READY_TIMEOUT_MS = Number(process.env.DEMO_READY_TIMEOUT_SECONDS || 180) * 1000;
+const READY_TIMEOUT_MS = secondsFromEnv(process.env.DEMO_READY_TIMEOUT_SECONDS, 180) * 1000;
 
 async function main() {
   const config = loadDemoConfig();
   const skipBuild = process.argv.includes('--skip-build');
 
-  const running = runningProcesses();
-  if (running.length > 0) {
-    throw new DemoRefusal([
-      `a demo is already running (${running.map((p) => p.name).join(', ')}); run pnpm demo:stop first`,
-    ]);
-  }
-  clearState();
+  acquireLock('start');
+  // A state file in a shape start does not write is refused here (readState), and a recorded process that runs, or
+  // whose pid is alive but cannot be verified, stops the start. The old state file stays until a new process starts.
+  assertNothingRecordedRuns(readState());
   const busy = [];
   for (const [name, port] of Object.entries(config.ports)) {
     if (await portInUse(port)) busy.push(`DEMO_${name.toUpperCase()}_PORT: port ${port} is in use by another program`);
@@ -84,8 +86,9 @@ async function main() {
   if (!ready.ok) {
     console.error(`\n[demo] ${ready.name} did not become ready: ${ready.reason}. Its log: ${ready.logFile}`);
     console.error('[demo] Stopping what was started.');
-    for (const entry of state.processes) if (isOurProcess(entry)) await stopProcess(entry);
-    clearState();
+    const stopped = await stopRecorded(state);
+    for (const line of stopped.lines) console.error(`[demo] ${line}`);
+    if (!stopped.keepState) clearState();
     process.exit(1);
   }
   printTable(config, state);
@@ -101,7 +104,9 @@ async function waitUntilReady(config, state) {
   };
   for (const entry of state.processes) {
     for (;;) {
-      if (!isOurProcess(entry)) {
+      // 'unknown' (the command line could not be read this time) is not taken for a stop: the next look decides.
+      const now = processOwnership(entry);
+      if (now === 'gone' || now === 'other') {
         return { ok: false, name: entry.name, reason: 'it stopped', logFile: entry.logFile };
       }
       if (await checks[entry.name](entry)) break;

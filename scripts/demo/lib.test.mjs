@@ -1,10 +1,19 @@
 // pnpm demo:test (node --test). The safety rules of the laptop demo (P2-24): the database name guard, the
-// environment refusals, the allow-list of .env.demo, the ports, and the environment each child gets.
-// Nothing is started, no port is bound and no database is touched.
+// environment refusals, the allow-list of .env.demo, the ports, the environment each child gets, the three-way
+// process check (ours, not ours, unknown), the state file's shape and the lock.
+// Nothing is started, no port is bound and no database is touched; the state and lock files are made in a
+// temporary folder. process.test.mjs starts real processes.
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import {
+  acquireLock,
   assertDemoDatabase,
+  assertNothingRecordedRuns,
+  classifyProcesses,
+  commandLineOf,
   baseEnv,
   childEnvs,
   databaseNameRefusal,
@@ -14,10 +23,16 @@ import {
   demoUrls,
   DEMO_FILE_NAMES,
   environmentRefusals,
+  hasPasswordOrRemoteHost,
   loadDemoConfig,
   parseDemoFile,
+  processOwnership,
   processSpecs,
+  readState,
   reservedPortReason,
+  secondsFromEnv,
+  stateFileProblems,
+  stopRecorded,
 } from './lib.mjs';
 
 /** A config from nothing but the given environment and demo file. */
@@ -193,7 +208,7 @@ test('the default ports are free of every reserved port', () => {
 });
 
 test('the reserved ports are refused for the API and the web app', () => {
-  for (const port of ['3000', '4010', '5173', '5432', '5671', '5672', '5673', '55439']) {
+  for (const port of ['3000', '3300', '4010', '5173', '5273', '5432', '5671', '5672', '5673', '55439']) {
     for (const name of ['DEMO_API_PORT', 'DEMO_WEB_PORT']) {
       const lines = refusalsOf(() => configOf({ [name]: port }));
       assert.ok(lines.some((l) => l.startsWith(`${name}:`)), `${name}=${port}`);
@@ -209,6 +224,45 @@ test('the database must be on this machine', () => {
   assert.ok(refusalsOf(() => configOf({ DEMO_PG_HOST: 'db.example.com' })).some((l) => l.startsWith('DEMO_PG_HOST')));
   assert.equal(configOf({ DEMO_PG_HOST: '127.0.0.1' }).pg.host, '127.0.0.1');
   assert.ok(refusalsOf(() => configOf({ DEMO_PG_ADMIN_USER: 'x; drop' })).length > 0);
+  assert.equal(configOf({ DEMO_PG_HOST: 'LOCALHOST' }).pg.host, 'localhost');
+  assert.ok(refusalsOf(() => configOf({ DEMO_PG_HOST: '127.0.0.2' })).some((l) => l.startsWith('DEMO_PG_HOST')));
+});
+
+test('a database address in the terminal: the edge cases of hasPasswordOrRemoteHost', () => {
+  const remote = 'names a database that is not on this machine';
+  const notAddress = 'is not a database address';
+  const cases = [
+    // Another loopback address is still not one of the names the dev sign-in accepts (docs/08 section 7).
+    ['postgres://nexus@127.0.0.2:5432/nexus_demo', remote],
+    // A Unix socket folder is on this machine.
+    ['postgres:///nexus_demo?host=/tmp', undefined],
+    ['postgres:///nexus_demo?user=nexus&host=%2Fvar%2Frun%2Fpostgresql', undefined],
+    // A login with an empty host is not a URL Node can read: refused, never guessed.
+    ['postgres://nexus@/nexus_demo?host=/tmp', notAddress],
+    // ?host= is read too, and every host must be local.
+    ['postgres://nexus@localhost/nexus_demo?host=db.example.com', remote],
+    ['postgres://nexus@localhost/nexus_demo?host=localhost,db.example.com', remote],
+    ['postgres://nexus@[::1]:5432/nexus_demo', undefined],
+    ['postgres://nexus@LOCALHOST:5432/nexus_demo', undefined],
+    ['postgresql://nexus@127.0.0.1/nexus_demo', undefined],
+    ['postgres://nexus@localhost/nexus_demo?password=x', 'holds a password'],
+    ['postgres://nexus:x@localhost/nexus_demo', 'holds a password'],
+    // A libpq key=value string is not parsed: it may hold anything, so it is refused.
+    ['host=localhost dbname=nexus', notAddress],
+    ['host=localhost dbname=nexus_demo user=nexus', notAddress],
+    ['https://localhost/nexus_demo', notAddress],
+  ];
+  for (const [value, expected] of cases) assert.equal(hasPasswordOrRemoteHost(value), expected, value);
+  assert.deepEqual(environmentRefusals({ DATABASE_URL: 'postgres://nexus@LOCALHOST/nexus_demo' }), []);
+  assert.equal(environmentRefusals({ DATABASE_URL: 'host=localhost dbname=nexus' }).length, 1);
+});
+
+test('the wait times fall back to their default when they are not a finite number above 0', () => {
+  for (const value of [undefined, '', '  ', 'abc', 'Infinity', '-Infinity', 'NaN', '0', '-5', '1e999']) {
+    assert.equal(secondsFromEnv(value, 180), 180, String(value));
+  }
+  assert.equal(secondsFromEnv('30', 180), 30);
+  assert.equal(secondsFromEnv('2.5', 120), 2.5);
 });
 
 // ---- The children ----
@@ -280,4 +334,163 @@ test('each process carries the run title stop looks for, and only demo ports', (
   for (const spec of specs) assert.equal(spec.args[0], `--title=${spec.title}`);
   // The apps run without --env-file: no .env file is read by the API or the worker.
   for (const spec of specs) assert.ok(!spec.args.some((a) => a.includes('env-file')));
+});
+
+// ---- The processes: ours, not ours, unknown ----
+
+const entry = { name: 'api', pid: 4242, title: 'nexus-demo-0a1b2c3d-api' };
+const alive = () => true;
+const dead = () => false;
+
+test('commandLineOf answers null when the query fails, times out or cannot start, and the text otherwise', () => {
+  const calls = [];
+  const run = (result) => (command, args, options) => (calls.push({ command, args, options }), result);
+  for (const platform of ['win32', 'linux']) {
+    assert.equal(commandLineOf(4242, { platform, run: run({ status: 1, stdout: '' }) }), null, `${platform} exit 1`);
+    assert.equal(commandLineOf(4242, { platform, run: run({ status: null, signal: 'SIGTERM', stdout: '' }) }), null);
+    assert.equal(commandLineOf(4242, { platform, run: run({ error: new Error('ETIMEDOUT'), status: null }) }), null);
+    assert.equal(commandLineOf(4242, { platform, run: run({ status: 0, stdout: ' node --title=x \n' }) }), 'node --title=x');
+    assert.equal(commandLineOf(4242, { platform, run: run({ status: 0, stdout: '' }) }), '');
+  }
+  assert.ok(calls.every((c) => c.options.timeout === 10_000), 'every query has a 10 s timeout');
+  assert.equal(calls.find((c) => c.command === 'powershell.exe').args.at(-1).includes('Get-CimInstance Win32_Process'), true);
+  assert.equal(commandLineOf(0, { run: () => assert.fail('no query for pid 0') }), null);
+});
+
+test('processOwnership: ours, another program, unknown and gone', () => {
+  const read = (line) => () => line;
+  assert.equal(processOwnership(entry, { alive, readCommandLine: read('node --title=nexus-demo-0a1b2c3d-api x') }), 'ours');
+  assert.equal(processOwnership(entry, { alive, readCommandLine: read('C:\\Windows\\notepad.exe') }), 'other');
+  assert.equal(processOwnership(entry, { alive, readCommandLine: read('') }), 'other');
+  assert.equal(processOwnership(entry, { alive, readCommandLine: read('nexus-demo-ffffffff-api') }), 'other');
+  assert.equal(processOwnership(entry, { alive, readCommandLine: read(null) }), 'unknown');
+  assert.equal(processOwnership(entry, { alive: dead, readCommandLine: () => assert.fail('not read') }), 'gone');
+  // Alive at first, gone by the time the query failed: gone, not unknown.
+  let first = true;
+  const aliveOnce = () => (first ? ((first = false), true) : false);
+  assert.equal(processOwnership(entry, { alive: aliveOnce, readCommandLine: read(null) }), 'gone');
+});
+
+test('start and reset refuse while a recorded process is ours or unknown, and go on when all are gone or another program', () => {
+  const state = { runId: '0a1b2c3d', processes: [entry] };
+  const deps = (line) => ({ alive, readCommandLine: () => line });
+  const ours = refusalsOf(() => assertNothingRecordedRuns(state, deps('x nexus-demo-0a1b2c3d-api')));
+  assert.match(ours[0], /already running/);
+  const unknown = refusalsOf(() => assertNothingRecordedRuns(state, deps(null)));
+  assert.match(unknown[0], /could not verify pid 4242/);
+  assert.doesNotThrow(() => assertNothingRecordedRuns(state, deps('notepad.exe')));
+  assert.doesNotThrow(() => assertNothingRecordedRuns(state, { alive: dead }));
+  assert.doesNotThrow(() => assertNothingRecordedRuns(undefined));
+  const sorted = classifyProcesses(
+    { processes: [entry, { ...entry, pid: 7 }, { ...entry, pid: 8 }] },
+    { alive: (pid) => pid !== 8, readCommandLine: (pid) => (pid === 7 ? null : 'x nexus-demo-0a1b2c3d-api') },
+  );
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(sorted).map(([k, v]) => [k, v.map((e) => e.pid)])),
+    { ours: [4242], other: [], unknown: [7], gone: [8] },
+  );
+});
+
+test('stop: stops ours, leaves another program alone, and keeps the state with exit 1 on an unknown pid', async () => {
+  const processes = [
+    { name: 'api', pid: 11, title: 'nexus-demo-0a1b2c3d-api' },
+    { name: 'worker', pid: 12, title: 'nexus-demo-0a1b2c3d-worker' },
+    { name: 'web', pid: 13, title: 'nexus-demo-0a1b2c3d-web' },
+  ];
+  const stopped = [];
+  const stop = async (e) => (stopped.push(e.pid), true);
+  const of = (map) => (e) => map[e.pid];
+
+  const allOurs = await stopRecorded({ processes }, { ownership: () => 'ours', stop });
+  assert.deepEqual(stopped.splice(0), [13, 12, 11], 'last started first');
+  assert.deepEqual([allOurs.exitCode, allOurs.keepState], [0, false]);
+
+  const mixed = await stopRecorded({ processes }, { ownership: of({ 11: 'ours', 12: 'other', 13: 'gone' }), stop });
+  assert.deepEqual(stopped.splice(0), [11]);
+  assert.deepEqual([mixed.exitCode, mixed.keepState], [0, false]);
+  assert.ok(mixed.lines.some((l) => l.includes('pid 12 now belongs to another program; left alone')));
+
+  const unknown = await stopRecorded({ processes }, { ownership: of({ 11: 'ours', 12: 'unknown', 13: 'ours' }), stop });
+  assert.deepEqual(stopped.splice(0), [13, 11], 'the unknown pid is never stopped');
+  assert.deepEqual([unknown.exitCode, unknown.keepState], [1, true]);
+  assert.ok(unknown.lines.some((l) => l.includes('could not verify pid 12')));
+
+  const stuck = await stopRecorded({ processes: [processes[0]] }, { ownership: () => 'ours', stop: async () => false });
+  assert.deepEqual([stuck.exitCode, stuck.keepState], [1, true]);
+});
+
+// ---- The state file and the lock ----
+
+const scratch = () => mkdtempSync(join(tmpdir(), 'nexus-demo-test-'));
+
+test('a state file is accepted only in the shape start writes', () => {
+  const good = {
+    runId: '0a1b2c3d',
+    ports: { api: 3710, web: 5710 },
+    processes: [
+      { name: 'api', pid: 11, title: 'nexus-demo-0a1b2c3d-api' },
+      { name: 'web', pid: 13, title: 'nexus-demo-0a1b2c3d-web' },
+    ],
+  };
+  assert.deepEqual(stateFileProblems(good), []);
+  assert.deepEqual(stateFileProblems({ ...good, processes: [] }), []);
+  const bad = (change) => stateFileProblems({ ...good, ...change });
+  const withEntry = (e) => bad({ processes: [{ ...good.processes[0], ...e }] });
+  assert.ok(bad({ runId: 'xyz' }).length > 0);
+  assert.ok(bad({ processes: undefined }).length > 0);
+  assert.ok(bad({ ports: { api: 'x', web: 1 } }).length > 0);
+  assert.ok(withEntry({ title: 'nexus-demo-ffffffff-api' }).some((p) => p.includes('runId')));
+  assert.ok(withEntry({ title: 'nexus-demo-0a1b2c3d-worker' }).some((p) => p.includes('its name')));
+  assert.ok(withEntry({ title: 'nexus-demo-0a1b2c3d-api; rm' }).length > 0);
+  assert.ok(withEntry({ title: 'explorer' }).length > 0);
+  assert.ok(withEntry({ name: 'db', title: 'nexus-demo-0a1b2c3d-db' }).length > 0);
+  for (const pid of [0, -1, 1.5, '11', null, Number.MAX_SAFE_INTEGER + 2]) {
+    assert.ok(withEntry({ pid }).some((p) => p.includes('pid')), String(pid));
+  }
+  assert.ok(stateFileProblems(null).length > 0);
+  assert.ok(stateFileProblems([]).length > 0);
+});
+
+test('readState refuses a state file it did not write, and leaves the file where it is', () => {
+  const dir = scratch();
+  try {
+    const file = join(dir, 'state.json');
+    assert.equal(readState(file), undefined);
+    for (const text of ['not json', '{"runId":"0a1b2c3d","processes":[{"name":"api","pid":4,"title":"cmd.exe"}]}']) {
+      writeFileSync(file, text);
+      const lines = refusalsOf(() => readState(file));
+      assert.match(lines[0], /not a state file demo:start wrote/);
+      assert.equal(readFileSync(file, 'utf8'), text, 'nothing touched');
+    }
+    writeFileSync(file, JSON.stringify({ runId: '0a1b2c3d', processes: [{ name: 'api', pid: 4, title: 'nexus-demo-0a1b2c3d-api' }] }));
+    assert.equal(readState(file).processes[0].pid, 4);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the lock: taken once, refused while its holder runs, taken over when its holder is gone, removed on release', () => {
+  const dir = scratch();
+  try {
+    const file = join(dir, 'lock');
+    const release = acquireLock('start', { file });
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, process.pid);
+    // This process holds it and runs: a second start or reset is refused.
+    assert.match(refusalsOf(() => acquireLock('reset', { file }))[0], /another demo:start runs/);
+    release();
+    assert.equal(existsSync(file), false);
+
+    // A stale lock (its holder is gone) is taken over.
+    writeFileSync(file, JSON.stringify({ pid: 999999, script: 'reset' }));
+    const again = acquireLock('start', { file, alive: (pid) => pid !== 999999 });
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, process.pid);
+    again();
+
+    // A lock that names no pid is refused, not taken over.
+    writeFileSync(file, 'garbage');
+    assert.match(refusalsOf(() => acquireLock('start', { file }))[0], /delete \.demo\/lock/);
+    assert.equal(readFileSync(file, 'utf8'), 'garbage');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

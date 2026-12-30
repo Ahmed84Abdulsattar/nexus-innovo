@@ -6,14 +6,18 @@
 //   - the database name guard: only `nexus_demo` (or `nexus_demo_<suffix>`), never `nexus` or `nexus_preview`;
 //   - the environment refusals: no DATOMS, Autodesk, Entra or Azure secret, no live switch, APP_ENV local only;
 //   - the demo file `.env.demo`: only the names on its allow-list, so a secret cannot hide in it;
-//   - the ports: never 3000, 5173, 4010, 5432, 5671 to 5673 or 55439;
+//   - the ports: never 3000, 3300, 4010, 5173, 5273, 5432, 5671 to 5673 or 55439;
+//   - the processes: stop and start act only on a pid whose command line still carries the title start gave it,
+//     and a pid whose command line cannot be read is "unknown", never taken for ours or for another program's;
+//   - the state file and the lock: a state file is accepted only in the shape start writes, and start and reset
+//     hold .demo/lock, so two of them never run at once;
 //   - the environment of each child: built from an allow-list, so nothing the scripts did not choose reaches it.
 // Nothing here prints a value of an environment variable: messages name variables only.
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { connect, createServer } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 
@@ -22,6 +26,8 @@ export const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 export const STATE_DIR = join(REPO_ROOT, '.demo');
 export const STATE_FILE = join(STATE_DIR, 'state.json');
 export const LOG_DIR = join(STATE_DIR, 'logs');
+/** Held by demo:start and demo:reset while they run (acquireLock). */
+export const LOCK_FILE = join(STATE_DIR, 'lock');
 /** The operator's own demo file. The scripts read no other `.env` file. */
 export const DEMO_ENV_FILE = join(REPO_ROOT, '.env.demo');
 
@@ -61,8 +67,10 @@ export const DEFAULT_PORTS = { api: 3710, web: 5710 };
 /** Ports that belong to something else on a developer or demo machine. The demo never binds them. */
 const RESERVED_PORTS = [
   [3000, 3000, 'the Nexus API of pnpm dev:local'],
+  [3300, 3300, 'the API of the QA end-to-end runs against a real API (E2E_API_PORT)'],
   [4010, 4010, 'the phase 2 mock API (pnpm mock:api)'],
   [5173, 5173, 'the web dev server of pnpm dev:local'],
+  [5273, 5273, 'the web server of the QA end-to-end runs against a real API (E2E_PORT)'],
   [5432, 5432, 'PostgreSQL'],
   [5671, 5673, 'the web servers of the QA end-to-end runs (E2E_PORT)'],
   [55439, 55439, 'the preview environment'],
@@ -112,15 +120,27 @@ const SECRET_WORDS = /(SECRET|PASSWORD|PASSWD|PRIVATE_KEY|TOKEN|CONNECTION_STRIN
 
 const isSet = (value) => typeof value === 'string' && value.trim() !== '';
 
-function hasPasswordOrRemoteHost(value) {
+/** True for a host of this machine: a loopback name (any case) or a Unix socket folder (`/tmp`). */
+const isLocalHost = (host) => host.startsWith('/') || LOCAL_HOSTS.includes(host.toLowerCase());
+
+/**
+ * Why a database address in the environment may not stay set during a demo, or undefined when it may. Only a
+ * `postgres://` address without a password, whose hosts (the address's own and any `?host=`) are all on this
+ * machine, may stay. A libpq `key=value` string is not read at all: it is refused as "not a database address".
+ */
+export function hasPasswordOrRemoteHost(value) {
+  let url;
   try {
-    const url = new URL(value);
-    if (url.password !== '') return 'holds a password';
-    const host = url.hostname || new URLSearchParams(url.search).get('host') || '';
-    if (host !== '' && !LOCAL_HOSTS.includes(host)) return 'names a database that is not on this machine';
+    url = new URL(value);
   } catch {
     return 'is not a database address';
   }
+  if (!/^postgres(ql)?:$/.test(url.protocol)) return 'is not a database address';
+  if (url.password !== '' || url.searchParams.has('password')) return 'holds a password';
+  const hosts = [url.hostname, ...url.searchParams.getAll('host').flatMap((h) => h.split(','))]
+    .map((h) => decodeURIComponent(h).trim())
+    .filter((h) => h !== '');
+  if (hosts.some((h) => !isLocalHost(h))) return 'names a database that is not on this machine';
   return undefined;
 }
 
@@ -207,7 +227,7 @@ export function loadDemoConfig({ env = process.env, demoFileText } = {}) {
   const database = merged.DEMO_DB_NAME?.trim() || DEFAULT_DATABASE;
   const dbReason = databaseNameRefusal(database);
   if (dbReason) errors.push(`DEMO_DB_NAME: ${dbReason}`);
-  const pgHost = merged.DEMO_PG_HOST?.trim() || 'localhost';
+  const pgHost = merged.DEMO_PG_HOST?.trim().toLowerCase() || 'localhost';
   if (!LOCAL_HOSTS.includes(pgHost)) {
     errors.push('DEMO_PG_HOST: the demo database must be on this machine (localhost)');
   }
@@ -400,14 +420,15 @@ export function processSpecs(config, runId) {
 }
 
 /** Starts one process detached from this script, its output in its own log file. Returns its pid. */
-export function startDetached(spec, env) {
-  mkdirSync(LOG_DIR, { recursive: true });
-  const logFile = join(LOG_DIR, `${spec.name}.log`);
+export function startDetached(spec, env, { logDir = LOG_DIR } = {}) {
+  mkdirSync(logDir, { recursive: true });
+  const logFile = join(logDir, `${spec.name}.log`);
   const fd = openSync(logFile, 'w');
   try {
     const child = spawn(spec.command, spec.args, {
       cwd: spec.cwd,
       env,
+      // Its own process group on POSIX, so stop can signal the group (and only it); a new console group on Windows.
       detached: true,
       windowsHide: true,
       stdio: ['ignore', fd, fd],
@@ -428,7 +449,7 @@ export function runStep(label, command, args, { cwd = REPO_ROOT, env, shell = fa
   }
 }
 
-/** A pnpm command (pnpm is a .cmd on Windows, so it needs a shell there; the arguments are fixed strings). */
+/** A pnpm command (pnpm is a .cmd on Windows, so it needs a shell there, cmd.exe; the arguments are fixed strings). */
 export function runPnpm(label, args, options) {
   const quoted = args.map((a) => (/[\s^&|<>"]/.test(a) ? `"${a}"` : a)).join(' ');
   runStep(label, `pnpm ${quoted}`, [], { ...options, shell: true });
@@ -453,37 +474,107 @@ export function isAlive(pid) {
   }
 }
 
-/** The command line of a process, to see that it is still the one the demo started (a pid can be reused). */
-export function commandLineOf(pid) {
-  if (process.platform === 'win32') {
-    const result = spawnSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine`,
-      ],
-      { encoding: 'utf8', windowsHide: true },
-    );
-    return result.status === 0 ? result.stdout.trim() : '';
+/** How long one look at the process table may take before the answer counts as unknown. */
+const PROCESS_QUERY_TIMEOUT_MS = 10_000;
+
+/** Runs PowerShell without a profile, for the Win32_Process queries (Windows only). */
+function powershell(script, run) {
+  return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: PROCESS_QUERY_TIMEOUT_MS,
+  });
+}
+
+/** The output of a finished query, or null when it failed, timed out or was killed. */
+const outputOf = (result) =>
+  !result || result.error || result.signal || result.status !== 0 ? null : String(result.stdout ?? '').trim();
+
+/**
+ * The command line of a process, to see that it is still the one the demo started (a pid can be reused), or null
+ * when it could not be read (the query failed, timed out or could not start). An empty string means the system
+ * answered and the pid has no command line this user may read: not a process the demo started.
+ * `run` and `platform` are for the tests.
+ */
+export function commandLineOf(pid, { run = spawnSync, platform = process.platform } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (platform === 'win32') {
+    return outputOf(powershell(`(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`, run));
   }
-  const result = spawnSync('ps', ['-p', String(Number(pid)), '-o', 'args='], { encoding: 'utf8' });
-  return result.status === 0 ? result.stdout.trim() : '';
+  return outputOf(
+    run('ps', ['-p', String(pid), '-o', 'args='], { encoding: 'utf8', timeout: PROCESS_QUERY_TIMEOUT_MS }),
+  );
+}
+
+/**
+ * What a recorded process is now:
+ *   - 'gone': no process has the pid;
+ *   - 'ours': the pid's command line carries the title demo:start gave it;
+ *   - 'other': the pid belongs to another program (its command line does not carry the title);
+ *   - 'unknown': the pid is alive but its command line could not be read. Never stopped, never forgotten.
+ * `deps` is for the tests.
+ */
+export function processOwnership(entry, { alive = isAlive, readCommandLine = commandLineOf } = {}) {
+  if (!alive(entry.pid)) return 'gone';
+  const line = readCommandLine(entry.pid);
+  if (line === null) return alive(entry.pid) ? 'unknown' : 'gone';
+  return line.includes(entry.title) ? 'ours' : 'other';
 }
 
 /** True when the pid is alive and still carries the title the demo gave it. */
-export function isOurProcess(entry) {
-  if (!isAlive(entry.pid)) return false;
-  return commandLineOf(entry.pid).includes(entry.title);
+export function isOurProcess(entry, deps) {
+  return processOwnership(entry, deps) === 'ours';
 }
 
-/** Stops one process the demo started, and its children. */
-export async function stopProcess(entry) {
+/**
+ * The child processes of a Windows process, and theirs, oldest first: from one Win32_Process snapshot, by
+ * ParentProcessId, keeping a child only when it was created no earlier than its parent (a child pid whose parent
+ * pid was reused would be older than the parent). Null when the snapshot could not be read.
+ */
+export function windowsDescendants(pid, { run = spawnSync } = {}) {
+  const script = [
+    '$all = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, CreationDate)',
+    `$root = $all | Where-Object { $_.ProcessId -eq ${pid} } | Select-Object -First 1`,
+    'if ($null -eq $root) { exit 0 }',
+    '$queue = New-Object System.Collections.Queue',
+    '$queue.Enqueue($root)',
+    'while ($queue.Count -gt 0) {',
+    '  $parent = $queue.Dequeue()',
+    '  foreach ($child in $all) {',
+    '    if ($child.ParentProcessId -eq $parent.ProcessId -and $child.ProcessId -ne $parent.ProcessId -and',
+    '        $child.CreationDate -ge $parent.CreationDate) {',
+    '      $child.ProcessId',
+    '      $queue.Enqueue($child)',
+    '    }',
+    '  }',
+    '}',
+  ].join('\n');
+  const out = outputOf(powershell(script, run));
+  if (out === null) return null;
+  return out
+    .split(/\r?\n/)
+    .map((line) => Number(line.trim()))
+    .filter((n) => Number.isInteger(n) && n > 0 && n !== pid);
+}
+
+/**
+ * Stops one process the demo started, and its children. Call it only for a process that processOwnership says is
+ * 'ours'. Returns true when the process is gone afterwards.
+ *   - Windows: the children are listed first (windowsDescendants), then the process and each child are stopped by
+ *     their own pid (`taskkill /pid N /F`, never `/T`, which would follow parent pids the system has reused).
+ *   - POSIX: start made the process the leader of its own group (detached), and a group id is not reused while any
+ *     member lives, so the group signal reaches what it started (Vite, esbuild) and nothing else.
+ */
+export async function stopProcess(entry, { run = spawnSync } = {}) {
   if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/pid', String(entry.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    const children = windowsDescendants(entry.pid, { run });
+    if (children === null) {
+      console.warn(`[demo] could not list the child processes of pid ${entry.pid}; stopping it alone`);
+    }
+    for (const pid of [entry.pid, ...(children ?? [])]) {
+      run('taskkill', ['/pid', String(pid), '/F'], { stdio: 'ignore', windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS });
+    }
   } else {
-    // Detached: the process leads its own group, so the group signal reaches what it started (Vite, esbuild).
     try {
       process.kill(-entry.pid, 'SIGTERM');
     } catch {
@@ -502,30 +593,182 @@ export async function stopProcess(entry) {
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** A number of seconds from the environment, or the fallback when it is unset, not a finite number or not above 0. */
+export function secondsFromEnv(value, fallback) {
+  const seconds = typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN;
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : fallback;
+}
+
+/**
+ * Sorts the processes of a state file by what they are now (processOwnership). Start and reset refuse while any is
+ * 'ours' or 'unknown'; stop stops the 'ours' ones and keeps the state file while any is 'unknown'.
+ */
+export function classifyProcesses(state, deps) {
+  const out = { ours: [], other: [], unknown: [], gone: [] };
+  for (const entry of state?.processes ?? []) out[processOwnership(entry, deps)].push(entry);
+  return out;
+}
+
+/** Throws when a recorded process still runs, or may still run (its pid is alive but could not be checked). */
+export function assertNothingRecordedRuns(state, deps) {
+  const { ours, unknown } = classifyProcesses(state, deps);
+  const lines = [
+    ...ours.map((e) => `${e.name} (pid ${e.pid}): the demo is already running; run pnpm demo:stop first`),
+    ...unknown.map(
+      (e) =>
+        `${e.name}: could not verify pid ${e.pid} (it is alive, but its command line could not be read); ` +
+        'run pnpm demo:stop, and see the runbook, "Troubleshooting"',
+    ),
+  ];
+  if (lines.length > 0) throw new DemoRefusal(lines);
+}
+
+/**
+ * Stops what a state file recorded (last started first), as demo:stop does. Returns the lines to print, the exit
+ * code and whether the state file must be kept: it is kept when a process did not stop or could not be verified,
+ * so a later demo:stop can still find it. `deps` is for the tests.
+ */
+export async function stopRecorded(state, { ownership = processOwnership, stop = stopProcess } = {}) {
+  const lines = [];
+  let keep = false;
+  for (const entry of [...(state?.processes ?? [])].reverse()) {
+    const now = ownership(entry);
+    if (now === 'gone') {
+      lines.push(`${entry.name}: already stopped.`);
+    } else if (now === 'other') {
+      lines.push(`${entry.name}: pid ${entry.pid} now belongs to another program; left alone.`);
+    } else if (now === 'unknown') {
+      keep = true;
+      lines.push(
+        `${entry.name}: could not verify pid ${entry.pid}; left alone, and .demo/state.json is kept. ` +
+          'See the runbook, "Troubleshooting".',
+      );
+    } else if (await stop(entry)) {
+      lines.push(`${entry.name}: stopped (pid ${entry.pid}).`);
+    } else {
+      keep = true;
+      lines.push(`${entry.name}: pid ${entry.pid} did not stop. See the runbook, "Troubleshooting".`);
+    }
+  }
+  return { lines, exitCode: keep ? 1 : 0, keepState: keep };
+}
+
 // ---- The state file -------------------------------------------------------------------------------------
 
-export function readState() {
-  if (!existsSync(STATE_FILE)) return undefined;
-  try {
-    return JSON.parse(readFileSync(STATE_FILE, 'utf8'));
-  } catch {
-    return undefined;
+/** The title demo:start gives each process: `nexus-demo-<8 hex run id>-<api|worker|web>`. */
+const TITLE_PATTERN = /^nexus-demo-([0-9a-f]{8})-(api|worker|web)$/;
+
+/**
+ * The reasons a parsed state file is not one demo:start wrote (empty when it is). A process entry is accepted only
+ * when its title has the form start gives, with the state's own run id and the entry's name, and its pid is a
+ * positive integer.
+ */
+export function stateFileProblems(state) {
+  if (state === null || typeof state !== 'object' || Array.isArray(state)) return ['it is not a JSON object'];
+  const problems = [];
+  if (typeof state.runId !== 'string' || !/^[0-9a-f]{8}$/.test(state.runId)) {
+    problems.push('its runId is not 8 hexadecimal characters');
   }
+  const port = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
+  if (state.ports !== undefined && !(port(state.ports?.api) && port(state.ports?.web))) {
+    problems.push('its ports are not two port numbers');
+  }
+  if (!Array.isArray(state.processes)) return [...problems, 'it has no list of processes'];
+  state.processes.forEach((entry, i) => {
+    const at = `process ${i + 1}`;
+    if (entry === null || typeof entry !== 'object') return problems.push(`${at} is not an object`);
+    const match = typeof entry.title === 'string' ? TITLE_PATTERN.exec(entry.title) : null;
+    if (!match) problems.push(`${at}: its title is not nexus-demo-<8 hex>-<api|worker|web>`);
+    else if (match[1] !== state.runId) problems.push(`${at}: its title does not carry the state's runId`);
+    else if (match[2] !== entry.name) problems.push(`${at}: its title does not carry its name`);
+    if (!Number.isSafeInteger(entry.pid) || entry.pid <= 0) problems.push(`${at}: its pid is not a positive integer`);
+  });
+  return problems;
+}
+
+/**
+ * The state file of the last demo:start, or undefined when there is none. Throws a DemoRefusal, having touched
+ * nothing, when the file is there but is not one demo:start wrote (stateFileProblems).
+ */
+export function readState(file = STATE_FILE) {
+  if (!existsSync(file)) return undefined;
+  let state;
+  try {
+    state = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    state = Symbol('unreadable');
+  }
+  const problems = typeof state === 'symbol' ? ['it is not valid JSON'] : stateFileProblems(state);
+  if (problems.length > 0) {
+    throw new DemoRefusal([
+      `.demo/state.json is not a state file demo:start wrote (${problems.join('; ')}). Nothing was stopped or ` +
+        'changed. Check in the Task Manager (or ps) that no nexus-demo- process runs, then delete .demo/state.json',
+    ]);
+  }
+  return state;
 }
 
 /** The state holds pids, titles, ports and file paths: no address with a login, no key, no token. */
-export function writeState(state) {
-  mkdirSync(STATE_DIR, { recursive: true });
-  writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
+export function writeState(state, file = STATE_FILE) {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(state, null, 2)}\n`);
 }
 
-export function clearState() {
-  rmSync(STATE_FILE, { force: true });
+export function clearState(file = STATE_FILE) {
+  rmSync(file, { force: true });
 }
 
-/** The processes of the state file that still run, as the demo started them. */
-export function runningProcesses(state = readState()) {
-  return (state?.processes ?? []).filter((entry) => isOurProcess(entry));
+// ---- The lock -------------------------------------------------------------------------------------------
+
+/**
+ * Takes .demo/lock for start or reset, so two of them never run at the same time. The lock holds the pid of its
+ * holder. A lock whose holder no longer runs is stale and is taken over; one whose holder runs is refused. The lock
+ * is removed when this process exits (normally, by process.exit or after an error). Returns the release function.
+ * `file` and `alive` are for the tests.
+ */
+export function acquireLock(script, { file = LOCK_FILE, alive = isAlive } = {}) {
+  mkdirSync(dirname(file), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = openSync(file, 'wx');
+      try {
+        writeFileSync(fd, `${JSON.stringify({ pid: process.pid, script, at: new Date().toISOString() })}\n`);
+      } finally {
+        closeSync(fd);
+      }
+      const release = () => {
+        try {
+          if (JSON.parse(readFileSync(file, 'utf8')).pid === process.pid) rmSync(file, { force: true });
+        } catch {
+          /* already gone */
+        }
+      };
+      process.once('exit', release);
+      return release;
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+    }
+    let holder;
+    try {
+      holder = JSON.parse(readFileSync(file, 'utf8'));
+    } catch {
+      holder = undefined;
+    }
+    const pid = holder?.pid;
+    if (!Number.isSafeInteger(pid) || pid <= 0) {
+      throw new DemoRefusal([
+        '.demo/lock is there but does not name the pid that holds it; if no demo:start or demo:reset runs, delete .demo/lock',
+      ]);
+    }
+    if (alive(pid)) {
+      throw new DemoRefusal([
+        `another demo:${typeof holder.script === 'string' ? holder.script : 'start or reset'} runs (pid ${pid}); wait for it to end`,
+      ]);
+    }
+    // Stale: its holder ended without removing it. Taken over once; a second clash means another script won.
+    rmSync(file, { force: true });
+  }
+  throw new DemoRefusal(['another demo:start or demo:reset took .demo/lock at the same time; try again']);
 }
 
 // ---- Network --------------------------------------------------------------------------------------------

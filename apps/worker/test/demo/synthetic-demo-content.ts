@@ -69,7 +69,7 @@ function rooms(
     for (let i = 0; i < 4; i += 1) {
       out.push({
         externalId: `${prefix}-room-${li}-${i}`,
-        name: ['Lobby', 'Office', 'Meeting room', 'Plant room'][i]!,
+        name: `Synthetic ${['Lobby', 'Office', 'Meeting room', 'Plant room'][i]!}`,
         number: `${li}.${String(i + 1).padStart(2, '0')}`,
         kind: i === 3 ? 'Area' : 'Room',
         levelGuid: level.guid,
@@ -81,7 +81,7 @@ function rooms(
     // A room the model gives with no boundary: listed with no outline ("No outline").
     out.push({
       externalId: `${prefix}-room-unbounded`,
-      name: 'Store',
+      name: 'Synthetic Store',
       number: '0.99',
       kind: 'Room',
       levelGuid: levels[0].guid,
@@ -157,25 +157,25 @@ export async function seedSyntheticDemo(
   const modelsA = tree.addFolder(a.topFolderId, 'Models');
   const tower = tree.addFile(modelsA, 'Synthetic Tower A.rvt', 1);
   const towerLevels = [
-    { guid: 'syn-a-b1', name: 'B1', elevation: -4, height: 4 },
-    { guid: 'syn-a-l00', name: 'Level 00', elevation: 0, height: 5 },
-    { guid: 'syn-a-l01', name: 'Level 01', elevation: 5, height: 4 },
-    { guid: 'syn-a-roof', name: 'Roof', elevation: 9 },
+    { guid: 'syn-a-b1', name: 'Synthetic B1', elevation: -4, height: 4 },
+    { guid: 'syn-a-l00', name: 'Synthetic Level 00', elevation: 0, height: 5 },
+    { guid: 'syn-a-l01', name: 'Synthetic Level 01', elevation: 5, height: 4 },
+    { guid: 'syn-a-roof', name: 'Synthetic Roof', elevation: 9 },
   ];
   tree.setDetail(tree.newestVersionId(tower), {
     derivativeState: 'success',
     converted: true,
     views: [
-      { externalId: 'syn-a-3d', name: '{3D}', dimension: '3d', kind: 'view' },
+      { externalId: 'syn-a-3d', name: 'Synthetic {3D}', dimension: '3d', kind: 'view' },
       {
         externalId: 'syn-a-sheet-a100',
-        name: 'A-100 Ground floor plan',
+        name: 'Synthetic A-100 Ground floor plan',
         dimension: '2d',
         kind: 'sheet',
       },
       {
         externalId: 'syn-a-sheet-a101',
-        name: 'A-101 First floor plan',
+        name: 'Synthetic A-101 First floor plan',
         dimension: '2d',
         kind: 'sheet',
       },
@@ -205,11 +205,11 @@ export async function seedSyntheticDemo(
   tree.setDetail(tree.newestVersionId(podium), {
     derivativeState: 'success',
     converted: true,
-    views: [{ externalId: 'syn-p-3d', name: '{3D}', dimension: '3d', kind: 'view' }],
+    views: [{ externalId: 'syn-p-3d', name: 'Synthetic {3D}', dimension: '3d', kind: 'view' }],
     hasLevelData: true,
     levels: [
-      { guid: 'syn-p-l00', name: 'Podium 00', elevation: 0, height: 4.5 },
-      { guid: 'syn-p-l01', name: 'Podium 01', elevation: 4.5 },
+      { guid: 'syn-p-l00', name: 'Synthetic Podium 00', elevation: 0, height: 4.5 },
+      { guid: 'syn-p-l01', name: 'Synthetic Podium 01', elevation: 4.5 },
     ],
     elevationUnit: 'm',
     planTies: [],
@@ -223,16 +223,21 @@ export async function seedSyntheticDemo(
   const b = tree.addProject('Synthetic Forma project B', { jobNumber: codeB });
   const office = tree.addFile(b.topFolderId, 'Synthetic Office B.rvt', 1);
   const officeLevels = [
-    { guid: 'syn-b-l00', name: 'Ground', elevation: 0, height: 4 },
-    { guid: 'syn-b-l01', name: 'First', elevation: 4, height: 3.5 },
-    { guid: 'syn-b-l02', name: 'Second', elevation: 7.5 },
+    { guid: 'syn-b-l00', name: 'Synthetic Ground', elevation: 0, height: 4 },
+    { guid: 'syn-b-l01', name: 'Synthetic First', elevation: 4, height: 3.5 },
+    { guid: 'syn-b-l02', name: 'Synthetic Second', elevation: 7.5 },
   ];
   tree.setDetail(tree.newestVersionId(office), {
     derivativeState: 'success',
     converted: true,
     views: [
-      { externalId: 'syn-b-3d', name: '{3D}', dimension: '3d', kind: 'view' },
-      { externalId: 'syn-b-plan-ground', name: 'Ground plan', dimension: '2d', kind: 'view' },
+      { externalId: 'syn-b-3d', name: 'Synthetic {3D}', dimension: '3d', kind: 'view' },
+      {
+        externalId: 'syn-b-plan-ground',
+        name: 'Synthetic Ground plan',
+        dimension: '2d',
+        kind: 'view',
+      },
     ],
     hasLevelData: true,
     levels: officeLevels,

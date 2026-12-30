@@ -116,14 +116,17 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(
         tower!.levels.map((l) => [l.name, l.elevationM, l.plan?.name ?? l.planMissing]),
       ).toEqual([
-        ['B1', -4, 'no_2d_view_for_level'],
-        ['Level 00', 0, 'A-100 Ground floor plan'],
-        ['Level 01', 5, 'A-101 First floor plan'],
-        ['Roof', 9, 'no_2d_view_for_level'],
+        ['Synthetic B1', -4, 'no_2d_view_for_level'],
+        ['Synthetic Level 00', 0, 'Synthetic A-100 Ground floor plan'],
+        ['Synthetic Level 01', 5, 'Synthetic A-101 First floor plan'],
+        ['Synthetic Roof', 9, 'no_2d_view_for_level'],
       ]);
       expect(podium!.shape.footprint).toBeNull();
       expect(podium!.shape.footprintMissingReason).toBe('no_georeference');
-      expect(podium!.levels.map((l) => l.name)).toEqual(['Podium 00', 'Podium 01']);
+      expect(podium!.levels.map((l) => l.name)).toEqual([
+        'Synthetic Podium 00',
+        'Synthetic Podium 01',
+      ]);
 
       const models = modelListSchema.parse(
         (await t.get(`/v1/projects/${id}/models`, 'admin')).json(),
@@ -137,7 +140,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         (await t.get(`/v1/projects/${id}/zones`, 'admin')).json(),
       ).items;
       expect(zones).toHaveLength(9);
-      expect(zones.filter((z) => z.boundary === null).map((z) => z.name)).toEqual(['Store']);
+      expect(zones.filter((z) => z.boundary === null).map((z) => z.name)).toEqual([
+        'Synthetic Store',
+      ]);
+      // Everything on screen says Synthetic: buildings, levels, plans, models and rooms.
+      const names = [
+        ...buildings.flatMap((b) => [
+          b.name,
+          ...b.levels.flatMap((l) => [l.name, l.plan?.name ?? 'Synthetic']),
+        ]),
+        ...models.map((m) => m.name),
+        ...zones.map((z) => z.name),
+      ];
+      expect(names.filter((n) => !n.startsWith('Synthetic '))).toEqual([]);
     });
 
     it('project B: one building with a bounding box and rooms listed without outlines', async () => {
@@ -153,6 +168,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       ).items;
       expect(zones).toHaveLength(8);
       expect(zones.every((z) => z.boundary === null)).toBe(true);
+      const names = [...buildings[0]!.levels.map((l) => l.name), ...zones.map((z) => z.name)];
+      expect(names.filter((n) => !n.startsWith('Synthetic '))).toEqual([]);
     });
 
     it('integration health shows the run and what it could not show, by the source keys', async () => {
@@ -175,7 +192,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect.objectContaining({
           kind: 'floor_plan',
           projectId: projectIds['SMP-01'],
-          name: 'B1',
+          name: 'Synthetic B1',
         }),
       );
     });

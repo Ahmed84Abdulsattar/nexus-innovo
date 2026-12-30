@@ -322,6 +322,37 @@ jobs:
       - name: Nothing of the demo is left running
         run: |
           if [ -e .demo/state.json ]; then echo ".demo/state.json is still there"; exit 1; fi
+          if [ -e .demo/lock ]; then echo ".demo/lock is still there"; exit 1; fi
+          if pgrep -f 'nexus-demo-' > /dev/null; then pgrep -af 'nexus-demo-'; exit 1; fi
+      # A reset makes the demo database new; the demo then starts, checks and stops on it as on the first day.
+      - name: pnpm demo:reset, then start, check and stop again
+        run: |
+          pnpm demo:reset --yes --skip-build
+          pnpm demo:start --skip-build
+          pnpm demo:check
+          pnpm demo:stop
+      # Canaries: the development and preview databases exist here, and a reset that names either one is refused
+      # with exit 2 before it connects. Both are still there afterwards.
+      - name: A reset naming nexus or nexus_preview is refused, and both are left alone
+        run: |
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c 'CREATE DATABASE nexus' -c 'CREATE DATABASE nexus_preview'
+          for name in nexus nexus_preview; do
+            set +e
+            DEMO_DB_NAME="$name" pnpm demo:reset --yes
+            code=$?
+            set -e
+            if [ "$code" -ne 2 ]; then echo "demo:reset with DEMO_DB_NAME=$name exited $code, not 2"; exit 1; fi
+          done
+          count=$(psql -h localhost -U postgres -d postgres -tAc \
+            "SELECT count(*) FROM pg_database WHERE datname IN ('nexus', 'nexus_preview')")
+          if [ "$count" != "2" ]; then echo "a canary database is gone ($count of 2 left)"; exit 1; fi
+      - name: pnpm demo:stop (after the second start)
+        if: always()
+        run: pnpm demo:stop
+      - name: Nothing of the demo is left running (after the second start)
+        run: |
+          if [ -e .demo/state.json ] || [ -e .demo/lock ]; then echo "a state or lock file is still there"; exit 1; fi
           if pgrep -f 'nexus-demo-' > /dev/null; then pgrep -af 'nexus-demo-'; exit 1; fi
       - name: Keep the demo logs
         if: failure()
@@ -331,6 +362,27 @@ jobs:
           path: .demo/logs/
           if-no-files-found: ignore
           retention-days: 7
+
+  # P2-24: the process control of the laptop demo on Windows, the demo laptop's own system (review M1). It runs
+  # `pnpm demo:test`: the rules of scripts/demo/lib.test.mjs, and scripts/demo/process.test.mjs on real processes, so
+  # the Windows paths of scripts/demo/lib.mjs run for real: pnpm through cmd.exe, Get-CimInstance Win32_Process for
+  # the command line and the child processes, and taskkill by pid. No database, no secret, no install: the tests use
+  # Node's own modules only.
+  demo-windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - name: pnpm demo:test (Windows)
+        run: pnpm demo:test
 
   # S0-02: compile and lint the Bicep templates (main, roles) and the dev parameter file. No Azure login, nothing is
   # deployed (deploys are S0-03 / S7-05). Linter levels: infra/bicepconfig.json. Build output goes to

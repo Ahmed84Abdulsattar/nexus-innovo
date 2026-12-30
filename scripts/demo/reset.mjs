@@ -2,10 +2,13 @@
 // Drops the demo database and makes it new: migrated, seeded, with the synthetic phase 2 content loaded again
 // (P2-24, docs/runbooks/laptop-demo.md). Only the demo database: the name passes the guard of lib.mjs
 // (nexus_demo or nexus_demo_<suffix>; never nexus or nexus_preview) before anything is dropped. It refuses while
-// a demo is running, and asks to type the database name unless --yes is given.
+// a demo is running (or a recorded pid cannot be verified), holds .demo/lock while it works (one start or reset at a
+// time), and asks to type the database name unless --yes is given.
 import { createInterface } from 'node:readline/promises';
 import {
+  acquireLock,
   assertDemoDatabase,
+  assertNothingRecordedRuns,
   buildPackages,
   childEnvs,
   DemoRefusal,
@@ -15,16 +18,14 @@ import {
   loadDemoConfig,
   postgresAnswers,
   prepareDatabase,
-  runningProcesses,
+  readState,
 } from './lib.mjs';
 
 async function main() {
   const config = loadDemoConfig();
   assertDemoDatabase(config.database);
-  const running = runningProcesses();
-  if (running.length > 0) {
-    throw new DemoRefusal([`the demo is running (${running.map((p) => p.name).join(', ')}); run pnpm demo:stop first`]);
-  }
+  acquireLock('reset');
+  assertNothingRecordedRuns(readState());
   if (!(await postgresAnswers(config))) {
     throw new DemoRefusal([`PostgreSQL does not answer on ${config.pg.host}:${config.pg.port}; start it first`]);
   }

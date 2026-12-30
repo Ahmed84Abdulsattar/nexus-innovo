@@ -17,21 +17,26 @@ One command starts the whole of Nexus on the laptop, with no Azure and no intern
 | Worker | The background process that reads the sources. In the demo it reads the **recorded DATOMS answers** (fixtures), never live DATOMS, and never Autodesk. | (no address) |
 | Web app | The Nexus screens. | http://localhost:5710 |
 
-The ports are chosen so that they never clash with a developer's `pnpm dev:local` (3000, 5173), the phase 2 mock (4010), the QA test servers (5671 to 5673) or the preview (55439). You can change them (section 3), but those ports are always refused.
+The ports are chosen so that they never clash with a developer's `pnpm dev:local` (3000, 5173), the phase 2 mock (4010), the QA test servers (5671 to 5673, and 3300 and 5273 for the runs against a real API) or the preview (55439). You can change them (section 3), but those ports are always refused.
 
 The scripts are in `scripts/demo/`. They are Node scripts, so they work the same in PowerShell, Command Prompt and Git Bash. Windows comes first: the demo laptop is a Windows machine.
 
-## 2. Prerequisites (once per laptop)
+## 2. Prerequisites: a developer prepares the laptop once
 
-1. **Node.js 22** and **pnpm** (the version in `package.json`, `packageManager`). Check: `node --version` and `pnpm --version`.
-2. **PostgreSQL 16** on localhost:5432 with the superuser `nexus` and trust sign-in on this machine only. Either:
-   - Windows without Docker: `scripts/pg-local.ps1` (its first lines say how to set it up once), then `powershell -ExecutionPolicy Bypass -File scripts/pg-local.ps1 start`;
-   - or Docker Desktop: `docker compose up -d`.
-3. **The repository**, checked out, and `pnpm install` run once in its folder.
-4. **Disk encryption is on** (BitLocker on Windows). The laptop holds a copy of the code and, from P2-25, real project data.
-5. **At least 3 GB of free memory** when you start (the API, the worker and the web app together). Close other heavy programs.
+You do not do this part. **A developer prepares the laptop once**, with these steps, in PowerShell:
 
-You do **not** need a `.env` file. The demo never reads one (section 3).
+1. **Node.js 22**, the version in `.nvmrc`, installed the way Innovo installs software on its laptops. Check: `node --version` prints `v22.` and more.
+2. **pnpm**, through Node's own corepack: `corepack enable`. pnpm then takes the version in `package.json` (`packageManager`) by itself. Check, in the repository folder: `pnpm --version`.
+3. **The repository**: `git clone <the Nexus repository's address> nexus`, then `cd nexus` and `pnpm install` (it installs what the lockfile lists, nothing else).
+4. **PostgreSQL 16** on localhost:5432 with the superuser `nexus` and trust sign-in on this machine only. The steps are already written down; follow them, nothing more:
+   - Windows without Docker: the one-time setup at the top of `scripts/pg-local.ps1` ("One-time setup on a new machine"), then `powershell -ExecutionPolicy Bypass -File scripts/pg-local.ps1 start`;
+   - or Docker Desktop: `docker compose up -d` (`docker-compose.yml`).
+5. **Disk encryption is on** (BitLocker on Windows). The laptop holds a copy of the code and, from P2-25, real project data.
+6. A first `pnpm demo:start` and `pnpm demo:check` (sections 4 to 6), so the laptop is known to work before it is handed over.
+
+On the day you need **at least 3 GB of free memory** when you start (the API, the worker and the web app together). Close other heavy programs.
+
+You do **not** need a `.env` file, and the laptop should have none: the API and the worker never read one, and the web app reads only its `VITE_` names (section 3).
 
 ## 3. Settings (optional)
 
@@ -49,6 +54,7 @@ Rules the scripts enforce, so a demo can never call a live service by accident:
 - `.env.demo` may hold **only the names above**. Any other name in it stops the scripts and names the line.
 - The scripts **refuse to run** when the terminal has any of these set: a DATOMS key (`DATOMS_TOKEN`), `DATOMS_LIVE` other than `false`, any `AUTODESK_*` value, an Entra or Azure secret (`ENTRA_*SECRET`, `AZURE_CLIENT_SECRET`, certificates, token files), an Application Insights or Web PubSub address, `DATABASE_AUTH=entra`, a database address with a password or on another machine, or `APP_ENV` other than `local`. The message names the variable, never its value. Close the terminal, open a new one, and start again.
 - The API, the worker and the web app get **only** what the scripts give them: the operating system's own variables (such as `PATH`) and the demo's settings. Nothing else from the terminal reaches them, and the API and the worker read no `.env` file.
+- The web app is the one exception to "no `.env`": its dev server (Vite) reads the `VITE_` names of a `.env` file in the repository folder by itself. The scripts set the web app's own names, so a value in that file never replaces them, but the web app refuses any **other** `VITE_` name: one stray `VITE_` line in a `.env` file stops the web app from becoming ready (section 14). The laptop should have no `.env` file at all.
 
 ## 4. First-time setup
 
@@ -73,7 +79,7 @@ It:
 3. creates `nexus_demo` if it is not there, brings it up to date and loads the synthetic content **once** (a later start keeps what is there);
 4. starts the API, the worker and the web app in the background, waits until each one answers, and prints a table: each process, its process id, its address and its log file (`.demo/logs/`).
 
-It writes `.demo/state.json`, so `pnpm demo:stop` stops exactly these processes and nothing else. The terminal is free again when it ends; closing it does not stop the demo.
+It writes `.demo/state.json`, so `pnpm demo:stop` stops exactly these processes and nothing else. While it runs it holds `.demo/lock`, so a second start or a reset in another terminal is refused until it ends. The terminal is free again when it ends; closing it does not stop the demo.
 
 Open http://localhost:5710, then the user menu, then **Sign in as ...** and pick a user (Admin sees everything, including integration health).
 
@@ -101,7 +107,7 @@ It prints no key, no token and no database address.
 pnpm demo:stop
 ```
 
-It stops the three processes that `pnpm demo:start` started, and nothing else: a process is stopped only while its id still carries the demo's own name. The database is kept, so the next start shows the same content.
+It stops the three processes that `pnpm demo:start` started, and nothing else: a process is stopped only while its id still carries the demo's own name. If the laptop cannot say what a process id is now (the question to Windows fails), that process is left alone, `.demo/state.json` is kept and stop says `could not verify pid` and the number (section 14). The database is kept, so the next start shows the same content.
 
 ## 8. Reset
 
@@ -124,8 +130,8 @@ It deletes **only** the demo database (`nexus_demo`; `nexus` and `nexus_preview`
 
 What the synthetic content holds, so you know what to point at:
 
-- **Sample project 01**: two buildings. "Synthetic Tower A.rvt" has four levels (B1, Level 00, Level 01, Roof), a floor plan on Level 00 and Level 01, an outline on the map, and rooms with outlines on two floors (one room, "Store", has no outline). "Synthetic Podium A.rvt" has two levels and **no shape**, because its model has no location set (`no_georeference`).
-- **Sample project 02**: "Synthetic Office B.rvt", three levels, a bounding box as its shape, and rooms listed **without** outlines.
+- **Sample project 01**: two buildings. "Synthetic Tower A.rvt" has four levels ("Synthetic B1", "Synthetic Level 00", "Synthetic Level 01", "Synthetic Roof"), the floor plans "Synthetic A-100 Ground floor plan" and "Synthetic A-101 First floor plan" on Level 00 and Level 01, an outline on the map, and rooms with outlines on two floors ("Synthetic Lobby", "Synthetic Office" and so on; one room, "Synthetic Store", has no outline). "Synthetic Podium A.rvt" has two levels and **no shape**, because its model has no location set (`no_georeference`).
+- **Sample project 02**: "Synthetic Office B.rvt", three levels ("Synthetic Ground", "Synthetic First", "Synthetic Second"), a bounding box as its shape, and rooms listed **without** outlines.
 - Two made-up source projects that the worker could **not** link: one with a job number no Nexus project has, one with no job number.
 - Every other project has no site layout tab: a module with no source has no tab.
 
@@ -164,6 +170,7 @@ The demo runs on the laptop: the API, the worker, the database and the web app k
 
 - `pnpm demo:stop`.
 - Remove every secret from `.env.demo`: today that is at most the ArcGIS browser key. Rotate it if the laptop left your hands (`docs/runbooks/arcgis-key.md`). From P2-25 also remove or rotate the Autodesk keys.
+- Delete the logs: the folder `.demo/logs` (`Remove-Item -Recurse .demo\logs` in PowerShell). They hold what the processes printed during the demo. The next start makes them again.
 - `pnpm demo:reset --yes` if the laptop goes back to other use.
 
 ## 14. Troubleshooting
@@ -174,7 +181,11 @@ The demo runs on the laptop: the API, the worker, the database and the web app k
 | `PostgreSQL does not answer` | Start it: `powershell -ExecutionPolicy Bypass -File scripts/pg-local.ps1 start` or `docker compose up -d`. |
 | `port 3710 is in use` (or 5710) | Another program, or a demo started from another folder, uses it. Stop it, or set `DEMO_API_PORT` / `DEMO_WEB_PORT` in `.env.demo`. |
 | `a demo is already running` | `pnpm demo:stop`, then start again. |
+| `could not verify pid` and a number (from stop, start or reset) | Windows did not answer the question "which program is this process id now". Nothing was stopped and `.demo/state.json` is kept. Run `pnpm demo:stop` again after a minute. If it says the same: Task Manager, Details, add the "Command line" column; if that process id has `nexus-demo-` in its command line, end it; then delete `.demo/state.json`. |
+| `another demo:start runs` (or `demo:reset`) | Another terminal is starting or resetting the demo. Wait for it to end. If no other terminal runs one, the message names the process id: check it in Task Manager, then delete `.demo/lock`. |
+| `.demo/state.json is not a state file demo:start wrote` | The file was changed by hand or damaged. Nothing was stopped. Check in Task Manager, Details, that no `node.exe` has `nexus-demo-` in its command line (end any that has), then delete `.demo/state.json`. |
 | `... did not become ready` | Read the log file it names (`.demo/logs/api.log`, `worker.log` or `web.log`). The start has already stopped what it started. |
+| `web did not become ready`, and `web.log` says `is not an allowed VITE_ variable` | A `.env` file in the repository folder has a `VITE_` line the web app does not know (section 3). Ask the developer who prepared the laptop to remove that line, or the whole `.env` file: the demo needs none. Then start again. |
 | A `FAIL` in `pnpm demo:check` | `integration health: DATOMS fixtures`: wait a minute and run the check again. `no project lists the site_layout module`: the content was not loaded; `pnpm demo:stop`, `pnpm demo:reset`, `pnpm demo:start`. Anything else: the log of that process. |
 | `demo:stop` says a pid "now belongs to another program" | The demo process had already ended and Windows gave its number to another program. Nothing was stopped; nothing more to do. |
 | A process that will not stop | Task Manager, Details, end the `node.exe` whose command line has `nexus-demo-`. |
@@ -182,6 +193,6 @@ The demo runs on the laptop: the API, the worker, the database and the web app k
 
 ## 15. For developers
 
-- The scripts: `scripts/demo/lib.mjs` (every safety rule, tested by `scripts/demo/lib.test.mjs`, `pnpm demo:test`), `start.mjs`, `check.mjs`, `stop.mjs`, `reset.mjs`.
+- The scripts: `scripts/demo/lib.mjs` (every safety rule, tested by `scripts/demo/lib.test.mjs`; the process control on real processes by `scripts/demo/process.test.mjs`; both `pnpm demo:test`), `start.mjs`, `check.mjs`, `stop.mjs`, `reset.mjs`.
 - The content: `apps/worker/test/demo/synthetic-demo-content.ts` (the made-up tree and readers, and one run of `runBimSourceSync` with `createBimSourceSyncSteps`) and its entry point `seed-demo.ts`. It lives in a test folder, so the lint rule, the images and the test-kit scan keep it out of every app (ADR 0020 decision 15). No setting or variable of the worker can name a synthetic source.
-- Tests: `apps/api/test/p2-24-demo-content-db.test.ts` (the content, then the read routes, on a throwaway database) and the CI job `demo` (`.github/workflows/ci.yml`: start, check, a second start refused, stop, nothing left running).
+- Tests: `apps/api/test/p2-24-demo-content-db.test.ts` (the content, then the read routes, on a throwaway database); the CI job `demo` (`.github/workflows/ci.yml`: start, check, a second start refused, stop, nothing left running, then reset, start, check and stop again, and the canaries: a reset naming `nexus` or `nexus_preview` exits 2 and both databases are still there); and the CI job `demo-windows` (`pnpm demo:test` on Windows, so the Windows paths of the process control run for real: pnpm through cmd.exe, `Get-CimInstance Win32_Process`, `taskkill`).

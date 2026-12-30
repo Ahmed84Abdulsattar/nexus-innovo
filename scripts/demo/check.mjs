@@ -17,11 +17,12 @@ import {
   isOurProcess,
   loadDemoConfig,
   readState,
+  secondsFromEnv,
   sleep,
   webOrigin,
 } from './lib.mjs';
 
-const WAIT_MS = Number(process.env.DEMO_CHECK_WAIT_SECONDS || 120) * 1000;
+const WAIT_MS = secondsFromEnv(process.env.DEMO_CHECK_WAIT_SECONDS, 120) * 1000;
 const results = [];
 
 function record(name, ok, reason) {
