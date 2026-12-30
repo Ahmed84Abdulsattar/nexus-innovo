@@ -9,16 +9,19 @@ import { fileURLToPath } from 'node:url';
  *   - `Log contains "…"` and `Log contains '…'`: a text. KQL `contains` IGNORES CASE, so `alertHits` does too
  *     (P2-26, Q740): a free field of lower-case hex would match a text written in upper case;
  *   - `Log matches regex @"…"`: a pattern, in a KQL verbatim string, where `""` stands for one `"` (P2-26, Nit-2);
- *   - `extract(@"…", N, Log)` (a verbatim pattern): it reads a part of a line a search above it in the same query
- *     has already chosen, so it chooses no line itself;
- *   - `Code in ("…", …)`: the codes a rule looks for (each is a text of the line too).
+ *   - `case(Log contains "…", "…", …)`: each searched text is a text too;
+ *   - `X in ("…", …)` on a column taken from the line (`Code in (…)`): each value is a text of the line too.
  *
- * IT FAILS CLOSED (P2-26, L-a of the P2-36a review and L1 of the P2-26 review). Every `Log` token of the queries,
- * outside a string, must be one of the three forms above, or `parseAlerts` throws. So `has`, `startswith`,
- * `contains_cs`, `!contains`, `==`, `=~`, `in`, `tolower(Log) contains`, `indexof(Log, …)`, `parse_json(Log).x`, a
- * `contains` text with a backslash escape or in a verbatim string, a pattern not in `@"…"` and an `extract` before
- * any search are all refused. So are the `search` and `find` operators and a `*` column (they search `Log` without
- * naming it). A new rule can therefore never search for a text the client timing checks do not know.
+ * IT IS AN ALLOWLIST OF PIPE STAGES (P2-26-b, L1-bis of the P2-26 re-check). The KQL, with the inside of every string
+ * blanked, is split on `|`, and every stage must have one of the shapes of `STAGE_SHAPES`, the shapes the rules of
+ * today use: the source table (first stage only), the `__SOURCE__` placeholder, `where Log contains … (or|and Log
+ * contains …)*`, `where Log matches regex @"…"`, `extend X = extract(@"…", N, Log), …` (also inside `tolong` or
+ * `todouble`, and only after a search stage of the same query), `extend X = case(Log contains …, …)`, `where X in
+ * (…)`, `where isnotempty(X)`, `where X > N (and …)*` and `summarize X = count() (by …)`. Any other stage throws, so a
+ * new rule can never search for a text the client timing checks do not know; so does, anywhere in a query, a `Log_…`
+ * column, a string that is exactly `Log` (`['Log']`, `["Log"]`, `column_ifexists("Log", …)`), `pack_all`,
+ * `column_ifexists` and any `*` (they reach `Log` without naming it). A new shape is added here and in the list of
+ * `client-timings-unit.test.ts` in the same change.
  */
 
 export interface AlertSearches {
@@ -30,6 +33,10 @@ export interface AlertSearches {
   texts: string[];
   /** The `matches regex` patterns, unescaped, as JavaScript patterns. */
   patterns: RegExp[];
+  /** The shape of every stage of each query, in order (the names of `STAGE_SHAPES`). */
+  stages: string[][];
+  /** How many `extract(@"…", N, Log)` the queries hold. */
+  extracts: number;
 }
 
 /** The text of `alerts.bicep`. */
@@ -53,19 +60,23 @@ export function alertQueries(bicep: string): string[] {
 /** KQL verbatim string: `""` is one `"`. */
 const unverbatim = (body: string): string => body.replace(/""/g, '"');
 
-/**
- * The KQL with the inside of every string literal replaced by `_` (same length, quotes kept), so a word inside a
- * text (`"Log in failed"`) is never read as KQL. Verbatim strings (`@"…"`, `@'…'`) double their quote to hold one;
- * other strings escape with a backslash.
- */
-export function blankStrings(kql: string): string {
-  let out = '';
+interface Literal {
+  start: number;
+  end: number;
+  body: string;
+  verbatim: boolean;
+}
+
+/** The string literals of a KQL text, and the text with the inside of each replaced by `_` (same length). */
+function scanStrings(kql: string): { code: string; literals: Literal[] } {
+  let code = '';
+  const literals: Literal[] = [];
   let i = 0;
   while (i < kql.length) {
     const c = kql[i] as string;
     const verbatim = c === '@' && (kql[i + 1] === '"' || kql[i + 1] === "'");
     if (!verbatim && c !== '"' && c !== "'") {
-      out += c;
+      code += c;
       i++;
       continue;
     }
@@ -81,69 +92,126 @@ export function blankStrings(kql: string): string {
       else if (kql[j] === quote) break;
       else j++;
     }
-    out += kql.slice(i, i + open) + '_'.repeat(j - i - open) + quote;
+    literals.push({ start: i, end: j + 1, body: kql.slice(i + open, j), verbatim });
+    code += kql.slice(i, i + open) + '_'.repeat(j - i - open) + quote;
     i = j + 1;
   }
-  return out;
+  return { code, literals };
 }
 
-/** The KQL operators that search every column, `Log` among them, without naming it. */
-const ALL_COLUMNS = /(^|\|)\s*(search|find)\b|\*\s*(?:!?\w+|[=!~<>]=?|=~|!~)\s*["'@(]/m;
+/**
+ * The KQL with the inside of every string literal replaced by `_` (same length, quotes kept), so a word inside a
+ * text (`"Log in failed"`) is never read as KQL. Verbatim strings (`@"…"`, `@'…'`) double their quote to hold one;
+ * other strings escape with a backslash.
+ */
+export function blankStrings(kql: string): string {
+  return scanStrings(kql).code;
+}
 
-/** Parses the searches of the alert rules, and throws on any use of `Log` it does not handle. */
+// The parts of a stage, on the blanked text with its spaces made regular.
+const STR = String.raw`(?:"_*"|'_*')`;
+const VERBATIM = String.raw`@(?:"_*"|'_*')`;
+const COLUMN = String.raw`(?!Log\b)[A-Za-z][A-Za-z0-9]*`;
+const NUMBER = String.raw`(?:\d+|__[A-Z0-9_]+__)`;
+const EXTRACT = String.raw`extract\(${VERBATIM}, \d+, Log\)`;
+const TAKEN = String.raw`(?:${EXTRACT}|(?:tolong|todouble)\(${EXTRACT}\))`;
+
+/** Every stage shape the alert rules may use, by name. The names are what `stages` lists. */
+export const STAGE_SHAPES: Record<string, RegExp> = {
+  'source table': /^ContainerAppConsoleLogs$/,
+  'source placeholder': /^where __SOURCE__$/,
+  'where Log contains': new RegExp(
+    String.raw`^where Log contains ${STR}(?: (?:or|and) Log contains ${STR})*$`,
+  ),
+  'where Log matches regex': /^where Log matches regex @"_*"$/,
+  'extend extract': new RegExp(
+    String.raw`^extend ${COLUMN} = ${TAKEN}(?:, ${COLUMN} = ${TAKEN})*$`,
+  ),
+  'extend case': new RegExp(
+    String.raw`^extend ${COLUMN} = case\(Log contains ${STR}, ${STR}(?:, Log contains ${STR}, ${STR})*, ${STR}\)$`,
+  ),
+  'where in': new RegExp(String.raw`^where ${COLUMN} in \(${STR}(?:, ${STR})*\)$`),
+  'where isnotempty': new RegExp(String.raw`^where isnotempty\(${COLUMN}\)$`),
+  'where compare': new RegExp(
+    String.raw`^where ${COLUMN} (?:>=|<=|>|<) ${NUMBER}(?: and ${COLUMN} (?:>=|<=|>|<) ${NUMBER})*$`,
+  ),
+  summarize: new RegExp(
+    String.raw`^summarize ${COLUMN} = count\(\)(?: by ${COLUMN}(?:, ${COLUMN})*)?$`,
+  ),
+};
+
+/** A stage with its spaces made regular: one space between words, none inside brackets, `, ` between items. */
+const tidy = (stage: string): string =>
+  stage
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\s*,\s*/g, ', ')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+\)/g, ')');
+
+/** Parses the searches of the alert rules, and throws on any stage or any use of `Log` it does not allow. */
 export function parseAlerts(bicep: string): AlertSearches {
   const queries = alertQueries(bicep);
   const operators: string[] = [];
-  const containsTexts: string[] = [];
+  const texts: string[] = [];
+  const codes: string[] = [];
   const patterns: RegExp[] = [];
+  const stages: string[][] = [];
+  let extracts = 0;
   const refuse = (what: string): never => {
     throw new Error(
       `alerts.bicep searches Log with a form the client timing checks do not parse: ${what}`,
     );
   };
+  const plainText = (literal: Literal): string => {
+    if (literal.verbatim || literal.body.includes('\\'))
+      refuse(`a text with an escape or in a verbatim string: ${literal.body}`);
+    return literal.body;
+  };
   for (const kql of queries) {
-    const code = blankStrings(kql);
-    const all = ALL_COLUMNS.exec(code);
-    if (all) refuse(kql.slice(all.index, all.index + 40).trim());
+    const { code, literals } = scanStrings(kql);
+    // What reaches Log without naming it the way a stage below does.
+    const reach = /\bLog_\w+|\bpack_all\b|\bcolumn_ifexists\b|\*/.exec(code);
+    if (reach) refuse(kql.slice(Math.max(0, reach.index - 10), reach.index + 30).trim());
+    const named = literals.find((l) => l.body.trim().toLowerCase() === 'log');
+    if (named) refuse(`a string that names the column: ${kql.slice(named.start, named.end)}`);
+    const kinds: string[] = [];
     let searched = false;
-    for (const token of code.matchAll(/\bLog\b/g)) {
-      const at = token.index;
-      const after = code.slice(at);
-      const contains = /^Log\s+contains\s+(["'])/.exec(after);
-      if (contains) {
-        const from = at + contains[0].length;
-        const body = kql.slice(from, from + code.slice(from).indexOf(contains[1] as string));
-        if (body.includes('\\')) refuse(`a contains text with an escape: ${body}`);
-        containsTexts.push(body);
-        operators.push('contains');
+    let from = 0;
+    for (const to of [...[...code.matchAll(/\|/g)].map((m) => m.index), code.length]) {
+      const stage = tidy(code.slice(from, to));
+      const own = literals.filter((l) => l.start >= from && l.end <= to);
+      from = to + 1;
+      if (stage === '' && kinds.length === 0) continue;
+      const kind = Object.keys(STAGE_SHAPES).find((name) => STAGE_SHAPES[name]!.test(stage));
+      if (kind === undefined) refuse(`a stage of no allowed shape: | ${stage}`);
+      if ((kind === 'source table') !== (kinds.length === 0))
+        refuse(`the source table is the first stage only: ${stage}`);
+      if (kind === 'where Log contains') {
+        for (const l of own) texts.push(plainText(l));
+        operators.push(...own.map(() => 'contains'));
         searched = true;
-        continue;
-      }
-      const matches = /^Log\s+matches\s+regex\s+@"/.exec(after);
-      if (matches) {
-        const from = at + matches[0].length;
-        let to = from;
-        while (code[to] === '_') to++;
-        patterns.push(new RegExp(unverbatim(kql.slice(from, to))));
+      } else if (kind === 'where Log matches regex') {
+        patterns.push(new RegExp(unverbatim(own[0]!.body)));
         operators.push('matches');
         searched = true;
-        continue;
+      } else if (kind === 'extend case') {
+        // case(Log contains A, a, Log contains B, b, …, default): the searched texts are A, B, …
+        const searchedTexts = own.filter((_, i) => i % 2 === 0 && i < own.length - 1);
+        for (const l of searchedTexts) texts.push(plainText(l));
+        operators.push(...searchedTexts.map(() => 'contains'));
+        // A case names lines and keeps every one: it is no search an extract may follow.
+      } else if (kind === 'extend extract') {
+        if (!searched) refuse(`an extract before any search of the query: ${stage}`);
+        extracts += (stage.match(/\bextract\(/g) ?? []).length;
+      } else if (kind === 'where in') {
+        for (const l of own) codes.push(plainText(l));
       }
-      const extract = /extract\(\s*@(["'])_*\1\s*,\s*\d+\s*,\s*$/.test(code.slice(0, at));
-      if (extract && /^Log\s*\)/.test(after) && searched) continue;
-      refuse(
-        kql
-          .slice(Math.max(0, at - 20), at + 30)
-          .replace(/\s+/g, ' ')
-          .trim(),
-      );
+      kinds.push(kind!);
     }
+    stages.push(kinds);
   }
-  const kql = queries.join('\n');
-  const codes = [...kql.matchAll(/\bCode in \(([^)]*)\)/g)].flatMap((m) =>
-    [...(m[1] as string).matchAll(/"([^"]+)"/g)].map((c) => c[1] as string),
-  );
-  return { queries, operators, texts: [...containsTexts, ...codes], patterns };
+  return { queries, operators, texts: [...texts, ...codes], patterns, stages, extracts };
 }
 
 /**
