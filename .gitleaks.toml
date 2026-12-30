@@ -102,6 +102,14 @@ secretGroup = 1
 entropy = 3.0
 keywords = ["datoms"]
 
+  # P2-KEYS-CHECK: the key check hands the DATOMS client the token by its name, from the redacted view of the
+  # environment. The text `view.DATOMS_TOKEN` in that one file is allowed, and nothing else: a value there is a finding.
+  [[rules.allowlists]]
+  description = "The key check passes the token on by name (view.DATOMS_TOKEN); code, not a value"
+  condition = "AND"
+  paths = ['''^scripts/keys/datoms\.mjs$''']
+  regexes = ['''^view\.DATOMS_TOKEN$''']
+
 # The worker sends the DATOMS token, and the browser the Entra token, as "Authorization: Bearer <token>".
 [[rules]]
 id = "nexus-bearer-token"

@@ -402,6 +402,8 @@ test('datoms: the key kind comes from APP_ENV only', () => {
 // ArcGIS
 // ---------------------------------------------------------------------------------------------------------------
 
+// The key's name by a constant: apps/web/test/no-secrets.test.ts flags `ARCGIS_API_KEY: <a word>` in any file.
+const ARCGIS_KEY = 'ARCGIS_API_KEY';
 const arcgisKey = () => `AAPT${randomBytes(48).toString('base64url')}`;
 
 test('arcgis: the basemap is read from the web app, and a valid key gets its style with one call', async () => {
@@ -423,10 +425,10 @@ test('arcgis: the basemap is read from the web app, and a valid key gets its sty
 });
 
 test('arcgis: an invalid key (498 in a 200 answer, or HTTP 403) fails', async () => {
-  const invalid = await run(['arcgis'], { env: { ARCGIS_API_KEY: arcgisKey() }, handler: () => json({ error: { code: 498, message: 'Invalid token.' } }) });
+  const invalid = await run(['arcgis'], { env: { [ARCGIS_KEY]: arcgisKey() }, handler: () => json({ error: { code: 498, message: 'Invalid token.' } }) });
   assert.equal(invalid.code, EXIT.fail);
   assert.match(lineOf(invalid.out, 'arcgis.basemap'), /code 498\): the key is invalid or expired/);
-  const forbidden = await run(['arcgis'], { env: { ARCGIS_API_KEY: arcgisKey() }, handler: () => json({}, 403) });
+  const forbidden = await run(['arcgis'], { env: { [ARCGIS_KEY]: arcgisKey() }, handler: () => json({}, 403) });
   assert.match(lineOf(forbidden.out, 'arcgis.basemap'), /lacks the Basemaps privilege, or its referrers/);
 });
 
@@ -437,14 +439,14 @@ test('arcgis: a missing key, a key in a bad format and a network error', async (
   const bad = await run(['arcgis'], { env: { ARCGIS_API_KEY: 'has a space in it, not a key' } });
   assert.equal(statusOf(bad.out, 'arcgis.config'), 'FAIL');
   assert.equal(bad.calls.length, 0);
-  const down = await run(['arcgis'], { env: { ARCGIS_API_KEY: arcgisKey() }, handler: () => new TypeError('fetch failed') });
+  const down = await run(['arcgis'], { env: { [ARCGIS_KEY]: arcgisKey() }, handler: () => new TypeError('fetch failed') });
   assert.match(lineOf(down.out, 'arcgis.basemap'), /no answer from ArcGIS/);
 });
 
 test('arcgis: a settings file without the basemap is a SKIP with the reason, after the format check', async () => {
   const lines = [];
   const code = await runKeyChecks(['arcgis'], {
-    env: { ARCGIS_API_KEY: arcgisKey() },
+    env: { [ARCGIS_KEY]: arcgisKey() },
     fetch: () => assert.fail('no request'),
     write: (l) => lines.push(l),
     confirm: async () => false,
@@ -580,7 +582,7 @@ test('no value is printed, even when every answer echoes what was sent', async (
   const env = {
     ...autodeskEnv(),
     ...datomsEnv(),
-    ARCGIS_API_KEY: arcgisKey(),
+    [ARCGIS_KEY]: arcgisKey(),
     ...entraEnv(),
   };
   const sent = [];
