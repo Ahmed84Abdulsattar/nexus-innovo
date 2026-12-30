@@ -50,6 +50,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('POST /v1/client-timings (P2
   /** What the caller is: the values that must never be written. */
   const callers = new Map<string, string[]>();
   const written: string[] = [];
+  /**
+   * The route's own limit (10 calls a minute per user) is a fixed window on Date.now(). Each test starts a minute
+   * later than the last, so it has a fresh window for every user; inside a test the clock runs as usual.
+   */
+  const realNow = Date.now.bind(Date);
+  let clockShift = 0;
 
   const send = (body: unknown, user = 'viewer', headers: Record<string, string> = {}) =>
     t.app.inject({
@@ -90,6 +96,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('POST /v1/client-timings (P2
 
   beforeEach(() => {
     written.length = 0;
+    clockShift += 61_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => realNow() + clockShift);
     for (const level of ['log', 'warn', 'error', 'debug', 'verbose'] as const) {
       vi.spyOn(Logger.prototype, level).mockImplementation((...parts: unknown[]) => {
         written.push(parts.map(String).join(' '));
