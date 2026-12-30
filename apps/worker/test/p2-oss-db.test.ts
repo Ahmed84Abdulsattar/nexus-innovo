@@ -174,8 +174,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(await versionsOf(key)).toEqual([
         { result: 'requested', state: null, retired: false, requested: true },
       ]);
+      // The model is known, but nothing is shown yet: no version is converted, so no building (model-sync waits).
       expect(await modelOf(key)).toEqual([
-        { name: 'Tower North.rvt', building: 'Tower North', current: 0, retired: false },
+        { name: 'Tower North.rvt', building: null, current: 0, retired: false },
       ]);
 
       // The next run sees the conversion finished: ready, read, shown. No second order.
@@ -312,7 +313,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           `SELECT name, project_id IS NOT NULL AS linked FROM bim.source_project ORDER BY name`,
         ),
       ).toEqual([
-        { name: 'JOB-A', linked: true },
+        // JOB-A has no key in the layout here, so it is no source project; JOB-ZZ is one, matching no Nexus project.
         { name: 'JOB-ZZ', linked: false },
       ]);
       expect(fake.jobs).toEqual([]);
