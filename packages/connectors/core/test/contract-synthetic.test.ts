@@ -634,7 +634,7 @@ describe('the synthetic, Autodesk-shaped model source', () => {
 
   it('the page keys are per kind of page: a project page has no completedFolders or incompleteReason (N-8)', async () => {
     expect([...MODEL_PROJECT_PAGE_KEYS].sort()).toEqual(
-      ['attempts', 'complete', 'invalidRows', 'last', 'projects'].sort(),
+      ['attempts', 'complete', 'hubsNotRead', 'invalidRows', 'last', 'projects'].sort(),
     );
     expect(MODEL_ITEM_PAGE_KEYS).toContain('completedFolders');
     expect(MODEL_ITEM_PAGE_KEYS).toContain('incompleteReason');
@@ -652,6 +652,56 @@ describe('the synthetic, Autodesk-shaped model source', () => {
     expect(
       modelItemPagesViolations([{ ...first, projects: [] } as never, ...itemPages.slice(1)]),
     ).toEqual(['page 0: unknown keys projects']);
+  });
+
+  it('a hub in a region the source does not know is not read, is named on the last page, and the list is not complete (P2-50c)', async () => {
+    const known = await drain(
+      new SyntheticModelSourceConnector({
+        fixture: AUTODESK_SHAPED_FIXTURE,
+        knownRegions: ['emea'],
+      }).listProjects(),
+    );
+    expect(known.at(-1)).toMatchObject({ complete: true });
+    expect(known.every((p) => p.hubsNotRead === undefined)).toBe(true);
+    const pages = await drain(
+      new SyntheticModelSourceConnector({
+        fixture: AUTODESK_SHAPED_FIXTURE,
+        knownRegions: ['US'],
+      }).listProjects(),
+    );
+    expect(modelProjectPagesViolations(pages)).toEqual([]);
+    expect(pages.flatMap((p) => p.projects)).toEqual([]);
+    expect(pages.at(-1)).toMatchObject({
+      last: true,
+      complete: false,
+      invalidRows: 0,
+      hubsNotRead: [
+        { externalId: AUTODESK_SHAPED_IDS.hub, name: 'Synthetic hub', reason: 'region_unknown' },
+      ],
+    });
+    // The checker refuses the shapes the contract rules out.
+    const last = pages.at(-1)!;
+    const hub = last.hubsNotRead![0]!;
+    const check = (page: object) =>
+      modelProjectPagesViolations([...pages.slice(0, -1), page as never]);
+    expect(check({ ...last, complete: true })).toContain(
+      `page ${pages.length - 1}: complete although a hub was not read`,
+    );
+    expect(check({ ...last, hubsNotRead: [] })).toContain(
+      `page ${pages.length - 1}: hubsNotRead is empty (leave it out)`,
+    );
+    expect(check({ ...last, hubsNotRead: [hub, hub] })).toContain(
+      `hub not read ${hub.externalId}: listed twice`,
+    );
+    expect(check({ ...last, hubsNotRead: [{ ...hub, reason: 'other' }] })).toContain(
+      `hub not read ${hub.externalId}: reason other`,
+    );
+    expect(
+      modelProjectPagesViolations([
+        { ...last, last: false, complete: false },
+        { ...last, hubsNotRead: undefined },
+      ] as never),
+    ).toContain('page 0: hubsNotRead before the last page');
   });
 
   it('a failing folder ends the walk with the error: nothing says complete, the finished folders are kept (S2)', async () => {

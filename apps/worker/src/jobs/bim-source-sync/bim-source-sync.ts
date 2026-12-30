@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type {
   RequestBudgetSnapshot,
+  SourceModelHubNotRead,
   SourceModelItem,
   SourceModelItemPage,
   SourceModelProject,
@@ -38,7 +39,9 @@ import type {
 } from './bim-source-steps.js';
 import {
   BimSourceStore,
+  HUBS_NOT_READ_MAX,
   type BimSourceCursor,
+  type BimSourceHubNotRead,
   type DueSourceProject,
   type StoredSourceItem,
   type StoredSourceProject,
@@ -159,6 +162,37 @@ export function isTransientSourceError(error: unknown): boolean {
     ['timeout', 'unreachable', 'server', 'rate_limited'].includes(code) ||
     /^(ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|EHOSTUNREACH|ENETUNREACH|UND_ERR_)/.test(code)
   );
+}
+
+/**
+ * The hubs of the last page of a project list (P2-50c): each one once, its id and name cut to what the cursor keeps,
+ * at most `HUBS_NOT_READ_MAX`. Only the fixed reason `region_unknown` exists today.
+ */
+export function hubsNotReadOf(
+  hubs: readonly SourceModelHubNotRead[] | undefined,
+): BimSourceHubNotRead[] {
+  const out: BimSourceHubNotRead[] = [];
+  const seen = new Set<string>();
+  for (const hub of hubs ?? []) {
+    if (out.length >= HUBS_NOT_READ_MAX) break;
+    if (!textWithin(hub.externalId, MAX_ID) || seen.has(hub.externalId)) continue;
+    seen.add(hub.externalId);
+    out.push({ id: hub.externalId, name: optionalText(hub.name, MAX_NAME) });
+  }
+  return out;
+}
+
+/**
+ * The `notShown[]` line of each hub not read: kind `source_hub`, reason `hub_region_unknown`, the hub's own name, or
+ * its id when it reports none, so the line always says which hub. No Nexus project: the hub's projects are not known.
+ */
+export function hubNotShownLines(hubs: readonly BimSourceHubNotRead[]): SyncNotShownItem[] {
+  return hubs.map((hub) => ({
+    kind: 'source_hub',
+    projectId: null,
+    name: hub.name ?? hub.id,
+    reason: 'hub_region_unknown',
+  }));
 }
 
 /**
@@ -319,6 +353,8 @@ export async function runBimSourceSync(
     let reachedLast = false;
     let complete = false;
     let invalid = 0;
+    /** The hubs the connector did not read, as its last page names them (P2-50c, Q692). */
+    let hubsNotRead: BimSourceHubNotRead[] = [];
     const onProjectPage = async (page: SourceModelProjectPage): Promise<void> => {
       details.calls += page.attempts;
       invalid += page.invalidRows;
@@ -400,6 +436,7 @@ export async function runBimSourceSync(
       if (page.last) {
         reachedLast = true;
         complete = page.complete;
+        hubsNotRead = hubsNotReadOf(page.hubsNotRead);
       }
     };
     await readPages(
@@ -414,6 +451,9 @@ export async function runBimSourceSync(
       return;
     }
     cursor.projectsListedAt = startedAt.toISOString();
+    // The list is read once a day: what it says of the hubs it could not read is kept for the runs in between.
+    if (hubsNotRead.length > 0) cursor.hubsNotRead = hubsNotRead;
+    else delete cursor.hubsNotRead;
     details.projects.listed = true;
     details.projects.complete = complete && invalid === 0;
     if (!details.projects.complete) {
@@ -934,6 +974,9 @@ export async function runBimSourceSync(
     ...unique.filter((w) => w.code !== 'source_project_ambiguous'),
     ...unique.filter((w) => w.code === 'source_project_ambiguous'),
   ].slice(0, 30);
+  // The hubs the last project list could not read (P2-50c, Q692): part of the full current list, so they are in
+  // every run that makes one. A run whose steps made no list (cut, failed) adds none: the list before it holds.
+  if (notShown && cursor.hubsNotRead) notShown.push(...hubNotShownLines(cursor.hubsNotRead));
   if (notShown) {
     const sorted = sortNotShown(notShown);
     details.notShown = sorted.slice(0, SYNC_NOT_SHOWN_MAX);

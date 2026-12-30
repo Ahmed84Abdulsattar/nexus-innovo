@@ -293,3 +293,38 @@ export const integrationHealthSchema = z.object({
   linkTodos: z.array(linkTodoCountSchema),
 });
 export type IntegrationHealth = z.infer<typeof integrationHealthSchema>;
+
+// ---- GET /v1/admin/integrations/sources (P2-50c, Q691) ----
+
+/** Most characters of `core.source_system.name` in the source list (the rows come from migrations; all are short). */
+export const INTEGRATION_SOURCE_NAME_MAX = 200;
+
+/**
+ * The newest run of the jobs the health answer lists for one source (`INTEGRATION_HEALTH_JOBS`), by `started_at`,
+ * whatever its status. The status is the stored one, never a yes or no worked out from it (Q691). For `datoms` the
+ * jobs include Nexus's own `rollup` and `maintenance`, as in the health answer, so `job` says which one it was.
+ */
+export const integrationSourceLastRunSchema = z.object({
+  job: syncRunJobSchema,
+  status: syncRunStatusSchema,
+  startedAt: z.iso.datetime(),
+});
+export type IntegrationSourceLastRun = z.infer<typeof integrationSourceLastRunSchema>;
+
+/**
+ * One source system Nexus knows (`core.source_system`), enabled or not, as the health route takes it (Q670): its
+ * code, its name, whether it is enabled, the jobs its health answer lists (none for a source with no entry in
+ * `INTEGRATION_HEALTH_JOBS`) and its newest run (null when none of those jobs ever ran).
+ */
+export const integrationSourceSchema = z.object({
+  sourceSystem: z.string().max(100),
+  sourceName: z.string().max(INTEGRATION_SOURCE_NAME_MAX),
+  enabled: z.boolean(),
+  jobs: z.array(syncRunJobSchema),
+  lastRun: orNull(integrationSourceLastRunSchema),
+});
+export type IntegrationSource = z.infer<typeof integrationSourceSchema>;
+
+/** Every source system, by code. */
+export const integrationSourceListSchema = z.object({ items: z.array(integrationSourceSchema) });
+export type IntegrationSourceList = z.infer<typeof integrationSourceListSchema>;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type {
   ModelSourceConnector,
+  SourceModelHubNotRead,
   SourceModelItem,
   SourceModelItemPage,
   SourceModelProject,
@@ -59,7 +60,15 @@ export const MODEL_PROJECT_PAGE_KEYS = [
   'complete',
   'invalidRows',
   'attempts',
+  // P2-50c (Q692): the hubs that were not read, on the last page only.
+  'hubsNotRead',
 ] as const satisfies readonly (keyof SourceModelProjectPage)[];
+/** A hub that was not read (P2-50c). */
+export const MODEL_HUB_NOT_READ_KEYS = [
+  'externalId',
+  'name',
+  'reason',
+] as const satisfies readonly (keyof SourceModelHubNotRead)[];
 /** A page of a folder walk. */
 export const MODEL_ITEM_PAGE_KEYS = [
   'items',
@@ -112,6 +121,29 @@ function pageViolations(
 
 export function modelProjectPagesViolations(pages: readonly SourceModelProjectPage[]): string[] {
   const out = pageViolations(pages, MODEL_PROJECT_PAGE_KEYS);
+  // The hubs that were not read (P2-50c): on the last page only, each with an id and a fixed reason, never empty, and
+  // a list with one is not complete.
+  pages.forEach((page, index) => {
+    const hubs = page.hubsNotRead;
+    if (hubs === undefined) return;
+    if (index !== pages.length - 1) out.push(`page ${index}: hubsNotRead before the last page`);
+    if (!Array.isArray(hubs) || hubs.length === 0) {
+      out.push(`page ${index}: hubsNotRead is empty (leave it out)`);
+      return;
+    }
+    if (page.complete) out.push(`page ${index}: complete although a hub was not read`);
+    const hubIds = new Set<string>();
+    for (const hub of hubs) {
+      const where = `hub not read ${String(hub.externalId)}`;
+      const extra = extraKeys(hub, MODEL_HUB_NOT_READ_KEYS);
+      if (extra.length > 0) out.push(`${where}: unknown keys ${extra.join(', ')}`);
+      if (!isText(hub.externalId)) out.push(`${where}: externalId is empty`);
+      if (hubIds.has(hub.externalId)) out.push(`${where}: listed twice`);
+      hubIds.add(hub.externalId);
+      if (hub.name !== undefined && !isText(hub.name)) out.push(`${where}: name is empty`);
+      if (hub.reason !== 'region_unknown') out.push(`${where}: reason ${String(hub.reason)}`);
+    }
+  });
   const seen = new Set<string>();
   for (const project of pages.flatMap((p) => p.projects)) {
     const where = `project ${String(project.externalId)}`;

@@ -1069,6 +1069,65 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
     expect((await versions(m.file)).map((v) => v.status)).toEqual(['ready']);
   });
 
+  it('P2-50c (Q692): a hub in a region the connector does not know is a counted source_hub line at every run, until it is read', async () => {
+    const m = await linked();
+    tree.setDetail(newest(m.file), tower());
+    // The connector knows other regions only: the tree's hub (EMEA) is not read, so none of its projects is listed.
+    connector = new SyntheticModelSourceConnector({
+      fixture: tree.fixture,
+      sourceSystem: SOURCE,
+      knownRegions: ['US'],
+    });
+    const hubLine: SyncNotShownItem = {
+      kind: 'source_hub',
+      projectId: null,
+      name: 'Synthetic tree hub',
+      reason: 'hub_region_unknown',
+    };
+    const first = await run();
+    expect(first.details.notShown).toEqual([hubLine]);
+    expect(first.details).toMatchObject({ notShownCount: 1, notShownTruncated: false });
+    // Not complete, so nothing is retired; no invalid row is counted for it.
+    expect(first.details.projects).toMatchObject({ listed: true, complete: false, seen: 0 });
+    expect(first.details.warnings).toContainEqual({ code: 'projects_incomplete' });
+    expect(first.details.warnings).not.toContainEqual(
+      expect.objectContaining({ code: 'invalid_rows' }),
+    );
+    expect(await models()).toEqual([]);
+    // The stored run is the shared typed shape, with the new kind and reason.
+    const stored = await rows<{ details: unknown }>(
+      `SELECT details FROM integration.sync_run ORDER BY id DESC LIMIT 1`,
+    );
+    expect(syncRunDetailsSchema.parse(stored[0]!.details)).toMatchObject({
+      notShown: [hubLine],
+    });
+
+    // The project list is read once a day: the run in between does not read it, and still names the hub.
+    nextTick();
+    const between = await run();
+    expect(between.details.projects.listed).toBe(false);
+    expect(between.details.notShown).toEqual([hubLine]);
+
+    // The connector knows the region now: the next list reads the hub, the line goes and the model shows.
+    connector = new SyntheticModelSourceConnector({
+      fixture: tree.fixture,
+      sourceSystem: SOURCE,
+      knownRegions: ['US', 'EMEA'],
+    });
+    nextDay();
+    const read = await run();
+    expect(read.details.projects).toMatchObject({ listed: true, complete: true });
+    expect(read.details.notShown).not.toContainEqual(
+      expect.objectContaining({ kind: 'source_hub' }),
+    );
+    expect((await models()).map((x) => x.name)).toEqual(['Tower.rvt']);
+    expect(
+      await rows(
+        `SELECT value ? 'hubsNotRead' AS kept FROM integration.cursor WHERE job = 'bim_source_sync'`,
+      ),
+    ).toEqual([{ kept: false }]);
+  });
+
   it('M3 (Q609): a source project that now feeds another Nexus project: its model stays in the first, and the second says model_in_other_project', async () => {
     const m = await linked();
     tree.setDetail(newest(m.file), tower());

@@ -21,6 +21,8 @@ const BUILT: readonly string[] = [
   '/v1/projects/{projectId}/zones',
   // P2-38: the viewer token. A POST; the plan's 200 is "one of two forms", and both are in the built answer.
   '/v1/projects/{projectId}/models/{modelId}/access',
+  // P2-50c: the source list for the health screen (Q691).
+  '/v1/admin/integrations/sources',
 ];
 /** In the plan, not built yet, on purpose. A path here must NOT be in openapi.json; the task that builds it moves it. */
 const NOT_BUILT_YET: readonly string[] = [

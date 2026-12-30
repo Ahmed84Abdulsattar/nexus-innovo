@@ -6,6 +6,7 @@ import {
   BUDGET_WINDOWS,
   HEALTH_NOT_SHOWN_DETAILS_MAX_CHARS,
   INTEGRATION_HEALTH_DEFAULT_SOURCE,
+  INTEGRATION_SOURCE_NAME_MAX,
   LINK_TODO_KINDS,
   RUN_DETAILS_MAX_CHARS,
   integrationHealthJobsOf,
@@ -17,6 +18,7 @@ import {
   type BudgetWindow,
   type IntegrationHealth,
   type IntegrationRun,
+  type IntegrationSource,
   type JobHealth,
   type NotShownRun,
   type SyncRunJob,
@@ -73,6 +75,8 @@ export const ADMIN_INTEGRATIONS_REPOSITORY = Symbol('ADMIN_INTEGRATIONS_REPOSITO
 export interface AdminIntegrationsRepository {
   /** The health of one source system; null when `core.source_system` has no such code (P2-50b). */
   health(sourceSystem: string): Promise<IntegrationHealth | null>;
+  /** Every code of `core.source_system`, enabled or not, by code, with its health jobs and newest run (P2-50c). */
+  sources(): Promise<IntegrationSource[]>;
   runs(
     filters: RunFilters,
     limit: number,
@@ -222,6 +226,33 @@ export function notShownRunOf(
   };
 }
 
+/** The newest run of one (source, job) pair, as the source list reads it. */
+export interface SourceJobRunRow {
+  owner: string;
+  job: string;
+  status: string;
+  started_at: Date;
+  /** integration.sync_run.id (bigint) as text. */
+  id: string;
+}
+
+/**
+ * The newest run of each source over its jobs (P2-50c): by `started_at`, then by id, the same order as every
+ * "newest" read of this file (`started_at DESC, id DESC`). The id is a bigint as text, so a longer one is larger.
+ */
+export function newestRunPerSource(rows: readonly SourceJobRunRow[]): Map<string, SourceJobRunRow> {
+  const later = (a: SourceJobRunRow, b: SourceJobRunRow): number =>
+    a.started_at.getTime() - b.started_at.getTime() ||
+    a.id.length - b.id.length ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const out = new Map<string, SourceJobRunRow>();
+  for (const row of rows) {
+    const seen = out.get(row.owner);
+    if (seen === undefined || later(row, seen) > 0) out.set(row.owner, row);
+  }
+  return out;
+}
+
 const RUN_COLUMNS = sql`r.id::text AS id, r.job, r.status, r.started_at, r.finished_at,
   (extract(epoch FROM (r.finished_at - r.started_at)) * 1000)::float8 AS duration_ms,
   r.items_read, r.items_written, r.api_calls, r.credits_used::text AS credits_used, r.lag_seconds,
@@ -269,6 +300,63 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
       });
     this.inflight.set(sourceSystem, flight);
     return flight;
+  }
+
+  /**
+   * The source list (P2-50c, Q691): two statements in one read-only transaction. The sources table holds a handful
+   * of rows; the newest run is one index probe per (source, job) pair of `INTEGRATION_HEALTH_JOBS`
+   * (`sync_run_job_time_idx`), the same probe as the health answer's `lastRun`. Not cached: it is that small.
+   */
+  async sources(): Promise<IntegrationSource[]> {
+    return this.db
+      .transaction()
+      .setAccessMode('read only')
+      .execute(async (trx) => {
+        await sql`SET LOCAL statement_timeout = '5s'`.execute(trx);
+        const systems = await sql<{ code: string; name: string; enabled: boolean }>`
+          SELECT code, name, enabled FROM core.source_system ORDER BY code COLLATE "C"`.execute(
+          trx,
+        );
+        const owners: string[] = [];
+        const jobs: string[] = [];
+        const srcs: string[] = [];
+        for (const { code } of systems.rows) {
+          for (const job of integrationHealthJobsOf(code)) {
+            owners.push(code);
+            jobs.push(job);
+            srcs.push(sourceOf(job));
+          }
+        }
+        const newest =
+          owners.length === 0
+            ? { rows: [] as SourceJobRunRow[] }
+            : await sql<SourceJobRunRow>`
+          SELECT j.owner, j.job, r.status, r.started_at, r.id::text AS id
+          FROM unnest(${owners}::text[], ${jobs}::text[], ${srcs}::text[]) AS j(owner, job, src)
+          JOIN LATERAL (
+            SELECT s.status, s.started_at, s.id FROM integration.sync_run s
+            WHERE s.source_system = j.src AND s.job = j.job
+            ORDER BY s.started_at DESC, s.id DESC LIMIT 1
+          ) r ON true`.execute(trx);
+        const lastOf = newestRunPerSource(newest.rows);
+        return systems.rows.map((row) => {
+          const last = lastOf.get(row.code);
+          return {
+            sourceSystem: row.code,
+            sourceName: clean(row.name, INTEGRATION_SOURCE_NAME_MAX),
+            enabled: row.enabled,
+            jobs: [...integrationHealthJobsOf(row.code)],
+            lastRun:
+              last === undefined
+                ? null
+                : {
+                    job: last.job as SyncRunJob,
+                    status: last.status as SyncRunStatus,
+                    startedAt: last.started_at.toISOString(),
+                  },
+          };
+        });
+      });
   }
 
   private async readHealth(sourceSystem: string): Promise<IntegrationHealth | null> {
