@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Nexus API, phase 2 additions (proposal)
   version: 0.2.0-proposal
-  summary: Every new or changed endpoint of phase 2. Not built yet.
+  summary: Every new or changed endpoint of phase 2. Built routes are in apps/api/openapi.json; the rest is planned.
   description: |
     Status: proposal, 2026-12-22, revised after the Autodesk API research and the plan review. Nexus covers all
     Innovo projects: nothing here names a project, and every example value is made up. Read with docs/proposals/phase2/05-architecture.md (section 12 is the guide for
@@ -214,8 +214,8 @@ paths:
       x-permission: project.read
       x-scope: project
       description: |
-        The project header, the modules list and one small summary per listed module. In the header, `latitude`,
-        `longitude` and `equipmentCount` are optional. A summary that fails has
+        The project header, the modules list and one small summary per listed module. In the header, `type`,
+        `districtId`, `latitude`, `longitude` and `equipmentCount` are optional. A summary that fails has
         `state: "error"` and the others still answer. No summary holds a computed total, ratio or score.
         The newest events stay on `GET /v1/events?projectId=` (phase 1). `Cache-Control: no-store`.
       parameters:
@@ -1953,7 +1953,7 @@ components:
             type: object
             required: [label, value]
             properties:
-              label: { type: string, description: 'A label from the data (a status, a company), as reported.' }
+              label: { type: string, description: 'A label from the data (a status, a company), as reported. The site layout box names what it counted (buildings, levels, zones; Q710).' }
               value: { type: [integer, 'null'] }
     ProjectOverview:
       type: object
@@ -1964,6 +1964,9 @@ components:
             - $ref: '#/components/schemas/ProjectListItemPhase1'
             - $ref: '#/components/schemas/ProjectLiveFields'
             - type: object
+              # The fields of the example are required (Q370); `type`, `districtId`, `latitude`, `longitude` and
+              # `equipmentCount` are optional, and the API sends them as stored (Q710).
+              required: [id, name, code, state, district, emirate, clientName, consultantName, managerName]
               properties:
                 district: { type: [string, 'null'] }
                 emirate: { type: [string, 'null'] }

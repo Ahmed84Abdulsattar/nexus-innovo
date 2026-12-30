@@ -5,6 +5,7 @@ import { sql, type RawBuilder } from 'kysely';
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { withProjectScope } from '../../common/auth/project-scope.js';
 import { DB } from '../../common/db/database.module.js';
+import { CURRENT_VERSION_DELIVERIES, CURRENT_VERSION_STATUS } from '../bim/current-version.js';
 import { loadLiveSettings } from '../project-summary/live-settings.js';
 import { parseFeeds, type ModuleFeed } from './freshness.js';
 
@@ -83,12 +84,30 @@ export interface ProjectAssetCounts {
   energy: AssetCounts;
 }
 
+/**
+ * What the site layout box counts (P2-INTEG-A, Q710): the rows the site layout routes list for the project now,
+ * each by the same rule as its route, so a box and its tab never disagree.
+ */
+export interface SiteLayoutCounts {
+  /** Live models with a current version: the items of `GET …/models`. */
+  models: number;
+  /** Live buildings: the items of `GET …/buildings`. */
+  buildings: number;
+  /** Live levels of live buildings: the levels of `GET …/buildings`. */
+  levels: number;
+  /** Live zones with no level, or on a live level of a live building: the items of `GET …/zones` (Q538). */
+  zones: number;
+}
+
 /** The project fields of the overview header, as stored (the service clips the text). */
 export interface OverviewHeaderRow {
   id: string;
   name: string;
   code: string | null;
   state: string;
+  /** `core.project.project_type` as stored. */
+  type: string | null;
+  districtId: string | null;
   district: string | null;
   emirate: string | null;
   clientName: string | null;
@@ -125,6 +144,11 @@ export interface ModulesRepository {
    * figure are about the same assets.
    */
   assetCounts(access: AccessContext, projectId: string): Promise<ProjectAssetCounts>;
+  /**
+   * The counts of the site layout box, in ONE statement (Q710). All zero when the project is out of the caller's
+   * scope: the overview has already answered 404 for such a project, and this is the second line.
+   */
+  siteLayoutCounts(access: AccessContext, projectId: string): Promise<SiteLayoutCounts>;
 }
 
 const num = (value: string | null): number | null => (value === null ? null : Number(value));
@@ -166,6 +190,8 @@ export class PostgresModulesRepository implements ModulesRepository {
         'p.name',
         'p.code',
         'p.state',
+        'p.project_type',
+        'p.district_id',
         'd.name as district_name',
         'd.emirate',
         'p.client_name',
@@ -189,6 +215,8 @@ export class PostgresModulesRepository implements ModulesRepository {
         name: r.name,
         code: r.code,
         state: r.state,
+        type: r.project_type,
+        districtId: r.district_id,
         district: r.district_name,
         emirate: r.emirate,
         clientName: r.client_name,
@@ -232,5 +260,48 @@ export class PostgresModulesRepository implements ModulesRepository {
       return { total, byStatus: [...byLabel].map(([label, count]) => ({ label, count })) };
     };
     return { equipment: counts(() => true), energy: counts((r) => r.is_energy) };
+  }
+
+  async siteLayoutCounts(access: AccessContext, projectId: string): Promise<SiteLayoutCounts> {
+    // One statement: the project row through withProjectScope, and one count per kind of row below it, each by
+    // the rule of its own route (models.repository.ts, buildings.repository.ts, zones.repository.ts).
+    const row = await withProjectScope(
+      this.db
+        .selectFrom('core.project as p')
+        .where('p.id', '=', projectId)
+        .where('p.retired_at', 'is', null),
+      access,
+      'p.id',
+    )
+      .select([
+        sql<number>`(
+          SELECT count(*)::int FROM bim.model m
+           WHERE m.project_id = p.id AND m.retired_at IS NULL
+             AND EXISTS (SELECT 1 FROM bim.model_version v
+                          WHERE v.model_id = m.id AND v.status = ${CURRENT_VERSION_STATUS}
+                            AND v.delivery = ANY (${CURRENT_VERSION_DELIVERIES}::text[])))`.as(
+          'models',
+        ),
+        sql<number>`(
+          SELECT count(*)::int FROM core.building b
+           WHERE b.project_id = p.id AND b.retired_at IS NULL)`.as('buildings'),
+        sql<number>`(
+          SELECT count(*)::int FROM core.level l
+            JOIN core.building b ON b.id = l.building_id
+           WHERE b.project_id = p.id AND b.retired_at IS NULL AND l.retired_at IS NULL)`.as(
+          'levels',
+        ),
+        sql<number>`(
+          SELECT count(*)::int FROM core.zone z
+            LEFT JOIN core.level l ON l.id = z.level_id AND l.retired_at IS NULL
+            LEFT JOIN core.building b
+                   ON b.id = l.building_id AND b.project_id = z.project_id AND b.retired_at IS NULL
+           WHERE z.project_id = p.id AND z.retired_at IS NULL
+             AND (z.level_id IS NULL OR b.id IS NOT NULL))`.as('zones'),
+      ])
+      .executeTakeFirst();
+    return row
+      ? { models: row.models, buildings: row.buildings, levels: row.levels, zones: row.zones }
+      : { models: 0, buildings: 0, levels: 0, zones: 0 };
   }
 }

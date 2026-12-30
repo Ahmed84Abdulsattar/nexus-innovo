@@ -286,6 +286,23 @@ describe('loadConfig', () => {
     });
   });
 
+  it('AUTODESK_VIEWER_TOKEN_CHOICE: blank is the default, a choice on the list is kept, a typo stops the start (Q711)', () => {
+    expect(loadConfig({ ...TEST_ENV }).autodesk.viewerTokenChoice).toBeUndefined();
+    expect(
+      loadConfig({ ...TEST_ENV, AUTODESK_VIEWER_TOKEN_CHOICE: '  ' }).autodesk.viewerTokenChoice,
+    ).toBeUndefined();
+    expect(
+      loadConfig({ ...TEST_ENV, AUTODESK_VIEWER_TOKEN_CHOICE: ' service_account_one_file ' })
+        .autodesk.viewerTokenChoice,
+    ).toBe('service_account_one_file');
+    for (const typo of ['service_account_viewable', 'SERVICE_ACCOUNT_VIEWABLES', 'data:write']) {
+      expect(() => loadConfig({ ...TEST_ENV, AUTODESK_VIEWER_TOKEN_CHOICE: typo })).toThrow(
+        /AUTODESK_VIEWER_TOKEN_CHOICE/,
+      );
+    }
+    expect(loadConfig({ ...TEST_ENV }).autodesk.appEnv).toBe('local');
+  });
+
   it('defaults AUTH_MODE to entra', () => {
     const env: Record<string, string> = { ...TEST_ENV };
     delete env['AUTH_MODE'];

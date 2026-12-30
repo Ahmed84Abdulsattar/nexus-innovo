@@ -19,6 +19,20 @@ const problemResponse = (description: string): Record<string, unknown> => ({
   content: { [PROBLEM_JSON]: { schema: PROBLEM_REF } },
 });
 
+/** The headers of the 200 of a `@ConditionalGet()` route (docs/10 "Kept answers"). */
+const KEPT_ANSWER_HEADERS = {
+  ETag: {
+    description:
+      'A strong tag of the bytes of this answer. Send it back in `If-None-Match` to get 304 while it is unchanged.',
+    schema: { type: 'string' },
+  },
+  'Cache-Control': {
+    description:
+      '`private, no-cache`: keep the answer for this user only, and ask before every use.',
+    schema: { type: 'string' },
+  },
+} as const;
+
 const HTTP_METHODS = ['get', 'put', 'post', 'delete', 'patch', 'options', 'head'];
 
 /**
@@ -27,6 +41,9 @@ const HTTP_METHODS = ['get', 'put', 'post', 'delete', 'patch', 'options', 'head'
  * - 401 and 403 on every route that needs a token (it has the bearer `security` requirement);
  * - 404 on every route with a path parameter (unknown id, or out of the caller's project scope);
  * - 422 on every route that takes a body or query parameters.
+ * And the headers of a kept answer on the 200 of every route that has the 304 of `@ConditionalGet()`
+ * (common/http/conditional-get.ts): `ETag` and `Cache-Control`. They are added here, and not by the decorator,
+ * because a second `@ApiResponse({ status: 200 })` would replace the answer's schema that `@ZodResponse` set.
  */
 export function buildOpenApiDocument(app: INestApplication): OpenAPIObject {
   const config = new DocumentBuilder()
@@ -61,6 +78,10 @@ export function buildOpenApiDocument(app: INestApplication): OpenAPIObject {
         operation.requestBody !== undefined ||
         operation.parameters?.some((p) => 'in' in p && p.in === 'query');
       if (takesInput) add('422', 'Validation failed; see `errors`.');
+      const ok = responses['200'];
+      if (responses['304'] !== undefined && ok !== undefined && !('$ref' in ok)) {
+        ok.headers = { ...ok.headers, ...KEPT_ANSWER_HEADERS };
+      }
     }
   }
   return document;

@@ -117,10 +117,18 @@ GRANT UPDATE (name, emirate) ON core.district TO nexus_api;
 -- session writes only rows whose source_system is 'bim' and places them only in a building of the model, and an API
 -- session never writes one (defence in depth: the API has no grant). For every session, a zone on a level is in the
 -- project of that level's building (SQLSTATE 23514).
+-- Who writes what (P2-INTEG-A, Q712; comments only). The model sync (P2-50) inserts id, project_id, name, source_system
+-- and external_id, and updates name and retired_at. RESERVED, written by no code yet: the INSERT of `code` (no task
+-- has a source for it; the model sync leaves it NULL) and of `bim_ref` (route A1, P2-21, when a scene layer is
+-- published), and the UPDATE of `bim_ref` (P2-21). The UPDATE of the shape columns (footprint to
+-- shape_source_version_id) is for P2-48b (shape fill); until it is built they stay NULL and the API answers
+-- `not_read_yet` (P2-48a).
 GRANT INSERT (id, project_id, name, code, bim_ref, source_system, external_id) ON core.building TO nexus_worker;
 GRANT UPDATE (name, bim_ref, retired_at, footprint, footprint_source, footprint_kind, footprint_missing_reason,
               base_elevation_m, height_m, shape_updated_at, shape_source_version_id) ON core.building TO nexus_worker;
 -- model_level_guid (migration 0032): the level's unique id inside its model. Worker only; the API reads it.
+-- RESERVED (Q712): `bim_ref` (INSERT and UPDATE) is written by no code yet; route A1 (P2-21) is the task that stores a
+-- level's `arcgisLevelValue` there, which the buildings route already reads. The model sync (P2-50) writes the rest.
 GRANT INSERT (id, building_id, name, elevation_m, sort_order, bim_ref, source_system, external_id, height_m, elevation_source,
               model_level_guid)
   ON core.level TO nexus_worker;
@@ -346,6 +354,9 @@ GRANT INSERT (id, source_project_id, external_id, parent_id, kind, name, path, f
 GRANT UPDATE (parent_id, name, path, file_type, latest_version_no, tracked, walk_seen_at, walk_listed_at, missed_reads,
               retired_at, model_sync_failed_at)
   ON bim.source_item TO nexus_worker;
+-- RESERVED (Q712): the INSERT of `derivative_state` is written by no code yet. The catalogue sync (P2-28) inserts a
+-- version without it, and the levels and plans step (P2-39) sets it by UPDATE when it reads the version. The INSERT
+-- is for the wiring of the real connector (Q527) if its version list reports the state with the version.
 GRANT INSERT (id, source_item_id, external_id, version_no, source_created_at, size_bytes, authoring_version,
               has_derivative, derivative_state)
   ON bim.source_version TO nexus_worker;

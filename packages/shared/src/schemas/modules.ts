@@ -175,7 +175,10 @@ export const moduleSummarySchema = z.object({
   lines: z
     .array(
       z.object({
-        /** A label from the data (a status, a company), as reported. */
+        /**
+         * A label from the data (a status, a company), as reported. The site layout box is the one exception: its
+         * lines name what was counted (`buildings`, `levels`, `zones`), like the `assets` of a headline (Q710).
+         */
         label: z.string(),
         value: orNull(z.number().int()),
       }),
@@ -187,7 +190,8 @@ export type ModuleSummary = z.infer<typeof moduleSummarySchema>;
 
 /**
  * The project header of the overview. The fields the contract's example carries are required; the other phase 1
- * item fields it names (`latitude`, `longitude`, `equipmentCount`) are optional (Q370).
+ * item fields it names (`type`, `districtId`, `latitude`, `longitude`, `equipmentCount`) are optional (Q370). The
+ * API sends them all, read as stored (`type` and `districtId` since P2-INTEG-A, Q710).
  */
 export const projectOverviewHeaderSchema = projectDetailSchema
   .pick({
@@ -206,8 +210,9 @@ export const projectOverviewHeaderSchema = projectDetailSchema
     managerName: orNull(boundedText),
   })
   .extend(
-    projectItemSchema.pick({ latitude: true, longitude: true, equipmentCount: true }).partial()
-      .shape,
+    projectItemSchema
+      .pick({ type: true, districtId: true, latitude: true, longitude: true, equipmentCount: true })
+      .partial().shape,
   )
   .extend(projectLiveFieldsSchema.shape);
 export type ProjectOverviewHeader = z.infer<typeof projectOverviewHeaderSchema>;
