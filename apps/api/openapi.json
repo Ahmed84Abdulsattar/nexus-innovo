@@ -2474,6 +2474,53 @@
         ]
       }
     },
+    "/v1/admin/integrations/sources": {
+      "get": {
+        "operationId": "listIntegrationSources",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The source systems, by code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationSourceListDto_Output"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or invalid token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Valid token, but missing the access_as_user scope or the required permission.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "entra": []
+          }
+        ],
+        "summary": "The source systems Nexus knows, for the health screen (admin).",
+        "tags": [
+          "admin-integrations"
+        ]
+      }
+    },
     "/v1/admin/integrations/runs": {
       "get": {
         "operationId": "AdminIntegrationsController_runs",
@@ -11355,6 +11402,7 @@
                                       "kind": {
                                         "type": "string",
                                         "enum": [
+                                          "source_hub",
                                           "source_project",
                                           "model_file",
                                           "model_version",
@@ -11389,6 +11437,7 @@
                                       "reason": {
                                         "type": "string",
                                         "enum": [
+                                          "hub_region_unknown",
                                           "no_project_code_match",
                                           "several_project_code_matches",
                                           "viewable_not_finished",
@@ -11687,6 +11736,7 @@
                               "kind": {
                                 "type": "string",
                                 "enum": [
+                                  "source_hub",
                                   "source_project",
                                   "model_file",
                                   "model_version",
@@ -11721,6 +11771,7 @@
                               "reason": {
                                 "type": "string",
                                 "enum": [
+                                  "hub_region_unknown",
                                   "no_project_code_match",
                                   "several_project_code_matches",
                                   "viewable_not_finished",
@@ -12008,6 +12059,102 @@
         ],
         "additionalProperties": false
       },
+      "IntegrationSourceListDto_Output": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "sourceSystem": {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                "sourceName": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "jobs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "catalogue_sync",
+                      "asset_state",
+                      "live_poll",
+                      "rollup",
+                      "maintenance",
+                      "events_sync",
+                      "bim_source_sync"
+                    ]
+                  }
+                },
+                "lastRun": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "job": {
+                          "type": "string",
+                          "enum": [
+                            "catalogue_sync",
+                            "asset_state",
+                            "live_poll",
+                            "rollup",
+                            "maintenance",
+                            "events_sync",
+                            "bim_source_sync"
+                          ]
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "running",
+                            "ok",
+                            "partial",
+                            "failed",
+                            "skipped"
+                          ]
+                        },
+                        "startedAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        }
+                      },
+                      "required": [
+                        "job",
+                        "status",
+                        "startedAt"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "sourceSystem",
+                "sourceName",
+                "enabled",
+                "jobs",
+                "lastRun"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
       "IntegrationRunPageDto_Output": {
         "type": "object",
         "properties": {
@@ -12169,6 +12316,7 @@
                               "kind": {
                                 "type": "string",
                                 "enum": [
+                                  "source_hub",
                                   "source_project",
                                   "model_file",
                                   "model_version",
@@ -12203,6 +12351,7 @@
                               "reason": {
                                 "type": "string",
                                 "enum": [
+                                  "hub_region_unknown",
                                   "no_project_code_match",
                                   "several_project_code_matches",
                                   "viewable_not_finished",

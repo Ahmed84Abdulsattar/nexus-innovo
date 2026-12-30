@@ -404,6 +404,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/integrations/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The source systems Nexus knows, for the health screen (admin). */
+        get: operations["listIntegrationSources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/integrations/runs": {
         parameters: {
             query?: never;
@@ -1671,11 +1688,11 @@ export interface components {
                         })[];
                         notShown?: {
                             /** @enum {string} */
-                            kind: "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
+                            kind: "source_hub" | "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
                             projectId: string | null;
                             name: string | null;
                             /** @enum {string} */
-                            reason: "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level";
+                            reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level";
                         }[];
                         notShownCount?: number;
                         notShownTruncated?: boolean;
@@ -1718,11 +1735,11 @@ export interface components {
                     startedAt: string;
                     notShown?: {
                         /** @enum {string} */
-                        kind: "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
+                        kind: "source_hub" | "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
                         projectId: string | null;
                         name: string | null;
                         /** @enum {string} */
-                        reason: "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level";
+                        reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level";
                     }[];
                     notShownCount: number;
                     notShownTruncated: boolean;
@@ -1759,6 +1776,22 @@ export interface components {
                 open: number;
             }[];
         };
+        IntegrationSourceListDto_Output: {
+            items: {
+                sourceSystem: string;
+                sourceName: string;
+                enabled: boolean;
+                jobs: ("catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync")[];
+                lastRun: {
+                    /** @enum {string} */
+                    job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync";
+                    /** @enum {string} */
+                    status: "running" | "ok" | "partial" | "failed" | "skipped";
+                    /** Format: date-time */
+                    startedAt: string;
+                } | null;
+            }[];
+        };
         IntegrationRunPageDto_Output: {
             items: {
                 id: string;
@@ -1788,11 +1821,11 @@ export interface components {
                     })[];
                     notShown?: {
                         /** @enum {string} */
-                        kind: "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
+                        kind: "source_hub" | "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
                         projectId: string | null;
                         name: string | null;
                         /** @enum {string} */
-                        reason: "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level";
+                        reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level";
                     }[];
                     notShownCount?: number;
                     notShownTruncated?: boolean;
@@ -4302,6 +4335,44 @@ export interface operations {
             };
             /** @description Validation failed; see `errors`. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listIntegrationSources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The source systems, by code. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationSourceListDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
