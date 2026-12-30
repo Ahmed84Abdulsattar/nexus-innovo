@@ -22,7 +22,13 @@
     "perf:check": {
       "dependsOn": ["^build"],
       "cache": false,
-      "passThroughEnv": ["CI", "TEST_DATABASE_ADMIN_URL", "GITHUB_SHA", "PERF_OUT_DIR"]
+      "passThroughEnv": [
+        "CI",
+        "TEST_DATABASE_ADMIN_URL",
+        "GITHUB_SHA",
+        "PERF_COMMIT",
+        "PERF_OUT_DIR"
+      ]
     },
     "perf:full": {
       "dependsOn": ["^build"],
@@ -31,6 +37,7 @@
         "CI",
         "TEST_DATABASE_ADMIN_URL",
         "GITHUB_SHA",
+        "PERF_COMMIT",
         "PERF_OUT_DIR",
         "PERF_RUNS",
         "PLAYWRIGHT_BROWSERS_PATH"

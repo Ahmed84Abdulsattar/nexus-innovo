@@ -43,6 +43,8 @@ export const CLIENT_TIMING_DEVICES = ['phone', 'tablet', 'desktop'] as const;
 export const CLIENT_TIMINGS_MAX_MARKS = 20;
 /** Calls a minute per user; then 429 `client_timings_rate_limited` with `Retry-After`. */
 export const CLIENT_TIMINGS_MAX_PER_USER_PER_MINUTE = 10;
+/** Metric lines a minute for the whole API process; past it marks are dropped and counted (P2-36a review L3). */
+export const CLIENT_TIMINGS_MAX_LINES_PER_MINUTE = 2_000;
 /** The longest wait a mark may report: 10 minutes. */
 export const CLIENT_TIMING_MAX_MS = 600_000;
 /** Bytes transferred until the mark: up to the largest 32-bit signed number. */
@@ -50,8 +52,12 @@ export const CLIENT_TIMING_MAX_BYTES = 2_147_483_647;
 export const CLIENT_TIMING_MAX_FPS = 240;
 export const CLIENT_TIMING_MAX_MEMORY_MB = 16_384;
 export const CLIENT_TIMING_MAX_RESOURCE_VERSION = 1_000_000;
-/** The web app's build version: a fixed pattern of at most 40 characters (letters, digits, `.`, `+`, `_`, `-`). */
-export const CLIENT_TIMING_APP_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$/;
+/**
+ * The web app's build stamp (Q719): its package version, `major.minor.patch`, and optionally `+` and the commit
+ * (7 to 40 lower-case hex digits), for example `0.0.0+3f999ed`. Digits, dots, one `+` and hex only: no underscore and
+ * no free letters, so `app` can never carry a text a log alert searches for (`audit.write_failed`, Q718).
+ */
+export const CLIENT_TIMING_APP_PATTERN = /^\d{1,5}\.\d{1,5}\.\d{1,5}(?:\+[0-9a-f]{7,40})?$/;
 
 const wholeNumber = (max: number) => z.number().int().min(0).max(max);
 

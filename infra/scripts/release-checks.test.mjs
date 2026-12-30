@@ -1450,3 +1450,25 @@ test('review L1: the weekly scan has an environment of its own, limited to main'
   assert.equal(weekly.jobs.images.needs, 'records');
   assert.equal(weekly.jobs.images.if, "${{ needs.records.outputs.found == 'true' }}");
 });
+
+test('P2-36a review L4: perf.yml runs by hand only, reads only, and pins what ci.yml pins', () => {
+  const text = readRepo('.github/workflows/perf.yml');
+  const perf = parseWorkflow(text, 'perf.yml');
+  same(Object.keys(perf).sort(), ['jobs', 'name', 'on', 'permissions'], 'perf.yml: the top-level keys');
+  same(perf.name, 'perf', 'perf.yml: the name');
+  same(perf.on, { workflow_dispatch: null }, 'perf.yml: started by hand only');
+  same(perf.permissions, { contents: 'read' }, 'perf.yml: the permissions');
+  same(Object.keys(perf.jobs), ['perf-full'], 'perf.yml: the jobs');
+  const job = perf.jobs['perf-full'];
+  assert.equal(job.permissions, undefined, 'perf.yml: the job takes the permissions of the file');
+  assert.doesNotMatch(text, /\$\{\{\s*secrets\./, 'perf.yml: no secret');
+  assert.ok(job.steps.some((step) => step.run === 'pnpm perf:full'), 'perf.yml: runs pnpm perf:full');
+  // The same pinned upload as ci.yml's, and the same one checkout (the checkout test above holds the commit).
+  const uploadOf = (workflow) =>
+    Object.values(workflow.jobs).flatMap((j) => j.steps ?? []).map((s) => s.uses).filter((u) => u?.startsWith('actions/upload-artifact@'));
+  const ci = parseWorkflow(readRepo('.github/workflows/ci.yml'), 'ci.yml');
+  same([...new Set(uploadOf(perf))], [...new Set(uploadOf(ci))], 'perf.yml: the upload-artifact pin');
+  same(checkoutsOf(perf).map((s) => s.uses), [checkoutsOf(ci)[0].uses], 'perf.yml: one checkout, the pinned one');
+  // perf:full is no longer a job of ci.yml, so a perf run does not run the whole suite again.
+  assert.equal(ci.jobs['perf-full'], undefined, 'ci.yml: no perf-full job');
+});

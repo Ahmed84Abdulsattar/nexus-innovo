@@ -16,7 +16,7 @@ class ClientTimingsBodyDto extends createZodDto(clientTimingsBodySchema) {}
  * - `@AnySignedIn`: a mark belongs to no project, so there is no permission and no scope to check (docs/10 lists
  *   the route with the other `@AnySignedIn` ones). It needs a valid token, so nobody outside can fill the log.
  * - The body is the strict schema of `@nexus/shared`: 1 to 20 marks, every number bounded, any other field a 422.
- * - Its own limit per user (10 calls a minute), counted before the body is read; then 429
+ * - Its own limit per user (10 calls a minute), counted before the body is checked (a refused body counts too); then 429
  *   `client_timings_rate_limited`. The limit counts in memory, keyed by the verified token's user, and logs nothing.
  * - **Nothing about the caller is recorded:** the handler does not read who called, and the metric line holds the
  *   fields of the mark only (client-timings.sink.ts). The API writes no request log line of its own; the request

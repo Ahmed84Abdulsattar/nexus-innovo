@@ -244,7 +244,7 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
             cache: 'cold',
             network: '4g',
             device: 'desktop',
-            app: '0.0.0-matrix',
+            app: '0.0.0',
           },
         ],
       }),

@@ -20,13 +20,14 @@ import {
   REPEAT_MAX_BYTES_PER_ANSWER,
 } from './budgets.js';
 import {
+  Checks,
   gated,
   n,
   percentile,
   REPORT_DIR,
+  reportCommit,
   reported,
   writeReport,
-  type ReportRow,
 } from './report.js';
 import {
   LARGE_SITE,
@@ -61,6 +62,8 @@ if (testDatabaseAdminUrl === undefined) {
 
 const PAGE = '<!doctype html><meta charset="utf-8"><title>P2-36a bare page</title>';
 const RUNS = Number(process.env['PERF_RUNS'] ?? FULL_RUNS_PER_CASE);
+/** How long a run waits for the last network events of its answers (review L2). */
+const SETTLE_MS = 2_000;
 
 /** One run of a case: what the browser's network layer saw, and the time the page waited. */
 interface Run {
@@ -110,7 +113,29 @@ async function watch(context: BrowserContext, page: Page, profile: NetworkProfil
       seen.clear();
       wireStatus.clear();
     },
-    take: (ms: number): Run => {
+    /**
+     * The run, once the events of every answer have arrived (review L2): the page has its answers before the
+     * protocol has sent the last events, so it waits up to 2 s until `expected` answers each have their bytes and
+     * their wire status, and fails if any is still missing.
+     */
+    take: async (ms: number, expected: number): Promise<Run> => {
+      const settled = () => {
+        const gets = [...seen.entries()].filter(([, e]) => !e.preflight);
+        return (
+          gets.length >= expected &&
+          gets.every(([id, e]) => e.bytes !== undefined && wireStatus.has(id))
+        );
+      };
+      const until = Date.now() + SETTLE_MS;
+      while (!settled() && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+      if (!settled()) {
+        const missing = [...seen.entries()]
+          .filter(([id, e]) => !e.preflight && (e.bytes === undefined || !wireStatus.has(id)))
+          .map(([id]) => id);
+        throw new Error(
+          `the network events of ${expected} answers did not all arrive within ${SETTLE_MS} ms (answers seen: ${[...seen.values()].filter((e) => !e.preflight).length}; incomplete: ${missing.join(', ') || 'none'})`,
+        );
+      }
       const entries = [...seen.entries()].map(([id, e]) => ({ ...e, status: wireStatus.get(id) }));
       const gets = entries.filter((e) => !e.preflight);
       return {
@@ -156,8 +181,9 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
   let pageOrigin: string;
   let api: string;
   let urls: string[];
-  let fingerprint: string;
-  const rows: ReportRow[] = [];
+  let fingerprint: string | undefined;
+  /** The rows of the report: each case records its rows before its assertions (review L1). */
+  const checks = new Checks();
   const failures: string[] = [];
   const traces = join(REPORT_DIR, 'traces');
 
@@ -199,21 +225,24 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
   }, 600_000);
 
   afterAll(async () => {
-    if (rows.length > 0) {
+    // Always written: a run that stopped early says "incomplete", never "passed".
+    {
       const path = writeReport('perf-full', {
         title: 'Loading performance, perf:full (stage 1)',
         context: {
           Date: new Date().toISOString(),
           Machine: `${cpus()[0]?.model ?? 'unknown'} x ${cpus().length}, Node ${process.version}, Chromium ${browser?.version() ?? '?'}`,
-          Commit: process.env['GITHUB_SHA'] ?? 'local',
-          Data: `seed ${LAYOUT_SEED}, ${LARGE_SITE.buildings} buildings x ${LARGE_SITE.levelsPerBuilding} levels, ${LARGE_SITE.roomsPerLevel} rooms a level, ${OTHER_PROJECTS} other projects; fingerprint ${fingerprint.slice(0, 16)}`,
+          Commit: reportCommit(),
+          Data: `seed ${LAYOUT_SEED}, ${LARGE_SITE.buildings} buildings x ${LARGE_SITE.levelsPerBuilding} levels, ${LARGE_SITE.roomsPerLevel} rooms a level, ${OTHER_PROJECTS} other projects; fingerprint ${fingerprint?.slice(0, 16) ?? 'not made'}`,
           Runs: `${RUNS} per case`,
         },
-        rows,
+        rows: checks.rows,
+        expectedRows: checks.expectedRows,
         notes: [
           'The page and the API are on the loopback of one machine; the profiles are set through the browser (latency and throughput) and are not a real network (`06` section 8.1).',
           'Over plain HTTP Chromium offers gzip and not Brotli; production (HTTPS) gets Brotli, which is smaller (docs/14 "Response compression").',
           'Times are reported only: stage 1 gates bytes, requests and 304 answers. The headline rows of `06` section 2.3 are measured in stage 2, with the viewer.',
+          'No change against an earlier run is shown: the run keeps no earlier report it could read (N5).',
           ...(failures.length > 0 ? [`Traces of the failed cases: ${traces}`] : []),
         ],
       });
@@ -257,7 +286,7 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
         let failed = true;
         try {
           net.reset();
-          const run = net.take(await fetchFirstView(page, urls, token));
+          const run = await net.take(await fetchFirstView(page, urls, token), urls.length);
           runs.push(run);
           failed = failedRun(run);
         } finally {
@@ -271,7 +300,7 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
         await fetchFirstView(page, urls, token); // fills the cache, not measured
         for (let i = 0; i < RUNS; i++) {
           net.reset();
-          runs.push(net.take(await fetchFirstView(page, urls, token)));
+          runs.push(await net.take(await fetchFirstView(page, urls, token), urls.length));
         }
         failed = runs.some(failedRun);
       } finally {
@@ -283,9 +312,12 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
   };
 
   describe.each(PROFILES)('$label', (profile) => {
-    it.each(['cold', 'warm'] as const)(
-      '%s',
-      async (cache) => {
+    // Rows a case records when it passes: cold 4 (bytes, requests, preflights, time), warm 5 (bodies, 304s,
+    // preflights, repeat bytes, time).
+    // Registered when the file is collected, so a set-up that fails leaves them all missing in the report.
+    const expectedRows = { cold: 4, warm: 5 } as const;
+    const caseCheck = (cache: CacheState) =>
+      checks.check(`${profile.label} ${cache}`, expectedRows[cache], async (record) => {
         const runs = await runCase(profile, cache);
         const base = {
           case: 'Site layout, first view (buildings + zones of a level)',
@@ -294,7 +326,7 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
         };
         const worst = (pick: (r: Run) => number) => Math.max(...runs.map(pick));
         if (cache === 'cold') {
-          rows.push(
+          record(
             gated(
               { ...base, measure: 'bytes on the wire (worst run)' },
               worst((r) => r.bytes),
@@ -302,7 +334,11 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
               ' B',
             ),
             gated(
-              { ...base, measure: 'API requests (worst run)' },
+              {
+                ...base,
+                measure:
+                  'API requests (worst run; fixed at 2 by this harness until stage 2, the real web app)',
+              },
               worst((r) => r.apiRequests),
               FIRST_VIEW_MAX_API_REQUESTS,
             ),
@@ -313,7 +349,7 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
             ),
           );
         } else {
-          rows.push(
+          record(
             gated(
               { ...base, measure: 'answers with a body on a repeat (worst run)' },
               worst((r) => r.bodies),
@@ -337,7 +373,7 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
           );
         }
         const times = runs.map((r) => r.ms);
-        rows.push(
+        record(
           reported({
             ...base,
             measure: `transfer time, 75th / 95th percentile${profile.gated ? '' : ' (profile not gated)'}`,
@@ -356,8 +392,8 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
           expect(worst((r) => r.apiRequests)).toBe(FIRST_VIEW_MAX_API_REQUESTS);
           expect(worst((r) => r.preflights)).toBe(0);
         }
-      },
-      600_000,
-    );
+      });
+    const cases = { cold: caseCheck('cold'), warm: caseCheck('warm') };
+    it.each(['cold', 'warm'] as const)('%s', (cache) => cases[cache](), 600_000);
   });
 });

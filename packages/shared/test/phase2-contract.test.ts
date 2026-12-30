@@ -2160,7 +2160,22 @@ describe('client timings (P2-36a, 06 section 8.5)', () => {
       refuses(shared.clientTimingMarkSchema, { ...base, [field]: max + 1 });
     }
     refuses(shared.clientTimingMarkSchema, { ...base, ms: 1.5 });
-    refuses(shared.clientTimingMarkSchema, { ...base, app: 'x'.repeat(41) });
+    // The build stamp (Q719): the package version, and optionally the commit; nothing else.
+    for (const app of ['0.0.0', '1.4.0+3f999ed', `99999.99999.99999+${'f'.repeat(40)}`]) {
+      accepts(shared.clientTimingMarkSchema, { ...base, app });
+    }
+    for (const app of [
+      '1.4',
+      '1.4.0-beta',
+      '1.4.0+3f999e',
+      '1.4.0+3F999ED',
+      `1.4.0+${'a'.repeat(41)}`,
+      '123456.0.0',
+      'audit.write_failed',
+      'nexus.migrate.failed',
+    ]) {
+      refuses(shared.clientTimingMarkSchema, { ...base, app });
+    }
     expect(component('ClientTimingMark', 'properties', 'app', 'pattern')).toBe(
       shared.CLIENT_TIMING_APP_PATTERN.source,
     );

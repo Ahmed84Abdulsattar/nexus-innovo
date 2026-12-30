@@ -23,6 +23,8 @@ export interface ReportRow {
   got: string;
   /** `pass`, `fail`, or `reported` for a value that is not gated. */
   result: 'pass' | 'fail' | 'reported';
+  /** Set on the row of a check that threw: the first line of its error. Such a row stands for no measured row. */
+  error?: string;
 }
 
 export interface Report {
@@ -30,8 +32,70 @@ export interface Report {
   /** When, on which machine, on which commit, with which data. */
   context: Record<string, string>;
   rows: ReportRow[];
+  /**
+   * The measured rows the run should have (review L1). Fewer means a check failed before it recorded its rows, or
+   * never ran: the result says "incomplete" and never "passed".
+   */
+  expectedRows: number;
   /** Sentences under the table: what the run does not show. */
   notes: string[];
+}
+
+/** The commit measured: the pull request's head when CI runs for one (`PERF_COMMIT`), else `GITHUB_SHA` (N4). */
+export const reportCommit = (): string =>
+  process.env['PERF_COMMIT'] || process.env['GITHUB_SHA'] || 'local';
+
+/** The row of a check that threw, in place of the rows it did not record. */
+export function failedCheck(name: string, error: unknown): ReportRow {
+  const message = (error instanceof Error ? error.message : String(error)).split('\n')[0] ?? '';
+  return {
+    case: name,
+    profile: '—',
+    cache: '—',
+    measure: 'the check failed',
+    budget: '—',
+    got: message.slice(0, 200),
+    result: 'fail',
+    error: message,
+  };
+}
+
+/**
+ * A check that records report rows (review L1). `record` is called before the assertions, so a measured value that
+ * fails its budget is in the report as `fail`; when the check throws, one `failedCheck` row is added. `expected` is
+ * the count of rows the check records when it passes; the report adds them all up in `expectedRows`.
+ */
+export class Checks {
+  readonly rows: ReportRow[] = [];
+  expectedRows = 0;
+
+  check(
+    name: string,
+    expected: number,
+    body: (record: (...rows: ReportRow[]) => void) => Promise<void>,
+  ): () => Promise<void> {
+    this.expectedRows += expected;
+    return async () => {
+      try {
+        await body((...rows) => this.rows.push(...rows));
+      } catch (error) {
+        this.rows.push(failedCheck(name, error));
+        throw error;
+      }
+    };
+  }
+}
+
+/** The result line: failed rows, rows missing, or "every gated row passed" only when neither. */
+export function reportResult(report: Report): string {
+  const failed = report.rows.filter((r) => r.result === 'fail').length;
+  const measured = report.rows.filter((r) => r.error === undefined).length;
+  const missing = Math.max(0, report.expectedRows - measured);
+  const parts = [
+    ...(failed > 0 ? [`${failed} gated row(s) failed`] : []),
+    ...(missing > 0 ? [`incomplete: ${missing} rows missing`] : []),
+  ];
+  return parts.length === 0 ? 'every gated row passed' : parts.join('; ');
 }
 
 /**
@@ -72,12 +136,11 @@ const cell = (text: string): string => text.replace(/\|/g, '\\|');
 
 /** The report as Markdown. */
 export function renderReport(report: Report): string {
-  const failed = report.rows.filter((r) => r.result === 'fail').length;
   const lines = [
     `# ${report.title}`,
     '',
     ...Object.entries(report.context).map(([key, value]) => `- **${key}:** ${value}`),
-    `- **Result:** ${failed === 0 ? 'every gated row passed' : `${failed} gated row(s) failed`}`,
+    `- **Result:** ${reportResult(report)}`,
     '',
     '| Case | Profile | Cache | Measure | Budget | Got | Result |',
     '| --- | --- | --- | --- | --- | --- | --- |',

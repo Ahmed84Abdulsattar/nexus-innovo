@@ -219,6 +219,8 @@ jobs:
     # of this file that carry the throw-away login (infra/scripts/release-checks.test.mjs, M1).
     env:
       TEST_DATABASE_ADMIN_URL: postgres://postgres@localhost:5432/postgres
+      # The report names the commit measured: the pull request's head, not GitHub's merge commit (review N4).
+      PERF_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -263,61 +265,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/perf-check-passed
           key: ${{ steps.perf_checked.outputs.cache-primary-key }}
-
-  # P2-36a: `pnpm perf:full`, the full run of the loading measurement in Chromium (docs/14 "Loading performance").
-  # On demand: only in a run started by hand (`gh workflow run ci.yml --ref <branch>`), never on a push or a pull
-  # request. The reference machine is the demo laptop; a run here gives the same table on a CI machine. The report
-  # and the trace of every failed case are kept as the artifact `perf-full-report`. A trace holds the dev sign-in
-  # token of a sample user that only this job's API accepted (its key pair is made in memory at start).
-  perf-full:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      TEST_DATABASE_ADMIN_URL: postgres://postgres@localhost:5432/postgres
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      # As in e2e.yml: the runner image has the libraries Chromium needs; they are installed only if it does not start.
-      - name: Chromium
-        run: |
-          pnpm --filter @nexus/api exec playwright install chromium
-          start='import("@playwright/test").then(async ({ chromium }) => (await chromium.launch()).close())'
-          if ! pnpm --filter @nexus/api exec node -e "$start"; then
-            pnpm --filter @nexus/api exec playwright install-deps chromium
-            pnpm --filter @nexus/api exec node -e "$start"
-          fi
-      - name: pnpm perf:full
-        run: pnpm perf:full
-      - name: Keep the report and the traces
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: perf-full-report
-          path: apps/api/test/perf/out/
-          if-no-files-found: ignore
-          retention-days: 14
 
   # S0-02: compile and lint the Bicep templates (main, roles) and the dev parameter file. No Azure login, nothing is
   # deployed (deploys are S0-03 / S7-05). Linter levels: infra/bicepconfig.json. Build output goes to

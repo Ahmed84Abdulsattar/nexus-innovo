@@ -348,7 +348,7 @@ paths:
               $ref: '#/components/schemas/ClientTimingsBody'
             example:
               marks:
-                - { mark: model.open, ms: 0, delivery: aps_viewable, cache: cold, network: 4g, device: tablet, app: 1.4.0+b12 }
+                - { mark: model.open, ms: 0, delivery: aps_viewable, cache: cold, network: 4g, device: tablet, app: 1.4.0+3f999ed }
                 - mark: model.first_visible
                   ms: 4180
                   delivery: aps_viewable
@@ -358,7 +358,7 @@ paths:
                   bytes: 2900000
                   resourceId: 0193a7c2-0000-7000-8000-0000000000e7
                   resourceVersion: 3
-                  app: 1.4.0+b12
+                  app: 1.4.0+3f999ed
       responses:
         '204':
           description: The marks were written as metrics.
@@ -2469,8 +2469,8 @@ components:
         resourceVersion: { type: integer, minimum: 1, maximum: 1000000 }
         app:
           type: string
-          pattern: '^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$'
-          description: The web app's build version.
+          pattern: '^\d{1,5}\.\d{1,5}\.\d{1,5}(?:\+[0-9a-f]{7,40})?$'
+          description: "The web app's build stamp: its package version, and optionally `+` and the commit (7 to 40 lower-case hex digits), for example `0.0.0+3f999ed`. No underscore and no free letters (Q718, Q719)."
     ModelDelivery:
       type: string
       enum: [aps_viewable, arcgis_scene_layer]

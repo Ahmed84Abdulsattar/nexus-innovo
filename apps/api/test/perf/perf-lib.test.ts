@@ -9,7 +9,15 @@ import {
   FULL_RUNS_PER_CASE,
   PROFILES,
 } from './budgets.js';
-import { gated, percentile, renderReport, reported, writeReport } from './report.js';
+import {
+  Checks,
+  gated,
+  percentile,
+  renderReport,
+  reportCommit,
+  reported,
+  writeReport,
+} from './report.js';
 import {
   LARGE_SITE,
   LAYOUT_SEED,
@@ -155,6 +163,7 @@ describe('the report (report.ts)', () => {
       title: 'T',
       context: { Commit: 'abc' },
       rows: [gated(row, 10, 5, ' B'), reported({ ...row, got: '1 / 2 ms' })],
+      expectedRows: 2,
       notes: ['A note.'],
     };
     const markdown = renderReport(report);
@@ -171,6 +180,65 @@ describe('the report (report.ts)', () => {
       expect(JSON.parse(readFileSync(join(dir, 'r.json'), 'utf8'))).toEqual(report);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never says "passed" when rows are missing: a failed check and a check that never ran (review L1)', async () => {
+    const row = { case: 'c', profile: 'any', cache: 'cold', measure: 'bytes' };
+    const checks = new Checks();
+    const passes = checks.check('passes', 1, async (record) => {
+      record(gated(row, 1, 5));
+    });
+    const throws = checks.check('throws before it records', 2, async () => {
+      throw new Error('expected 403 to be 200\nmore lines');
+    });
+    // Recorded before its assertion: the measured value is in the report, as fail.
+    const overBudget = checks.check('over budget', 1, async (record) => {
+      record(gated(row, 9, 5));
+      throw new Error('expected 9 to be at most 5');
+    });
+    checks.check('never runs', 3, async () => {});
+    await passes();
+    await expect(throws()).rejects.toThrow('expected 403');
+    await expect(overBudget()).rejects.toThrow();
+    expect(checks.expectedRows).toBe(7);
+    expect(checks.rows.map((r) => [r.case, r.result, r.got])).toEqual([
+      ['c', 'pass', '1'],
+      ['throws before it records', 'fail', 'expected 403 to be 200'],
+      ['c', 'fail', '9'],
+      ['over budget', 'fail', 'expected 9 to be at most 5'],
+    ]);
+    const report = (rows = checks.rows, expectedRows = checks.expectedRows) =>
+      renderReport({ title: 'T', context: {}, rows, expectedRows, notes: [] });
+    // 2 measured rows of 7: 5 missing; 3 failed rows.
+    expect(report()).toContain('- **Result:** 3 gated row(s) failed; incomplete: 5 rows missing');
+    // Every row passed but fewer than expected (the run stopped): incomplete, not passed.
+    expect(report([gated(row, 1, 5)], 3)).toContain('- **Result:** incomplete: 2 rows missing');
+    expect(report([gated(row, 1, 5)], 3)).not.toContain('passed');
+    // Nothing recorded at all (the set-up failed).
+    expect(report([], 3)).toContain('- **Result:** incomplete: 3 rows missing');
+    expect(report([gated(row, 1, 5)], 1)).toContain('- **Result:** every gated row passed');
+  });
+
+  it("names the pull request's head commit when CI runs for one, else the run's commit (N4)", () => {
+    const saved = { pr: process.env['PERF_COMMIT'], sha: process.env['GITHUB_SHA'] };
+    try {
+      process.env['PERF_COMMIT'] = 'aaaa';
+      process.env['GITHUB_SHA'] = 'bbbb';
+      expect(reportCommit()).toBe('aaaa');
+      process.env['PERF_COMMIT'] = '';
+      expect(reportCommit()).toBe('bbbb');
+      delete process.env['PERF_COMMIT'];
+      delete process.env['GITHUB_SHA'];
+      expect(reportCommit()).toBe('local');
+    } finally {
+      for (const [key, value] of [
+        ['PERF_COMMIT', saved.pr],
+        ['GITHUB_SHA', saved.sha],
+      ] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   });
 });
