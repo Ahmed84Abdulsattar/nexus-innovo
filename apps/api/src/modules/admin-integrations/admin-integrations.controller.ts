@@ -1,5 +1,5 @@
 import { Controller, Get, Header, Inject, Query } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   RUNS_DEFAULT_RANGE_DAYS,
   RUNS_MAX_RANGE_DAYS,
@@ -7,6 +7,7 @@ import {
   integrationHealthSchema,
   integrationRunPageSchema,
   integrationRunsQuerySchema,
+  integrationSourceListSchema,
   type IntegrationHealth,
   type IntegrationRun,
   type NotShownRun,
@@ -29,6 +30,7 @@ class IntegrationHealthDto extends createDto(integrationHealthSchema) {}
 class IntegrationHealthQueryDto extends createZodDto(integrationHealthQuerySchema) {}
 class IntegrationRunsQueryDto extends createZodDto(integrationRunsQuerySchema) {}
 class IntegrationRunPageDto extends createDto(integrationRunPageSchema) {}
+class IntegrationSourceListDto extends createDto(integrationSourceListSchema) {}
 
 const DAY_MS = 86_400_000;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
@@ -192,6 +194,7 @@ export const INTEGRATION_ROUTE_LIMIT_PER_MINUTE = 30;
 export class AdminIntegrationsController {
   private readonly healthLimit = new FixedWindowLimiter(INTEGRATION_ROUTE_LIMIT_PER_MINUTE);
   private readonly runsLimit = new FixedWindowLimiter(INTEGRATION_ROUTE_LIMIT_PER_MINUTE);
+  private readonly sourcesLimit = new FixedWindowLimiter(INTEGRATION_ROUTE_LIMIT_PER_MINUTE);
 
   constructor(
     @Inject(ADMIN_INTEGRATIONS_REPOSITORY)
@@ -215,6 +218,28 @@ export class AdminIntegrationsController {
     const health = await this.repository.health(query.sourceSystem);
     if (health === null) throw fieldError('sourceSystem', 'Unknown source system.');
     return healthFor(health, auth.access.allProjects);
+  }
+
+  /**
+   * The source systems for the health screen's source choice (P2-50c, Q691): every code of `core.source_system`,
+   * enabled or not (the health route takes each of them, Q670), with its name, whether it is enabled, the jobs its
+   * health answer lists and its newest run. Admin-wide like health: the answer names no project.
+   */
+  @RequirePermission('admin.integrations')
+  @Get('sources')
+  @ApiOperation({
+    operationId: 'listIntegrationSources',
+    summary: 'The source systems Nexus knows, for the health screen (admin).',
+  })
+  @Header('Cache-Control', 'no-store')
+  @ZodResponse({
+    status: 200,
+    description: 'The source systems, by code.',
+    type: IntegrationSourceListDto,
+  })
+  async sources(@CurrentAuth() auth: CurrentAuthValue): Promise<IntegrationSourceListDto> {
+    this.limit(this.sourcesLimit, auth.userId);
+    return { items: await this.repository.sources() };
   }
 
   /** `sync_run` history of one job, newest first, with the typed details. Always time-bounded. */

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type {
   RequestBudgetSnapshot,
+  SourceModelHubNotRead,
   SourceModelItem,
   SourceModelItemPage,
   SourceModelProject,
@@ -38,7 +39,9 @@ import type {
 } from './bim-source-steps.js';
 import {
   BimSourceStore,
+  HUBS_NOT_READ_MAX,
   type BimSourceCursor,
+  type BimSourceHubNotRead,
   type DueSourceProject,
   type StoredSourceItem,
   type StoredSourceProject,
@@ -130,11 +133,18 @@ const RUN_RESERVE_MS = 5_000;
 export const WALK_RUN_SHARE = 0.5;
 
 /**
- * A linked project whose last walk finished longer ago than this is behind: the run adds `walks_behind` and is
- * `partial` (Q702). Above `bim.source_linked_walk_hours` (at most a day) on purpose: it shows the folder budget
- * falling behind, not one late walk.
+ * The least age, in hours, of a linked project's last walk for it to be behind (Q702): the run adds `walks_behind`
+ * and is `partial`. The limit of a run is `walksBehindHours`.
  */
 export const WALKS_BEHIND_HOURS = 24;
+
+/**
+ * How old a linked project's last walk must be for the walks to be behind (Q702; P2-50c follow-up F1): twice
+ * `bim.source_linked_walk_hours` (1 to 168), and never less than a day. Twice the interval on purpose: it shows the
+ * folder budget falling behind, not one late walk; a fixed day would make every run partial at a 48 hour interval.
+ */
+export const walksBehindHours = (linkedWalkHours: number): number =>
+  Math.max(WALKS_BEHIND_HOURS, 2 * linkedWalkHours);
 /** One read of the source without the wait for budget room (a page with its retries). */
 const CALL_TIMEOUT_MS = 30_000;
 
@@ -164,7 +174,6 @@ const optionalText = (value: string | undefined, max: number): string | null =>
 const versionNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_INT4;
 
-/** Why a run must stop what it is doing, or undefined for an error it can go on from. */
 /** A walk that failed on a passing fault keeps its progress for this many runs in a row; the next one gives it up. */
 export const WALK_MAX_FAILED_RUNS = 3;
 
@@ -187,21 +196,99 @@ export function isTransientSourceError(error: unknown): boolean {
 }
 
 /**
+ * The hubs of the last page of a project list (P2-50c): each one once, its id and name cut to what the cursor keeps,
+ * at most `HUBS_NOT_READ_MAX`. Only the fixed reason `region_unknown` exists today.
+ */
+export function hubsNotReadOf(
+  hubs: readonly SourceModelHubNotRead[] | undefined,
+): BimSourceHubNotRead[] {
+  const out: BimSourceHubNotRead[] = [];
+  const seen = new Set<string>();
+  for (const hub of hubs ?? []) {
+    if (out.length >= HUBS_NOT_READ_MAX) break;
+    if (!textWithin(hub.externalId, MAX_ID) || seen.has(hub.externalId)) continue;
+    seen.add(hub.externalId);
+    out.push({ id: hub.externalId, name: optionalText(hub.name, MAX_NAME) });
+  }
+  return out;
+}
+
+/**
+ * The `notShown[]` line of each hub not read: kind `source_hub`, reason `hub_region_unknown`, the hub's own name, or
+ * its id when it reports none, so the line always says which hub. No Nexus project: the hub's projects are not known.
+ * At most `SOURCE_HUB_LINES_MAX` named lines, then one counted line for the rest (review M2).
+ */
+export function hubNotShownLines(hubs: readonly BimSourceHubNotRead[]): SyncNotShownItem[] {
+  return capSourceHubLines(
+    hubs.map((hub) => ({
+      kind: 'source_hub',
+      projectId: null,
+      name: hub.name ?? hub.id,
+      reason: 'hub_region_unknown',
+    })),
+  );
+}
+
+/**
+ * At most this many named `source_hub` lines in a list (P2-50c review M2): the rest of the hubs not read are one
+ * counted `source_hub` line, so the hub lines, always kept, never push out a project's line.
+ */
+export const SOURCE_HUB_LINES_MAX = 20;
+
+/** A line of a hub the connector did not read (P2-50c, Q692): kept first, ahead of every other line. */
+export const isSourceHubLine = (item: SyncNotShownItem): boolean => item.kind === 'source_hub';
+
+/**
+ * The hub lines as a list keeps them: the first `SOURCE_HUB_LINES_MAX` named ones, then one counted line (no
+ * name, no project) for the rest, named or already counted. Nothing else is touched.
+ */
+export function capSourceHubLines(lines: readonly SyncNotShownItem[]): SyncNotShownItem[] {
+  const named = lines.filter((i) => i.count === undefined);
+  const rest =
+    Math.max(0, named.length - SOURCE_HUB_LINES_MAX) +
+    lines.reduce((sum, i) => sum + (i.count ?? 0), 0);
+  return [
+    ...named.slice(0, SOURCE_HUB_LINES_MAX),
+    ...(rest > 0
+      ? [
+          {
+            kind: 'source_hub' as const,
+            projectId: null,
+            name: null,
+            reason: 'hub_region_unknown' as const,
+            count: rest,
+          },
+        ]
+      : []),
+  ];
+}
+
+/**
  * A counted line with no Nexus project (Q703): it stands for many things no admin can act on one by one (the source
- * projects that match no Nexus project). It goes last, and it is always kept when the list is cut.
+ * projects that match no Nexus project). It goes last, and it is always kept when the list is cut. A counted
+ * `source_hub` line is one too, but goes first with the other hub lines (`isSourceHubLine`; P2-50c review M2).
  */
 export const isNotShownSummary = (item: SyncNotShownItem): boolean =>
   item.projectId === null && item.count !== undefined;
 
 /**
- * The fixed order of `notShown[]` (Q703): first the lines of linked projects (what an admin of a project can act
- * on), then the other named lines, then the counted lines with no project; in each, by kind and reason (the order of
+ * The fixed order of `notShown[]` (Q703): first the lines of the hubs not read (Q692: every project of the hub is
+ * missing, so they say the most; P2-50c review M2), then the lines of linked projects (what an admin of a project
+ * can act on), then the other named lines, then the counted lines with no project; in each, by kind and reason (the order of
  * the shared lists), then project, then name. The same state gives the same list at every run, and a name longer
  * than the contract allows is cut to it.
  */
 export function sortNotShown(items: readonly SyncNotShownItem[]): SyncNotShownItem[] {
   const group = (i: SyncNotShownItem): number =>
-    i.projectId !== null ? 0 : isNotShownSummary(i) ? 2 : 1;
+    isSourceHubLine(i)
+      ? i.count === undefined
+        ? 0
+        : 1
+      : i.projectId !== null
+        ? 2
+        : isNotShownSummary(i)
+          ? 4
+          : 3;
   const kind = (i: SyncNotShownItem): number => SYNC_NOT_SHOWN_KINDS.indexOf(i.kind);
   const reason = (i: SyncNotShownItem): number => SYNC_NOT_SHOWN_REASONS.indexOf(i.reason);
   const text = (a: string | null, b: string | null): number =>
@@ -220,18 +307,19 @@ export function sortNotShown(items: readonly SyncNotShownItem[]): SyncNotShownIt
 }
 
 /**
- * The list a run stores: the sorted list cut to `SYNC_NOT_SHOWN_MAX` lines, the counted lines with no project always
- * kept (Q703). They are few (one per reason), so they never push a project's line out on their own.
+ * The list a run stores: the sorted list cut to `SYNC_NOT_SHOWN_MAX` lines. Always kept: the hub lines first (at
+ * most `SOURCE_HUB_LINES_MAX` named, then one counted line for the rest; P2-50c review M2) and the counted lines with
+ * no project last (Q703). They are few (at most 21, and one per reason), so they never push every project's line out.
  */
 export function cutNotShown(sorted: readonly SyncNotShownItem[]): SyncNotShownItem[] {
-  const summaries = sorted.filter(isNotShownSummary);
-  const lines = sorted.filter((i) => !isNotShownSummary(i));
-  return [
-    ...lines.slice(0, Math.max(0, SYNC_NOT_SHOWN_MAX - summaries.length)),
-    ...summaries.slice(0, SYNC_NOT_SHOWN_MAX),
-  ];
+  const hubs = capSourceHubLines(sorted.filter(isSourceHubLine));
+  const summaries = sorted.filter((i) => !isSourceHubLine(i) && isNotShownSummary(i));
+  const lines = sorted.filter((i) => !isSourceHubLine(i) && !isNotShownSummary(i));
+  const room = Math.max(0, SYNC_NOT_SHOWN_MAX - hubs.length - summaries.length);
+  return [...hubs, ...lines.slice(0, room), ...summaries].slice(0, SYNC_NOT_SHOWN_MAX);
 }
 
+/** Why a run must stop what it is doing, or undefined for an error it can go on from. */
 function stopOf(error: unknown, ctx: JobRunContext): Stop | undefined {
   if (ctx.signal.aborted) return ctx.timedOut ? 'time_limit' : 'cancelled';
   if (error instanceof WalkShareUsedError) return 'walk_share';
@@ -390,6 +478,8 @@ export async function runBimSourceSync(
     let reachedLast = false;
     let complete = false;
     let invalid = 0;
+    /** The hubs the connector did not read, as its last page names them (P2-50c, Q692). */
+    let hubsNotRead: BimSourceHubNotRead[] = [];
     const onProjectPage = async (page: SourceModelProjectPage): Promise<void> => {
       details.calls += page.attempts;
       invalid += page.invalidRows;
@@ -471,6 +561,7 @@ export async function runBimSourceSync(
       if (page.last) {
         reachedLast = true;
         complete = page.complete;
+        hubsNotRead = hubsNotReadOf(page.hubsNotRead);
       }
     };
     await readPages(
@@ -485,8 +576,15 @@ export async function runBimSourceSync(
       return;
     }
     cursor.projectsListedAt = startedAt.toISOString();
+    // The list is read once a day: what it says of the hubs it could not read is kept for the runs in between
+    // (P2-50c, Q692). A list that names hubs replaces the stored ones; only a complete list clears them. A list that
+    // names none and is not complete (a page failed, a row was invalid) says nothing of the hubs: they stay.
+    if (hubsNotRead.length > 0) cursor.hubsNotRead = hubsNotRead;
+    else if (complete && invalid === 0) delete cursor.hubsNotRead;
     details.projects.listed = true;
-    details.projects.complete = complete && invalid === 0;
+    // A hub that was not read means its projects were not listed: never a complete list, so nothing is retired
+    // (review L2; the connector says the same with `complete: false`).
+    details.projects.complete = complete && invalid === 0 && hubsNotRead.length === 0;
     if (!details.projects.complete) {
       warnings.push({ code: 'projects_incomplete' });
     } else if (seen.size === 0) {
@@ -845,7 +943,8 @@ export async function runBimSourceSync(
   // this run walked. One short read, also when the run's time is up (not when it is cancelled).
   if (!ctx.signal.aborted || ctx.timedOut) {
     const at = now();
-    const lag = await closing.walkLag(new Date(at.getTime() - WALKS_BEHIND_HOURS * 3_600_000));
+    const behindHours = walksBehindHours(settings.linkedWalkHours);
+    const lag = await closing.walkLag(new Date(at.getTime() - behindHours * 3_600_000));
     if (lag.behind > 0 && lag.oldest !== null) {
       warnings.push({
         code: 'walks_behind',
@@ -1039,6 +1138,9 @@ export async function runBimSourceSync(
     ...unique.filter((w) => w.code !== 'source_project_ambiguous'),
     ...unique.filter((w) => w.code === 'source_project_ambiguous'),
   ].slice(0, 30);
+  // The hubs the last project list could not read (P2-50c, Q692): part of the full current list, so they are in
+  // every run that makes one. A run whose steps made no list (cut, failed) adds none: the list before it holds.
+  if (notShown && cursor.hubsNotRead) notShown.push(...hubNotShownLines(cursor.hubsNotRead));
   if (notShown) {
     const sorted = sortNotShown(notShown);
     details.notShown = cutNotShown(sorted);

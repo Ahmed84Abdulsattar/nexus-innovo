@@ -7,6 +7,8 @@ import {
   BUDGET_WINDOWS,
   HEALTH_NOT_SHOWN_DETAILS_MAX_CHARS,
   INTEGRATION_HEALTH_DEFAULT_SOURCE,
+  INTEGRATION_SOURCE_CODE_MAX,
+  INTEGRATION_SOURCE_NAME_MAX,
   LINK_TODO_KINDS,
   RUN_DETAILS_MAX_CHARS,
   integrationHealthJobsOf,
@@ -18,6 +20,7 @@ import {
   type BudgetWindow,
   type IntegrationHealth,
   type IntegrationRun,
+  type IntegrationSource,
   type JobHealth,
   type NotShownRun,
   type SyncRunJob,
@@ -74,6 +77,8 @@ export const ADMIN_INTEGRATIONS_REPOSITORY = Symbol('ADMIN_INTEGRATIONS_REPOSITO
 export interface AdminIntegrationsRepository {
   /** The health of one source system; null when `core.source_system` has no such code (P2-50b). */
   health(sourceSystem: string): Promise<IntegrationHealth | null>;
+  /** Every code of `core.source_system`, enabled or not, by code, with its health jobs and newest run (P2-50c). */
+  sources(): Promise<IntegrationSource[]>;
   runs(
     filters: RunFilters,
     limit: number,
@@ -118,8 +123,9 @@ function errorOf(error: unknown): { message: string | null } | null {
 /**
  * Details over `maxChars` with a `notShown[]` list (P2-50b, Q671): the lines are cut from the end of the list until
  * the details fit, `notShownTruncated` becomes true and `notShownCount` stays the real number (the length of the
- * whole list when the worker wrote no count). The counted lines with no project (`projectId` null, a `count`: one line
- * for many things, Q703) get room first, as in the worker's cut; the other lines then fill the rest in the worker's
+ * whole list when the worker wrote no count). The lines of the hubs not read (`source_hub`: at most 20 named and one
+ * counted, P2-50c review M2) get room first, then the counted lines with no project (`projectId` null, a `count`: one
+ * line for many things, Q703), as in the worker's cut; the other lines then fill the rest in the worker's
  * fixed order, so the first of them stay. The answer keeps the worker's order. null when they do not fit even with
  * no line.
  */
@@ -149,11 +155,19 @@ export function cutNotShown(
       kept.add(line);
     }
   };
-  fill(lines.filter(isNotShownSummary));
-  fill(lines.filter((line) => !isNotShownSummary(line)));
+  fill(lines.filter(isSourceHubLine));
+  fill(lines.filter((line) => !isSourceHubLine(line) && isNotShownSummary(line)));
+  fill(lines.filter((line) => !isSourceHubLine(line) && !isNotShownSummary(line)));
   cut.notShown = lines.filter((line) => kept.has(line));
   // The sum above is exact for JSON.stringify; this check only guards the answer against a mistake in it.
   return JSON.stringify(cut).length <= maxChars ? cut : null;
+}
+
+/** A line of a hub the connector did not read (P2-50c, Q692), as the worker's `isSourceHubLine`. */
+function isSourceHubLine(line: unknown): boolean {
+  return (
+    typeof line === 'object' && line !== null && (line as { kind?: unknown }).kind === 'source_hub'
+  );
 }
 
 /** A counted line with no project (Q703), as the worker's `isNotShownSummary`. */
@@ -236,6 +250,33 @@ export function notShownRunOf(
   };
 }
 
+/** The newest run of one (source, job) pair, as the source list reads it. */
+export interface SourceJobRunRow {
+  owner: string;
+  job: string;
+  status: string;
+  started_at: Date;
+  /** integration.sync_run.id (bigint) as text. */
+  id: string;
+}
+
+/**
+ * The newest run of each source over its jobs (P2-50c): by `started_at`, then by id, the same order as every
+ * "newest" read of this file (`started_at DESC, id DESC`). The id is a bigint as text, so a longer one is larger.
+ */
+export function newestRunPerSource(rows: readonly SourceJobRunRow[]): Map<string, SourceJobRunRow> {
+  const later = (a: SourceJobRunRow, b: SourceJobRunRow): number =>
+    a.started_at.getTime() - b.started_at.getTime() ||
+    a.id.length - b.id.length ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const out = new Map<string, SourceJobRunRow>();
+  for (const row of rows) {
+    const seen = out.get(row.owner);
+    if (seen === undefined || later(row, seen) > 0) out.set(row.owner, row);
+  }
+  return out;
+}
+
 const RUN_COLUMNS = sql`r.id::text AS id, r.job, r.status, r.started_at, r.finished_at,
   (extract(epoch FROM (r.finished_at - r.started_at)) * 1000)::float8 AS duration_ms,
   r.items_read, r.items_written, r.api_calls, r.credits_used::text AS credits_used, r.lag_seconds,
@@ -285,6 +326,66 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
     return flight;
   }
 
+  /**
+   * The source list (P2-50c, Q691): two statements in one read-only transaction. The sources table holds a handful
+   * of rows (codes of at most 60 characters, as health takes them: review N2); the newest run is one index probe per
+   * (source, own job) pair of `INTEGRATION_HEALTH_JOBS`
+   * (`sync_run_job_time_idx`), the same probe as the health answer's `lastRun`. Not cached: it is that small.
+   */
+  async sources(): Promise<IntegrationSource[]> {
+    return this.db
+      .transaction()
+      .setAccessMode('read only')
+      .execute(async (trx) => {
+        await sql`SET LOCAL statement_timeout = '5s'`.execute(trx);
+        const systems = await sql<{ code: string; name: string; enabled: boolean }>`
+          SELECT code, name, enabled FROM core.source_system
+           WHERE length(code) <= ${INTEGRATION_SOURCE_CODE_MAX}
+           ORDER BY code COLLATE "C"`.execute(trx);
+        const owners: string[] = [];
+        const jobs: string[] = [];
+        const srcs: string[] = [];
+        for (const { code } of systems.rows) {
+          for (const job of integrationHealthJobsOf(code)) {
+            // Only the source's own runs (review N1): a Nexus job listed with DATOMS never hides a DATOMS failure.
+            if (sourceOf(job) !== code) continue;
+            owners.push(code);
+            jobs.push(job);
+            srcs.push(sourceOf(job));
+          }
+        }
+        const newest =
+          owners.length === 0
+            ? { rows: [] as SourceJobRunRow[] }
+            : await sql<SourceJobRunRow>`
+          SELECT j.owner, j.job, r.status, r.started_at, r.id::text AS id
+          FROM unnest(${owners}::text[], ${jobs}::text[], ${srcs}::text[]) AS j(owner, job, src)
+          JOIN LATERAL (
+            SELECT s.status, s.started_at, s.id FROM integration.sync_run s
+            WHERE s.source_system = j.src AND s.job = j.job
+            ORDER BY s.started_at DESC, s.id DESC LIMIT 1
+          ) r ON true`.execute(trx);
+        const lastOf = newestRunPerSource(newest.rows);
+        return systems.rows.map((row) => {
+          const last = lastOf.get(row.code);
+          return {
+            sourceSystem: row.code,
+            sourceName: clean(row.name, INTEGRATION_SOURCE_NAME_MAX),
+            enabled: row.enabled,
+            jobs: [...integrationHealthJobsOf(row.code)],
+            lastRun:
+              last === undefined
+                ? null
+                : {
+                    job: last.job as SyncRunJob,
+                    status: last.status as SyncRunStatus,
+                    startedAt: last.started_at.toISOString(),
+                  },
+          };
+        });
+      });
+  }
+
   private async readHealth(sourceSystem: string): Promise<IntegrationHealth | null> {
     return this.db
       .transaction()
@@ -292,9 +393,11 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
       .execute(async (trx) => {
         await sql`SET LOCAL statement_timeout = '5s'`.execute(trx);
         // Any code of core.source_system, enabled or not: a source that is switched off still has its runs to show.
-        const known = await sql<{ code: string }>`
-          SELECT code FROM core.source_system WHERE code = ${sourceSystem}`.execute(trx);
-        if (known.rows.length === 0) return null;
+        // `enabled` as stored, as the source list gives it (P2-50c F2): a source switched off writes no run row.
+        const known = await sql<{ code: string; enabled: boolean }>`
+          SELECT code, enabled FROM core.source_system WHERE code = ${sourceSystem}`.execute(trx);
+        const source = known.rows[0];
+        if (source === undefined) return null;
         const jobs = [...integrationHealthJobsOf(sourceSystem)];
         const sources = jobs.map(sourceOf);
         const jobSources = sql`unnest(${jobs}::text[], ${sources}::text[]) AS j(job, src)`;
@@ -417,6 +520,7 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
         return {
           generatedAt,
           sourceSystem,
+          enabled: source.enabled,
           jobs: jobHealth,
           budget: await this.budget(trx, sourceSystem),
           linkTodos: await this.linkTodos(trx, sourceSystem),

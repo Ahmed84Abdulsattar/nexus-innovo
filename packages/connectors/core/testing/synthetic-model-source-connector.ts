@@ -8,6 +8,7 @@ import type {
   ModelVersionDetailReader,
   ModelViewableRefSource,
   SourceModelFolderRef,
+  SourceModelHubNotRead,
   SourceModelItem,
   SourceModelItemPage,
   SourceModelProject,
@@ -70,6 +71,12 @@ export interface SyntheticModelSourceConnectorOptions {
    * `setMaxBudgetWaitMs` was given.
    */
   sleep?: (ms: number) => void | Promise<void>;
+  /**
+   * The hub regions the synthetic source knows, as a real connector has its own list (P2-50c). A hub that reports
+   * another region is not read: its projects are not listed, the list is not complete, and the last page names it
+   * in `hubsNotRead`. Absent: every region is known (a hub with no region is always read).
+   */
+  knownRegions?: readonly string[];
 }
 
 /** The file is larger than `maxBytes`. Recognised by `name`. */
@@ -107,8 +114,10 @@ export class SyntheticModelSourceConnector
   readonly budget: SyntheticRequestBudget | undefined;
   private readonly sleep: ((ms: number) => void | Promise<void>) | undefined;
   private maxBudgetWaitMs = 0;
+  private readonly knownRegions: readonly string[] | undefined;
 
   constructor(options: SyntheticModelSourceConnectorOptions) {
+    this.knownRegions = options.knownRegions?.map((r) => r.trim().toUpperCase());
     this.fixture = options.fixture;
     this.sourceSystem = options.sourceSystem ?? 'synthetic_models';
     this.healthAnswer = options.health ?? { ok: true };
@@ -144,7 +153,25 @@ export class SyntheticModelSourceConnector
     options: ListModelProjectsOptions = {},
   ): AsyncIterable<SourceModelProjectPage> {
     await this.request('projects', 'hubs', options.signal);
-    const hubs = this.fixture.hubs.data.filter((h) => h.type === 'hubs');
+    const hubsNotRead: SourceModelHubNotRead[] = [];
+    const hubs = this.fixture.hubs.data.filter((h) => {
+      if (h.type !== 'hubs') return false;
+      const region = text(h.attributes?.region);
+      if (
+        region === undefined ||
+        this.knownRegions === undefined ||
+        this.knownRegions.includes(region.trim().toUpperCase())
+      )
+        return true;
+      const name = text(h.attributes?.name);
+      hubsNotRead.push({
+        externalId: h.id,
+        ...(name !== undefined ? { name } : {}),
+        reason: 'region_unknown',
+      });
+      return false;
+    });
+    const notRead = hubsNotRead.length > 0 ? { hubsNotRead } : {};
     let pending: SourceModelProjectPage | undefined;
     let invalidTotal = 0;
     for (const hub of hubs) {
@@ -177,9 +204,10 @@ export class SyntheticModelSourceConnector
         pending = { projects, last: false, complete: false, invalidRows, attempts: 1 };
       }
     }
+    const complete = invalidTotal === 0 && hubsNotRead.length === 0;
     yield pending
-      ? { ...pending, last: true, complete: invalidTotal === 0 }
-      : { projects: [], last: true, complete: true, invalidRows: 0, attempts: 1 };
+      ? { ...pending, last: true, complete, ...notRead }
+      : { projects: [], last: true, complete, invalidRows: 0, attempts: 1, ...notRead };
   }
 
   async *walkFolders(

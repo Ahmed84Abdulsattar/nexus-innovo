@@ -93,12 +93,52 @@ export interface TrackedSourceFile {
   region: string | null;
 }
 
+/** A hub the connector did not read, as the last project list named it (P2-50c, Q692). */
+export interface BimSourceHubNotRead {
+  /** The source's own hub id. */
+  id: string;
+  /** As reported; null when the source sends none. */
+  name: string | null;
+}
+
+/** Most hubs not read that the cursor keeps; the `notShown[]` list holds at most 200 lines anyway. */
+export const HUBS_NOT_READ_MAX = 200;
+const HUB_ID_MAX = 500;
+const HUB_NAME_MAX = 500;
+
 /** What the job remembers between runs (`integration.cursor`, job `bim_source_sync`). Bookkeeping only. */
 export interface BimSourceCursor {
   /** The start (ISO) of the last run that read the project list to its last page. */
   projectsListedAt?: string;
   /** The tracked file (`bim.source_item.id`) the version poll finished last when it was cut: it goes on after it. */
   versionsAfter?: string;
+  /**
+   * The hubs whose region the connector does not know, as the last project list that reached its last page named
+   * them (P2-50c, Q692). The list is read once a day, so they are kept here and every run's `notShown[]` names them.
+   * Absent when that list named none.
+   */
+  hubsNotRead?: BimSourceHubNotRead[];
+}
+
+/**
+ * The stored hubs not read, or undefined when none is left (stored data, not trusted input; review L3). Not an array:
+ * none. An entry that is not an object, or whose id is not text of 1 to 500 characters, or whose name is neither null
+ * nor text of at most 500, is dropped. Each id once (the first wins). At most `HUBS_NOT_READ_MAX` kept.
+ */
+export function storedHubsNotRead(value: unknown): BimSourceHubNotRead[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: BimSourceHubNotRead[] = [];
+  const seen = new Set<string>();
+  for (const hub of value as unknown[]) {
+    if (out.length >= HUBS_NOT_READ_MAX) break;
+    if (typeof hub !== 'object' || hub === null || Array.isArray(hub)) continue;
+    const { id, name } = hub as Record<string, unknown>;
+    if (typeof id !== 'string' || id === '' || id.length > HUB_ID_MAX || seen.has(id)) continue;
+    if (name !== null && (typeof name !== 'string' || name.length > HUB_NAME_MAX)) continue;
+    seen.add(id);
+    out.push({ id, name });
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 export interface UpdateOf<T> {
@@ -198,8 +238,10 @@ export class BimSourceStore {
   async loadCursor(): Promise<BimSourceCursor> {
     const value = await this.loadCursorValue(BIM_SOURCE_SYNC_JOB);
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
-    const { projectsListedAt, versionsAfter } = value as Record<string, unknown>;
+    const { projectsListedAt, versionsAfter, hubsNotRead } = value as Record<string, unknown>;
+    const hubs = storedHubsNotRead(hubsNotRead);
     return {
+      ...(hubs !== undefined ? { hubsNotRead: hubs } : {}),
       ...(typeof projectsListedAt === 'string' && !Number.isNaN(Date.parse(projectsListedAt))
         ? { projectsListedAt }
         : {}),
