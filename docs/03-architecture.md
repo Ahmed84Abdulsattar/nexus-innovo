@@ -34,7 +34,7 @@ Key rules shown by the diagram:
 | `apps/web` | React 19 + Vite + TypeScript, ArcGIS Maps SDK for JS | Azure Static Web Apps (or Container App with nginx if private networking is required) | CDN, no servers | Static files only. No secrets except public client IDs. |
 | `apps/api` | NestJS 11 (Fastify) on Node 22 LTS | Azure Container Apps | 1→N replicas on HTTP load | Stateless. Any replica can serve any request. |
 | `apps/worker` | NestJS standalone application, same codebase | Azure Container Apps (min 1, max 1 for the poller) | Leader lock; split jobs later | The only DATOMS caller. Scheduled jobs plus a job runner. |
-| Database | Azure Database for PostgreSQL Flexible Server 16 | Managed, zone-redundant HA in prod | Vertical first, then read replica | Schemas: `core`, `access`, `telemetry`, `events`, `integration`, `audit` (see `06-database.md`) |
+| Database | Azure Database for PostgreSQL Flexible Server 16 | Managed, zone-redundant HA in prod | Vertical first, then read replica | Schemas: `core`, `access`, `telemetry`, `events`, `integration`, `audit`, and `bim` in phase 2 (see `06-database.md`) |
 | Live push | Azure Web PubSub | Managed | Units | **Not used in phase 1 (ADR 0017):** the resource may exist (S0-02) but nothing connects to it. When push is built: one hub `nexus`, one group per project, slim messages, joins done on the server after a scope check (ADR 0008). |
 | Files (later) | Azure Blob Storage | Managed | — | Private. Short-lived SAS links only. |
 
@@ -46,7 +46,7 @@ Each module has its own folder, its own tables (schema prefix or table list in `
 | `access` | users, roles, group mappings, project access, permission checks | 1 |
 | `audit` | audit log | 1 |
 | `portfolio` | organisations, projects/sites, districts, project state | 1 |
-| `spatial` | buildings, levels, zones, coordinates (BIM-ready) | 1 (tables), 3 (features) |
+| `spatial` | buildings, levels, zones, coordinates (BIM-ready) | 1 (tables), 2 (read routes: P2-09, P2-31, P2-48a) |
 | `assets` | assets, asset types, nameplate info, source links | 1 |
 | `telemetry` | parameter dictionary, latest packets, raw packets, rollups, status and location history | 1 |
 | `energy` | energy views over assets and telemetry (no data of its own) | 1 |
@@ -55,7 +55,8 @@ Each module has its own folder, its own tables (schema prefix or table list in `
 | `integrations` | connectors, sync runs, linking to-do, health, rate and credit budget | 1 |
 | `live` | Web PubSub tokens and publishing. **Not built in phase 1** (ADR 0017) | 2+ |
 | `admin` | admin endpoints that combine the above (projects, settings, feature flags) | 1 |
-| `materials`, `manpower`, `media`, `weather`, `bim`, `reporting` | future | 2+ |
+| `bim` | model registry, levels, zones and plans read from Autodesk (ADR 0018, ADR 0025, ADR 0026) | 2 (in progress, `docs/sprints/P2.md`) |
+| `materials`, `manpower`, `media`, `weather`, `reporting` | future | 2+ |
 
 **Module rules:**
 - A module may read another module's data only through that module's exported service, never by querying its tables directly. The one exception is read-only SQL views made for that purpose.
@@ -168,6 +169,7 @@ A 403 from the events endpoint stops only this job (it retries now and then); a 
 packages/connectors/
   core/          → SourceConnector interface + shared types (SourceSite, SourceAsset, SourceReading, SourceEvent)
   datoms/        → DATOMS implementation (wraps packages/datoms-client)
+  autodesk-forma/ → Autodesk Forma / APS model source (phase 2, ADR 0025, ADR 0026); core/ also has the phase 2 interfaces (ADR 0020)
   <future>/      → e.g. hse-system, materials, weather
 ```
 ```ts
@@ -177,7 +179,7 @@ interface SourceConnector {
   listAssets(): Promise<{ assets: SourceAsset[]; total?: number; complete: boolean }>;
   // batches; a reading carries values (and kind) when the source has them
   readLatest(scope: { mode: 'fleet' } | { mode: 'ids'; externalIds: string[] }): AsyncIterable<SourceReadingBatch>;
-  listSites?(): Promise<SourceSite[]>;                             // only sources with a site list; DATOMS sites come in the bulk rows
+  listSites?(): Promise<SourceSite[]>;                             // only sources with a site list (DATOMS: List Sites, D21-06)
   readEvents?(window: { from: Date; to: Date }, options?: { signal?: AbortSignal; maxPages?: number }): AsyncIterable<SourceEventPage>; // DATOMS Customer Events (ADR 0015)
   fetchHistory?(assetId: string, from: Date, to: Date): AsyncIterable<SourceReading>;  // DATOMS: on hold (ADR 0010)
 }
@@ -190,7 +192,7 @@ Two cloud environments only (ADR 0008):
 | Env | Purpose | Data | Deploy |
 |---|---|---|---|
 | local | developer machines | fixtures (recorded DATOMS responses), docker-compose PostgreSQL 16 | `pnpm dev` |
-| dev | shared integration | fixtures, or a small id-mode subset of live DATOMS with a small `budget.max_share` (ADR 0005); a DATOMS test org if provided (Q7, Q10). The provisional test key (until 10 Nov 2026) is only in developers' local `.env`, so cloud dev stays on fixtures for now (`07` §3.1) | automatic on merge to `main` |
+| dev | shared integration | fixtures, or a small id-mode subset of live DATOMS with a small `budget.max_share` (ADR 0005); a DATOMS test org if provided (Q7, Q10). The provisional test key expired on 10 Nov 2026 (Q77 asks for a new one), so cloud dev stays on fixtures for now (`07` §3.1) | automatic on merge to `main` |
 | prod | all users, and the pilot (S9: only pilot users are assigned to the Entra app) | live DATOMS, full fleet; the only environment that polls the full fleet | manual approval |
 
 - All infrastructure is defined in Bicep (`infra/`). The same templates are used for every environment, with different parameter files (`dev`, `prod`).
@@ -200,7 +202,7 @@ Two cloud environments only (ADR 0008):
 
 ## 7. Cross-cutting
 - **Config:** env vars validated at start-up (zod). Secrets are read from Key Vault through the managed identity.
-- **Logging:** today the API and the worker use Nest's default logger (plain text on the console). Planned with S8-02: pino JSON logs → App Insights. Every request and DATOMS call has a correlation ID.
+- **Logging:** the API and the worker use Nest's logger on the console, plus OpenTelemetry request records to Application Insights when its connection string is set (Q292, `04` "Logging / telemetry"); pino is not used. Every request and DATOMS call has a correlation ID.
 - **Errors:** RFC 7807 problem+json from the API. Users never see stack traces.
 - **Time:** everything is stored in UTC (`timestamptz`). Display uses Asia/Dubai.
 - **IDs:** internal `uuid` (v7 where available). External IDs are kept as text in `external_id`.

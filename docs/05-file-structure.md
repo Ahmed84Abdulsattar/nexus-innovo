@@ -57,6 +57,9 @@ nexus/
 │                                     # (agents read these)
 │
 ├── scripts/                          # repo tools, not app code
+│   ├── check-doc-links.mjs           # pnpm docs:links: every relative link and backticked repo path in docs/ exists (P2-DOCS)
+│   ├── check-doc-links.allow.json    # paths the docs name on purpose that do not exist, each with its reason
+│   ├── check-doc-links.test.mjs      # pnpm docs:links:test (node --test; a step of the ci job): the rules, then the real docs
 │   ├── gen-backlog.py                # regenerates docs/source/backlog.md from the sprint sheet
 │   ├── pg-local.ps1                  # start/stop a portable PostgreSQL 16 on Windows (no Docker, no admin)
 │   └── mock-api/                     # P2-34: the phase 2 mock API for the frontend (Stoplight Prism). A developer tool only:
