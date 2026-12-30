@@ -5,7 +5,7 @@ import {
   PostgresAdminIntegrationsRepository,
 } from './admin-integrations.repository.js';
 
-/** GET /v1/admin/integrations/health and /runs (S3-06). Read only. */
+/** GET /v1/admin/integrations/health, /runs (S3-06) and /sources (P2-50c). Read only. */
 @Module({
   controllers: [AdminIntegrationsController],
   providers: [

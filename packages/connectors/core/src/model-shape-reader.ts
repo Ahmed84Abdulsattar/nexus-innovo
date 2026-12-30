@@ -8,8 +8,9 @@ import type { SourceModelProjectRef } from './model-source-connector.js';
  *
  * A model source that can read an outline implements this next to `ModelSourceConnector`. NONE DOES TODAY: the
  * Autodesk connector has the raw reads (`readOutline`, `readGeoreference`, `docs/07b` section 8.4), but how they
- * place a building on the earth is not proven (Q504, Q505), and there are no keys (Q527). The worker registers the
- * shape fill only when a reader is provided (Q678).
+ * place a building on the earth is not proven (Q504, Q505), and there are no keys (Q527). The job is wired (Q706):
+ * the worker's `createBimSourceSyncSteps(connector, { shapeReader })` adds the shape fill right after the model sync
+ * only when a reader is provided (Q678).
  *
  * THE SOURCE'S KNOWLEDGE STAYS IN THE READER (Q679): turning the model's coordinates and its georeference into WGS
  * 84, and its distance unit into metres, is the reader's work, because only the reader knows the source's fields.

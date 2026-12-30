@@ -228,7 +228,7 @@ export const projectOverviewSchema = z.object({
 });
 export type ProjectOverview = z.infer<typeof projectOverviewSchema>;
 
-// ---- GET /v1/admin/integrations/health (x-changed), GET /v1/admin/integrations/sources ----
+// ---- GET /v1/admin/integrations/health (x-changed) ----
 
 /** The source of the health screen when the query names none. */
 export const INTEGRATION_HEALTH_DEFAULT_SOURCE = 'datoms';
@@ -243,6 +243,8 @@ export type IntegrationHealthQuery = z.infer<typeof integrationHealthQuerySchema
 
 /** The kind of thing an Autodesk job could not show. */
 export const SYNC_NOT_SHOWN_KINDS = [
+  /** P2-50c (Q692): a hub (account) of the source that was not read at all, so none of its projects is listed. */
+  'source_hub',
   'source_project',
   'model_file',
   'model_version',
@@ -255,6 +257,8 @@ export type SyncNotShownKind = z.infer<typeof syncNotShownKindSchema>;
 
 /** Why it is not shown: fixed words only. The fix is always in the source. */
 export const SYNC_NOT_SHOWN_REASONS = [
+  /** P2-50c (Q692): the hub reports a region the connector does not know, so it is not read with a guessed one. */
+  'hub_region_unknown',
   'no_project_code_match',
   'several_project_code_matches',
   'viewable_not_finished',
@@ -317,15 +321,5 @@ export const syncNotShownDetailsSchema = z.object({
 export type SyncNotShownDetails = z.infer<typeof syncNotShownDetailsSchema>;
 // In the health answer these fields are typed in `integrationRunDetailsSchema` (admin-integrations.ts, P2-50b).
 
-/** One source system Nexus knows, with the result of its last run. */
-export const integrationSourceSchema = z.object({
-  sourceSystem: sourceSystemText,
-  sourceName: z.string(),
-  enabled: z.boolean(),
-  lastRunAt: orNull(z.iso.datetime()).optional(),
-  lastRunOk: orNull(z.boolean()).optional(),
-});
-export type IntegrationSource = z.infer<typeof integrationSourceSchema>;
-
-export const integrationSourceListSchema = z.object({ items: z.array(integrationSourceSchema) });
-export type IntegrationSourceList = z.infer<typeof integrationSourceListSchema>;
+// The source list (`GET /v1/admin/integrations/sources`) is typed in `admin-integrations.ts` beside the health answer,
+// because each source names its health jobs (`SyncRunJob`; P2-50c, Q691).

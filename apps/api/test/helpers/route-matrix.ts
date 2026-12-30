@@ -538,6 +538,11 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 200,
     request: () => get('/v1/admin/integrations/runs?job=live_poll'),
   },
+  'GET /admin/integrations/sources': {
+    adminWide: ADMIN_WIDE_INTEGRATIONS,
+    ok: 200,
+    request: () => get('/v1/admin/integrations/sources'),
+  },
   'GET /admin/source-sites': {
     adminWide: ADMIN_WIDE_INTEGRATIONS,
     ok: 200,
@@ -735,6 +740,7 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
 
   'GET /admin/integrations/health': p('admin.integrations', ADMIN_ONLY),
   'GET /admin/integrations/runs': p('admin.integrations', ADMIN_ONLY),
+  'GET /admin/integrations/sources': p('admin.integrations', ADMIN_ONLY),
   'GET /admin/source-sites': p('admin.integrations', ADMIN_ONLY),
   'POST /admin/source-sites/:id/retire': p('admin.integrations', ADMIN_ONLY),
   'GET /admin/link-todo': p('admin.integrations', ADMIN_ONLY),
