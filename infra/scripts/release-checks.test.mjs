@@ -1451,15 +1451,17 @@ test('review L1: the weekly scan has an environment of its own, limited to main'
   assert.equal(weekly.jobs.images.if, "${{ needs.records.outputs.found == 'true' }}");
 });
 
-test('P2-36a review L4: perf.yml runs by hand only, reads only, and pins what ci.yml pins', () => {
+test('P2-36a review L4: perf.yml runs by hand or by the label perf-full only, reads only, and pins what ci.yml pins', () => {
   const text = readRepo('.github/workflows/perf.yml');
   const perf = parseWorkflow(text, 'perf.yml');
   same(Object.keys(perf).sort(), ['jobs', 'name', 'on', 'permissions'], 'perf.yml: the top-level keys');
   same(perf.name, 'perf', 'perf.yml: the name');
-  same(perf.on, { workflow_dispatch: null }, 'perf.yml: started by hand only');
+  same(perf.on, { workflow_dispatch: null, pull_request: { types: ['labeled'] } }, 'perf.yml: by hand or by a label only');
   same(perf.permissions, { contents: 'read' }, 'perf.yml: the permissions');
   same(Object.keys(perf.jobs), ['perf-full'], 'perf.yml: the jobs');
   const job = perf.jobs['perf-full'];
+  // A label starts it only when the label is perf-full (only people with write access add labels).
+  same(job.if, "github.event_name == 'workflow_dispatch' || github.event.label.name == 'perf-full'", 'perf.yml: the gate');
   assert.equal(job.permissions, undefined, 'perf.yml: the job takes the permissions of the file');
   assert.doesNotMatch(text, /\$\{\{\s*secrets\./, 'perf.yml: no secret');
   assert.ok(job.steps.some((step) => step.run === 'pnpm perf:full'), 'perf.yml: runs pnpm perf:full');

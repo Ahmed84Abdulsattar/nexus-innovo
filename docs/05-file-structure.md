@@ -31,7 +31,7 @@ nexus/
 │   ├── workflows/
 │   │   ├── ci.yml                    # lint, typecheck, test, build, contract tests on every PR; secret scan, `pnpm audit`, actionlint
 │   │   ├── e2e.yml                   # the three Playwright suites of apps/web on every PR and push to main (mock, nav, real API in three shards; docs/14)
-│   │   ├── perf.yml                  # P2-36a: `pnpm perf:full` (the loading measurement in Chromium), by hand only; reads only, no secret
+│   │   ├── perf.yml                  # P2-36a: `pnpm perf:full` (the loading measurement in Chromium), by the PR label perf-full or by hand; reads only, no secret
 │   │   ├── model-bench.yml           # P2-60: route B smoke of tools/model-bench on PRs that touch it; the measurement by hand. No secret
 │   │   ├── deploy-dev.yml            # build, scan and release to dev (by hand until three releases by hand went well, Q290)
 │   │   ├── deploy-prod.yml           # promotes the digests of a dev release; manual approval (ADR 0008)
