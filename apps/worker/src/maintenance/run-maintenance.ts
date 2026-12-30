@@ -127,8 +127,10 @@ export const DDL_LOCK_TIMEOUT = '3s';
 /** The parents `core.analyze_event_parents()` analyses (fixed in the function; it takes no argument). */
 export const ANALYZED_PARENTS = ['events.event', 'events.event_read'] as const;
 /**
- * The ANALYZE step's own statement timeout. On PostgreSQL 16 ANALYZE of a parent also samples each partition again,
- * a few seconds a day; this only stops a step that hangs.
+ * The ANALYZE step's own statement timeout, its cap. On PostgreSQL 16 ANALYZE of a parent also samples each partition
+ * again: with 730 days of monthly partitions (about 25 per parent) and a cold cache that can take tens of seconds, so
+ * the step's time is recorded (`details.analyzeMs`, and the job's log line). Over 120 s the step fails with 57014
+ * and the run is `partial`; the next daily run tries again.
  */
 export const ANALYZE_STATEMENT_TIMEOUT = '120s';
 /** `sync_run` rows are deleted in batches of this size (I3). */
@@ -231,11 +233,15 @@ export async function runMaintenance(options: MaintenanceOptions): Promise<Maint
   if (options.signal?.aborted) {
     warn({ code: 'step_failed', step: 'analyze', message: 'aborted: leadership lost' });
   } else {
+    const analyzeStarted = performance.now();
     try {
       await analyzeEventParents(db);
       details.analyzed = [...ANALYZED_PARENTS];
     } catch (error) {
       warn({ code: 'step_failed', step: 'analyze', message: safeError(error) });
+    } finally {
+      // Also when it failed: a step stopped by the cap shows about 120,000 here.
+      details.analyzeMs = Math.round(performance.now() - analyzeStarted);
     }
   }
 
