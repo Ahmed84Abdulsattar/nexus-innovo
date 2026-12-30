@@ -160,7 +160,13 @@ describe("the product's application never writes (Q821)", () => {
 
   it("the spike's client of the AUTODESK_* pair orders nothing: no bucket, no translation, no request sent", async () => {
     const fake = spikeFake();
-    const access = spikeAccess(takeSpikeSecrets({ ...app }), fake.fetch);
+    const access = spikeAccess(
+      takeSpikeSecrets({
+        AUTODESK_CLIENT_ID: 'synthetic-app-id',
+        AUTODESK_CLIENT_SECRET: 'synthetic-app-secret',
+      }),
+      fake.fetch,
+    );
     await expect(
       access.aps!.ensureBucket('US', { key: 'synthetic-bucket', policy: 'temporary' }),
     ).rejects.toThrow(/read scopes only/);
