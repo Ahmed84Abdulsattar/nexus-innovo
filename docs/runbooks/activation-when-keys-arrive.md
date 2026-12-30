@@ -1,7 +1,7 @@
 # Runbook: the day an outside input arrives
 
 - **For:** Ahmed (DevOps, Azure, keys, costs). Some steps are for the BIM team, the Forma hub admin, Innovo IT or the agents. Each step says who does it.
-- **Written:** 2026-12-30 (P2-DOCS), checked against `p2-main` at 26858c3. Before you start, check `git log` and `docs/open-questions.md` for newer work.
+- **Written:** 2026-12-30 (P2-DOCS), checked against `p2-main` at b226005. Before you start, check `git log` and `docs/open-questions.md` for newer work.
 - **What it is:** one section for each outside input that Nexus is waiting for. Each section says what arrives, who does what, the exact config names, the commands, how to check that it worked and how to go back. It links to the runbooks that hold the details and does not repeat them.
 
 **Rules for every step**
@@ -55,8 +55,8 @@ How the code behaves (`docs/04-tech-stack.md`, the rows for these names; Q706, Q
 - **Kill switch** (Q717, migration `0038_autodesk_source_enabled`): `core.source_system.enabled` of `autodesk_forma`.
   - False: `bim-source-sync` skips every run before it calls Autodesk. It writes one info line and no `sync_run` row.
   - True again: the next run continues where the last one stopped.
-- **The building shapes switch, `AUTODESK_SHAPE_READER_ENABLED` (worker, not a secret), comes with P2-48c** (PR #48, Q764). It is **not on `p2-main` at 26858c3** (Q772): there, the shape fill (P2-48b) has no real `ModelShapeReader`, so the step is not in the list.
-  - With P2-48c: the worker passes the Autodesk shape reader to the steps in `apps/worker/src/jobs/jobs.module.ts` only when the five `AUTODESK_*` are set **and** this is `true`.
+- **The building shapes switch, `AUTODESK_SHAPE_READER_ENABLED` (worker, not a secret; P2-48c, Q764)**, on `p2-main` at b226005 (`apps/worker/src/config/env.ts`, `.env.example`, `docs/04`).
+  - The worker passes the Autodesk shape reader to the steps in `apps/worker/src/jobs/jobs.module.ts` only when the five `AUTODESK_*` are set **and** this is `true`.
   - Strict `true` or `false`; blank means false; any other value stops the start. With no Autodesk source it changes nothing.
   - It is set to true only after the spike has confirmed Q681 (as narrowed by Q761 and Q762 of P2-48c). See 1.6.
 - **Azure: nothing is wired yet** (Q711, P2-47).
@@ -141,11 +141,10 @@ How a Forma project is linked to a Nexus project, which files are models, and ho
 ### 1.6 Q681 confirmed: the building shapes (backend agent, then review)
 
 1. The spike answers the seven items of Q681 and Q683 (how long one read may take), and the items of P2-48c that wait on it (Q761, Q762).
-2. Check that P2-48c (PR #48) has merged: `AUTODESK_SHAPE_READER_ENABLED` is in `.env.example` and in `docs/04`. If it has not, the shapes wait for it (Q772).
-3. Set `AUTODESK_SHAPE_READER_ENABLED=true` for the worker (locally in your `.env`; in Azure a plain setting, which `infra/scripts/release.mjs` must list first, as in 1.8) and restart the worker. From then on, the step `shape-fill` runs right after `model-sync` in each `bim-source-sync` run.
-4. If a version's outline cannot be read, the reader answers `outline_not_readable` for it, and the map shows no shape. That is the designed result, not a fault.
-5. **Check:** after the next run, the buildings of a linked project have a shape on the map, and a model without a georeference has none (`docs/06` section 3 items 21 and 28).
-6. **Go back:** set it to `false` (or empty) and restart the worker. Shapes already stored are not deleted.
+2. Set `AUTODESK_SHAPE_READER_ENABLED=true` for the worker (locally in your `.env`; in Azure a plain setting, which `infra/scripts/release.mjs` must list first, as in 1.8) and restart the worker. From then on, the step `shape-fill` runs right after `model-sync` in each `bim-source-sync` run.
+3. If a version's outline cannot be read, the reader answers `outline_not_readable` for it, and the map shows no shape. That is the designed result, not a fault.
+4. **Check:** after the next run, the buildings of a linked project have a shape on the map, and a model without a georeference has none (`docs/06` section 3 items 21 and 28).
+5. **Go back:** set it to `false` (or empty) and restart the worker. Shapes already stored are not deleted.
 
 ### 1.7 The first real run and its call count (Q527)
 
@@ -196,7 +195,7 @@ Two decisions go with this PR:
 - **The secret names** (Q773).
 - **Whether the API gets its own, narrower APS key** (Q774). Today the API holds the full service-account key, so it can mint `data:read` tokens. A separate key for the API would mean separate secrets, each read by one identity only.
 
-`TICKET_SECRET` is not read by any code at 26858c3; only a made-up test value exists, in `.gitleaks.toml`. If a later PR adds it, the same rule applies.
+`TICKET_SECRET` is not read by any code at b226005; only a made-up test value exists, in `.gitleaks.toml`. If a later PR adds it, the same rule applies.
 
 **On the day, after that PR:**
 
@@ -217,7 +216,7 @@ Two decisions go with this PR:
 2. Write the previous key as a new version. The `ops` identity cannot read values, so either issue a new key or use break-glass (`azure-environment.md` section 6).
 3. Restart the apps (`az containerapp revision restart`, or activate a revision with `az containerapp revision activate`, `release.md` section 5).
 
-The references have no version: a revision, old or new, reads the newest **enabled** version of each secret when it starts. Going back to an older revision only restarts the app; the secret version decides what it reads. Disabling only the newest version does **not** fall back to the version before it.
+The references have no version, and a reference without a version reads the latest version, which must be enabled. A revision, old or new, reads it when it starts. Going back to an older revision only restarts the app; the secret version decides what it reads. Disabling only the newest version does **not** fall back to the version before it.
 
 ## 2. The DATOMS production key
 
@@ -345,7 +344,7 @@ Since ADR 0026, nothing is loaded by hand. A source that brought nothing is not 
 
 **Steps and check:** two full rehearsals, one of them with live DATOMS. Before each one, run `pnpm perf:full` (`docs/14-testing-quality.md`, "Loading performance") and warm up the models.
 
-**Blocked (Q778):** P2-25 depends on P2-24, which is not on `p2-main` at 26858c3 (it is in review, PR #49, Q750 to Q760).
+**Blocked (Q778):** P2-25 depends on P2-24, which is not on `p2-main` at b226005 (it is in review, PR #49, Q750 to Q760).
 
 - On `p2-main` there is no demo script, no `demo:*` command in `package.json`, no demo env example and no laptop demo runbook. Use the commands of P2-24's runbook once it has merged.
 - P2-25's row still names P2-33 (dropped) and Q355 (superseded).
@@ -481,7 +480,7 @@ One line each; the rows in `docs/open-questions.md` have the details.
 These were added to `docs/open-questions.md` on 2026-12-30 (P2-DOCS):
 
 - Q770 and Q771: the docs link check (decided as built).
-- Q772: no switch for the shape reader on `p2-main` at 26858c3; P2-48c adds one (Q764).
+- Q772: answered by P2-48c (merged at b226005): the switch is `AUTODESK_SHAPE_READER_ENABLED` (Q764).
 - Q773 and Q774: the Autodesk secrets in Azure, and a narrower key for the API.
 - Q775: no command tests the Autodesk keys.
 - Q776: what the first run's call count is compared with.

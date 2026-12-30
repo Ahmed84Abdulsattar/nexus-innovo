@@ -22,7 +22,7 @@ docs/                    the source of truth
   00-README.md … 14-…    product, requirements, architecture, stack, files, database,
                          DATOMS, auth, map, API, frontend, scale, roadmap, testing
   adr/                   decision records 0001–0026 (and 0000-template.md)
-  open-questions.md      questions and their answers (Q1–Q787, with gaps in the numbers)
+  open-questions.md      questions and their answers (Q1–Q800, with gaps in the numbers)
   scope/                 what the DATOMS API can supply, per requirement (ADR 0014);
                          gap analysis of the 21 Oct 2026 DATOMS reference
   sprints/               task plans (S0–S2, D21-events, D21-06-sites, Q64-data-issue), an early
@@ -45,17 +45,19 @@ apps/
                          state/, events/, linking/, catalogue/, rollup/, maintenance/, leader/,
                          scheduler/, budget/, common/, config/, db/, observability/
 packages/
-  shared/                types, zod schemas, permission keys, settings classification,
-                         location and event redaction rules
-  datoms-client/         ALL DATOMS knowledge: URLs, limits, budget, errors; every field name in
-                         src/mapping.ts; fixtures/ (recorded responses); scripts/ (the CLI)
-  connectors/core, datoms, autodesk-forma  the source-neutral interfaces, the DATOMS connector and
-                         the Autodesk Forma model source (phase 2)
+  shared/                zod schemas (the types come from them), permission keys, settings
+                         classification, location and event redaction rules, secret-safe env
+  datoms-client/         ALL DATOMS knowledge: api.ts (budget, retries, page walks), http, config;
+                         every field name in src/mapping.ts; fixtures/ (recorded responses);
+                         scripts/ (live CLI, fixture recorder and redactor, fleet analysis)
+  connectors/core, datoms, autodesk-forma  the source-neutral interfaces and the catalogue sync
+                         (core/src/catalogue/), the DATOMS connector, and the Autodesk Forma model
+                         source with its shape reader (phase 2, P2-48c)
   testing/               the fake connector only (a scripted SourceConnector for worker tests)
   config/                shared tsconfig, ESLint and Vitest presets; import-boundary rules
 db/
   schema.sql             the target schema (kept equal to the migrations by pnpm db:check)
-  migrations/            0001_init.sql (frozen) … 0039_analyze_event_parents (0026 on: phase 2); one new file per change
+  migrations/            0001_init.sql (frozen) … 0040_building_no_project_point (0026 on: phase 2); one new file per change
   roles.sql              database roles and grants
   seeds/                 dev seeds (local/dev only) and the DATOMS parameter seed (every env)
   src/, scripts/, test/, bench/   the @nexus/db package, its tools, tests and benchmarks

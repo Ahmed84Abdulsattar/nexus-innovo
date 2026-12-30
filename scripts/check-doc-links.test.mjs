@@ -20,6 +20,11 @@ describe('linkTargets', () => {
     assert.deepEqual(linkTargets('[spec]: ../db/schema.sql "the schema"'), ['../db/schema.sql']);
     assert.deepEqual(linkTargets('  [web]: https://x.test/a'), []);
   });
+
+  it('does not read a footnote as a link definition', () => {
+    assert.deepEqual(linkTargets('[^1]: see the note on page 3'), []);
+    assert.deepEqual(linkTargets('[^q]: ../missing.md'), []);
+  });
 });
 
 describe('backtickPaths', () => {
@@ -128,6 +133,29 @@ describe('staleAllowEntries', () => {
       'docs/a.md out/gone.md: no longer mentioned; remove the entry',
       'docs/a.md apps/planned.ts: no reason given',
     ]);
+  });
+});
+
+describe('staleAllowEntries and leftover folders', () => {
+  const root = mkdtempSync(join(tmpdir(), 'doc-links-dirs-'));
+  after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  mkdirSync(join(root, 'apps', 'gone', 'node_modules', 'x'), { recursive: true });
+  mkdirSync(join(root, 'apps', 'gone', 'dist'), { recursive: true });
+  mkdirSync(join(root, 'apps', 'real', 'node_modules'), { recursive: true });
+  writeFileSync(join(root, 'apps', 'real', 'package.json'), '{}');
+  writeFileSync(join(root, 'docs', 'a.md'), '`apps/gone/` `apps/real/`');
+  const entry = (target) => ({ file: 'docs/a.md', target, why: 'test' });
+
+  it('keeps a tracked folder entry whose folder holds only node_modules and dist', () => {
+    assert.deepEqual(staleAllowEntries(root, [entry('apps/gone/')]), []);
+  });
+
+  it('flags a tracked folder entry whose folder holds a real file now', () => {
+    assert.deepEqual(
+      staleAllowEntries(root, [entry('apps/real/')]).map((s) => s.why),
+      ['docs/a.md apps/real/: exists now or is no longer mentioned; remove the entry'],
+    );
   });
 });
 

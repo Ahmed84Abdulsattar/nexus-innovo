@@ -76,7 +76,7 @@ The worker has folders, not feature modules. The jobs are in `apps/worker/src/jo
 | `poll`, `state` | the 60 s bulk poll (S3-03); status and location from the Asset List | 1 |
 | `rollup` | 5-minute, hourly and daily rollups by SQL, Dubai days (S4-01, ADR 0007) | 1 |
 | `events` | the DATOMS Customer Events sync (ADR 0015) | 1 |
-| `maintenance` | daily partition create and drop (S3-08) | 1 |
+| `maintenance` | daily partition create and drop (S3-08), `sync_run` prune, then the step `analyze`: `ANALYZE` of the partitioned parents `events.event` and `events.event_read` (Q734, migration 0039) | 1 |
 | `budget` | the budget's memory of DATOMS calls (`integration.api_call`) | 1 |
 | `config`, `db`, `observability` | env check at start; database module and short transactions; metric log lines and the heartbeat | 1 |
 | `common` | `isolatedJob()` for the phase 2 sources (P2-04) | 2 |

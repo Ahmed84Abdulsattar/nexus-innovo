@@ -71,7 +71,8 @@ export function stripFences(text) {
 export function linkTargets(line) {
   const out = [];
   const keep = (t) => !/^[a-z][a-z0-9+.-]*:/i.test(t) && !t.startsWith('#');
-  const definition = /^\s{0,3}\[[^\]]+\]:\s*<?([^\s>]+)>?/.exec(line);
+  // A footnote `[^1]: text` is not a link definition.
+  const definition = /^\s{0,3}\[(?!\^)[^\]]+\]:\s*<?([^\s>]+)>?/.exec(line);
   if (definition) {
     if (keep(definition[1])) out.push(definition[1]);
     return out;
@@ -116,9 +117,19 @@ function listing(dir) {
   return listings.get(dir);
 }
 
-/** Whether `p` exists with exactly this case below `root` (outside `root`: whether it exists at all). */
-function existsIn(root, p) {
+/** What a folder may hold that git does not track: a folder with only these is a leftover of a branch, not a file. */
+const BUILD_LEFTOVERS = new Set(['node_modules', 'dist', '.turbo']);
+
+/**
+ * Whether `p` exists with exactly this case below `root` (outside `root`: whether it exists at all). With
+ * `strictDirs`, a folder that holds nothing but `node_modules`, `dist` or `.turbo` does not count (the stale check:
+ * an app removed on a branch leaves such a folder behind in a checkout, though git has no file there).
+ */
+function existsIn(root, p, strictDirs = false) {
   if (!existsSync(p)) return false;
+  if (strictDirs && statSync(p).isDirectory() && [...listing(p)].every((name) => BUILD_LEFTOVERS.has(name))) {
+    return false;
+  }
   const rel = relative(root, p);
   if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return true;
   let dir = root;
@@ -142,7 +153,7 @@ function numberedDoc(docs, p) {
  * file is relative to root, kind is 'link' or 'path', and history is true for a path in a plan or a log (listed only
  * with `includeHistory`, and never a failure). With `mentions`, every backticked path is returned, found or not.
  */
-export function checkDocs(root, allow = [], { includeHistory = false, mentions = false } = {}) {
+export function checkDocs(root, allow = [], { includeHistory = false, mentions = false, strictDirs = false } = {}) {
   const docs = join(root, 'docs');
   const files = [
     ...listMarkdown(docs, [join(docs, 'source')]),
@@ -182,9 +193,9 @@ export function checkDocs(root, allow = [], { includeHistory = false, mentions =
         if (allowed.has(`${rel}|${target}`) || allowedAnywhere.has(target)) continue;
         const clean = target.replace(/\/$/, '');
         const found =
-          existsIn(root, resolve(here, clean)) ||
-          existsIn(root, resolve(docs, clean)) ||
-          existsIn(root, resolve(root, clean)) ||
+          existsIn(root, resolve(here, clean), strictDirs) ||
+          existsIn(root, resolve(docs, clean), strictDirs) ||
+          existsIn(root, resolve(root, clean), strictDirs) ||
           numberedDoc(docs, clean) ||
           (!clean.includes('/') && mdNames.has(clean));
         if (!found) problems.push({ file: rel, line: i + 1, kind: 'path', target, history });
@@ -196,11 +207,11 @@ export function checkDocs(root, allow = [], { includeHistory = false, mentions =
 
 /**
  * The allow-list entries that must go, as `{ entry, why }`: an entry with no reason; a tracked entry whose path
- * exists now or that no living doc mentions any more; an `untracked` entry that no living doc mentions any more
+ * exists now (a folder with only `node_modules`, `dist` or `.turbo` does not count) or that no living doc mentions any more; an `untracked` entry that no living doc mentions any more
  * (its path may exist in one checkout and not in another, so existing is not stale).
  */
 export function staleAllowEntries(root, allow) {
-  const missing = checkDocs(root, []);
+  const missing = checkDocs(root, [], { strictDirs: true });
   const mentioned = checkDocs(root, [], { mentions: true });
   const out = [];
   for (const entry of allow) {
