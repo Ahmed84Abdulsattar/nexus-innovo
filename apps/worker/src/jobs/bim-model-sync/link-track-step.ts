@@ -8,6 +8,7 @@ import type {
 import { linkSourceProjects, markModelFiles, type ProjectLinkResult } from './model-rules.js';
 
 export const MODEL_LINK_TRACK_STEP_NAME = 'model-link-track';
+export const MODEL_TRACK_STEP_NAME = 'model-track';
 
 /** Most `source_project_ambiguous` warnings one run writes; the rest are one `source_project_ambiguous_more`. */
 export const MAX_AMBIGUOUS_WARNINGS = 10;
@@ -28,8 +29,10 @@ export interface ModelLinkTrackOptions {
 }
 
 /**
- * P2-50: the `markTracked` step of `bim-source-sync` (it runs after the folder walks and before the version lists,
- * so the files it marks are polled, and read by the step of P2-39, in the same run).
+ * P2-50: the `link` step of `bim-source-sync`. It runs after the project list and BEFORE the folder walks (Q701):
+ * only a linked project is walked, so a project it links is walked in the same run. The files the walks then find
+ * are marked by `createModelTrackStep` (the `markTracked` step), so they are polled, and read by the step of P2-39,
+ * in the same run.
  *
  *   1. It links each source project to its Nexus project by the key of Q490 (`linkSourceProjects`). A second
  *      source project with the code of a project that is already fed is a warning, `source_project_ambiguous`.
@@ -57,6 +60,22 @@ export function createModelLinkTrackStep(options: ModelLinkTrackOptions = {}): B
         // each for the first `MAX_AMBIGUOUS_WARNINGS`, and one count for the rest (re-check L5).
         ...(result.ambiguous.length > 0 ? { warnings: ambiguityWarnings(result.ambiguous) } : {}),
       };
+    },
+  };
+}
+
+/**
+ * P2-50: the `markTracked` step of `bim-source-sync`. It runs after the folder walks and before the version lists,
+ * and marks, by the rule of Q491, the files the walks of this run found (`markModelFiles`; the links are those the
+ * `link` step made earlier in the run). Catalogue only, no request; a row that already says the same is not written.
+ */
+export function createModelTrackStep(): BimSourceSyncStep {
+  return {
+    name: MODEL_TRACK_STEP_NAME,
+    async run(context: BimSourceStepContext): Promise<BimSourceStepResult> {
+      const { db, run, sourceSystem } = context;
+      const tracked = await shortTx(db, run.signal, (trx) => markModelFiles(trx, sourceSystem));
+      return { read: 0, written: tracked };
     },
   };
 }

@@ -274,6 +274,10 @@ export const SYNC_NOT_SHOWN_REASONS = [
   'no_boundary',
   'no_view_for_level',
   'several_views_for_level',
+  /** P2-INTEG-W (Q704): rooms of a model with no level, or on a level the model's building does not have. */
+  'unknown_level',
+  /** P2-INTEG-W (Q704): room outlines not stored because the Nexus project has no point to measure them from (Q643). */
+  'no_project_point',
 ] as const;
 export const syncNotShownReasonSchema = z.enum(SYNC_NOT_SHOWN_REASONS);
 export type SyncNotShownReason = z.infer<typeof syncNotShownReasonSchema>;
@@ -282,13 +286,22 @@ export type SyncNotShownReason = z.infer<typeof syncNotShownReasonSchema>;
 export const SYNC_NOT_SHOWN_MAX = 200;
 export const SYNC_NOT_SHOWN_NAME_MAX = 300;
 
-/** One thing an Autodesk job could not show, and why. `name` is the source's own name, shown as text. */
+/**
+ * One thing an Autodesk job could not show, and why. `name` is the source's own name, shown as text.
+ *
+ * A COUNTED line (`count` set, P2-INTEG-W, Q703 and Q704) stands for several things of one kind and reason, with no
+ * name: the source projects that match no Nexus project (one line for all of them, `projectId` null), and the rooms
+ * of one project that are not zones or have no outline (one line per project and reason). A line without `count` is
+ * one thing.
+ */
 export const syncNotShownItemSchema = z.object({
   kind: syncNotShownKindSchema,
   /** The Nexus project, when the thing is linked to one. */
   projectId: orNull(z.uuid()),
   name: orNull(z.string().max(SYNC_NOT_SHOWN_NAME_MAX)),
   reason: syncNotShownReasonSchema,
+  /** How many things this line stands for, when it stands for more than a named one. */
+  count: z.number().int().min(1).optional(),
 });
 export type SyncNotShownItem = z.infer<typeof syncNotShownItemSchema>;
 

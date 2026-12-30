@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import {
+  RUN_DETAILS_MAX_CHARS,
   integrationHealthSchema,
   integrationRunSchema,
   type IntegrationHealth,
@@ -105,6 +106,37 @@ describe('the details of a run in an answer (P2-50b, Q671)', () => {
     });
     // A job with no notShown list is not cut.
     expect(cutNotShown({ job: 'x', warnings: [] }, 5)).toBeNull();
+  });
+
+  it('keeps the counted lines with no project first, then fills with the others (Q703)', () => {
+    const counted = {
+      kind: 'source_project',
+      projectId: null,
+      name: null,
+      reason: 'no_project_code_match',
+      count: 250,
+    };
+    const zones = { kind: 'zone', projectId: null, name: null, reason: 'unknown_level', count: 7 };
+    const lines = [
+      ...Array.from({ length: 199 }, (_, i) => line(`Floor ${i} ${'x'.repeat(200)}`)),
+      counted,
+    ];
+    const details = bimDetails(lines);
+    expect(JSON.stringify(details).length).toBeGreaterThan(RUN_DETAILS_MAX_CHARS);
+    const cut = detailsOf({ job: 'bim_source_sync', details }, RUN_DETAILS_MAX_CHARS);
+    expect(cut.detailsState).toBe('ok');
+    const kept = (cut.details as Record<string, unknown>)['notShown'] as unknown[];
+    expect(JSON.stringify(cut.details).length).toBeLessThanOrEqual(RUN_DETAILS_MAX_CHARS);
+    // The counted line stays, last as the worker wrote it; the named lines are the first ones that fit.
+    expect(kept.at(-1)).toEqual(counted);
+    expect(kept.slice(0, -1)).toEqual(lines.slice(0, kept.length - 1));
+    expect(kept.length).toBeLessThan(lines.length);
+    expect((cut.details as Record<string, unknown>)['notShownCount']).toBe(200);
+    // Two counted lines in the worker's order, both kept; a limit with room for them alone keeps only them.
+    const two = bimDetails([...lines.slice(0, 50), zones, counted]);
+    const onlyCounted = { ...two, notShown: [zones, counted], notShownTruncated: true };
+    const tight = cutNotShown(two, JSON.stringify(onlyCounted).length)!;
+    expect(tight['notShown']).toEqual([zones, counted]);
   });
 
   it('counts the whole list when the worker wrote no count', () => {

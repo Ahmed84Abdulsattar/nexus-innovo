@@ -2597,8 +2597,9 @@ INSERT INTO core.source_system (code, name) VALUES ('datoms', 'DATOMS IoT Platfo
 -- The model registry of Nexus (schema bim): the source of the buildings, levels and zones a model version made, and of
 -- the site_layout row of core.project_module (migration 0028). A source inside Nexus: no connector polls it.
 INSERT INTO core.source_system (code, name) VALUES ('bim', 'BIM model registry');
--- The model source of the BIM team (migration 0032). Not enabled: no connector is wired yet (P2-29).
-INSERT INTO core.source_system (code, name, enabled) VALUES ('autodesk_forma', 'Autodesk Forma', false);
+-- The model source of the BIM team (migration 0032). Enabled since migration 0038 (Q717): the worker's five AUTODESK_*
+-- variables are the real gate, and enabled = false is a deploy kill switch (bim-source-sync skips its runs).
+INSERT INTO core.source_system (code, name, enabled) VALUES ('autodesk_forma', 'Autodesk Forma', true);
 
 INSERT INTO core.setting (key, value, description) VALUES
   ('poll.interval_seconds',       '60',  'Default live poll interval. Budget tracker may slow it, never speed it beyond limits. Per-type override: asset_type.poll_interval_seconds (ADR 0006).'),

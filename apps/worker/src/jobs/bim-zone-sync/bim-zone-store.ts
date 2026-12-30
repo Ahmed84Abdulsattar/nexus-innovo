@@ -1,5 +1,6 @@
 import type { SourceModelProjectRef } from '@nexus/connectors-core';
 import type { Database, DB, ZoneWorkerInsert } from '@nexus/db';
+import type { SyncNotShownReason } from '@nexus/shared';
 import { sql, type Kysely, type RawBuilder, type Transaction } from 'kysely';
 import { shortTx } from '../../db/tx.js';
 import type { StoredZone, ZonePlan, ZoneRow } from './bim-zone-plan.js';
@@ -36,7 +37,26 @@ export interface CurrentModel {
 export interface ZoneSyncDone {
   v: string;
   h: string;
+  /**
+   * The rooms of that read that are not zones, or zones with no outline, by the reason of integration health
+   * (`notShown[]`, Q704). Absent when there are none. Counts only.
+   */
+  n?: ZoneNotShownCounts;
 }
+
+/**
+ * The `notShown[]` reasons of the zone sync (kind `zone`, Q704), from what it already logged per model: a room on no
+ * level or one the building does not have; an outline the shape check refused; an outline far from the project; no
+ * project point to measure from (Q643).
+ */
+export const ZONE_NOT_SHOWN_REASONS = [
+  'unknown_level',
+  'geometry_invalid',
+  'too_far_from_project',
+  'no_project_point',
+] as const satisfies readonly SyncNotShownReason[];
+export type ZoneNotShownReason = (typeof ZONE_NOT_SHOWN_REASONS)[number];
+export type ZoneNotShownCounts = Partial<Record<ZoneNotShownReason, number>>;
 
 /** A read of a version that gave nothing to store (it failed, there was no room list, the write failed), and when. */
 export interface ZoneSyncTried {
@@ -171,7 +191,8 @@ export class BimZoneStore {
     const stored = value as { done?: unknown; tried?: unknown };
     for (const [modelId, mark] of entries(stored.done)) {
       if (typeof mark['v'] === 'string' && typeof mark['h'] === 'string') {
-        cursor.done[modelId] = { v: mark['v'], h: mark['h'] };
+        const n = notShownCountsOf(mark['n']);
+        cursor.done[modelId] = { v: mark['v'], h: mark['h'], ...(n ? { n } : {}) };
       }
     }
     for (const [modelId, mark] of entries(stored.tried)) {
@@ -447,4 +468,16 @@ export async function retireZonesOfLevels(
     .where('level_id', 'in', [...levelIds])
     .executeTakeFirst();
   return Number(result.numUpdatedRows);
+}
+
+/** The stored counts of a `done` mark: known reasons with a whole count of 1 or more only; anything else is left out. */
+function notShownCountsOf(value: unknown): ZoneNotShownCounts | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const counts: ZoneNotShownCounts = {};
+  for (const reason of ZONE_NOT_SHOWN_REASONS) {
+    const count = (value as Record<string, unknown>)[reason];
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 1)
+      counts[reason] = count;
+  }
+  return Object.keys(counts).length > 0 ? counts : undefined;
 }
