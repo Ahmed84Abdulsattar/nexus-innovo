@@ -960,7 +960,7 @@ export function acquireLock(
   // Windows: a virus scanner, an indexer or an editor holding the file gives EPERM, EBUSY or EACCES (Q759).
   const inUse = (error) =>
     ['EPERM', 'EBUSY', 'EACCES'].includes(error?.code)
-      ? new DemoRefusal([`.demo/lock is in use by another program (${error.code}); try again in a moment`])
+      ? new DemoRefusal([`.demo/lock is in use by another program (${error.code}); try again in a moment, or check that .demo is writable by you`])
       : error;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
