@@ -72,6 +72,12 @@ nexus/
 │   │   │                             #   the three-way process check (ours, not ours, unknown), the state file's shape, the lock (.demo/lock)
 │   │   ├── lib.test.mjs              # pnpm demo:test (node --test, CI): the rules, nothing started
 │   │   └── process.test.mjs          # pnpm demo:test: the process control on real processes (CI on Linux, and on Windows in job demo-windows)
+│   ├── keys/                         # P2-KEYS-CHECK (Q775, Q810): pnpm keys:check, the read-only check of the keys in .env (docs/04)
+│   │   ├── check.mjs                 # the command: node --env-file-if-exists=.env, the typed confirmation, the exit code
+│   │   ├── lib.mjs                   # arguments, the redactor, the guarded and counted transport (CALL_CAPS), the report
+│   │   ├── autodesk.mjs, datoms.mjs  # through the source packages' own code (their dist/, built by pnpm keys:build first)
+│   │   ├── arcgis.mjs, entra.mjs     # one basemap style read; the tenant's discovery document and key set
+│   │   └── keys.test.mjs             # pnpm keys:test (node --test, CI job ci): every path on a mocked fetch
 │   └── mock-api/                     # P2-34: the phase 2 mock API for the frontend (Stoplight Prism). A developer tool only:
 │       │                             # never started by pnpm dev, dev:local, a demo script, an image or a deployment (docs/11)
 │       ├── start.mjs                 # pnpm mock:api: serves docs/proposals/phase2/openapi-phase2.yaml on 127.0.0.1:4010

@@ -27,6 +27,7 @@ import {
   assertNothingRecordedRuns,
   buildPackages,
   liveDatomsGate,
+  demoKeysCheck,
   demoSwitches,
   runTypeScript,
   childEnvs,
@@ -58,7 +59,6 @@ async function main() {
   const skipBuild = process.argv.includes('--skip-build');
   if (config.mode === 'real') {
     console.log(`[demo] Real content (P2-25): database ${config.database}, the Autodesk service account from .env.demo.`);
-    // TODO(P2-KEYS-CHECK): run `pnpm keys:check` here once it is on p2-main (docs/runbooks/laptop-demo.md section 16).
   }
 
   acquireLock('start');
@@ -80,6 +80,8 @@ async function main() {
 
   const envs = childEnvs(config);
   if (!skipBuild) buildPackages(envs);
+  // The keys first (Q836): a key that does not work stops the start before anything is created or started.
+  if (config.mode === 'real') await demoKeysCheck(config);
   const created = await ensureDatabase(config);
   console.log(`\n[demo] database ${config.database}: ${created ? 'created' : 'already there'}`);
   // Its mark says which content it was made for: synthetic and real never share a database (Q830).

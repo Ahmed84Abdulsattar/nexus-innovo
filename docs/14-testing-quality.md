@@ -209,6 +209,17 @@ A step of the `ci` job runs `pnpm docs:links:test` (`scripts/check-doc-links.tes
 - **`apps/worker/test/p2-25-prep-real-demo-db.test.ts`** (the worker part of `test`): the demo's `--real` names build the worker's config and its production `bim-source-sync` steps (the shape fill only with `AUTODESK_SHAPE_READER_ENABLED=true`); one run against the Autodesk test kit's fake HTTP (`packages/connectors/autodesk-forma/test/fake-autodesk.ts`, no request leaves the test) on a throwaway database, whose `api_calls` equals the requests the fake answered (Q527, Q834); the kill switch line (Q717).
 - On the demo laptop itself: `pnpm demo:check` after every start (`docs/runbooks/laptop-demo.md` section 6).
 
+## Key checks (P2-KEYS-CHECK)
+- **`pnpm keys:test`** (`node --test scripts/keys/keys.test.mjs`, a step of the `ci` job right after `pnpm build`, a few seconds; no secret, no network, no database). It runs `pnpm keys:check` (`docs/04`, "Checking the keys") against a **mocked fetch on every path**, through the real code of `packages/connectors/autodesk-forma` and `packages/datoms-client`:
+  - per source: keys that work (every check `PASS`), a wrong key (401), a missing scope (Autodesk: a token whose payload lacks `viewables:read`; DATOMS: a 403 on one endpoint), a missing variable (named in the line), a network error, and nothing configured (`SKIP` under `all`, `FAIL` when named);
+  - the caps: an Autodesk project list with no end stops at its step's share and the run stays within `CALL_CAPS.autodesk`; the transport refuses the request past a cap without sending it, and refuses a method, a host or a path it does not use (`data/latest` included);
+  - the transport (security review N1 to N4): `https` on the default port only, one host per source (Autodesk `developer.api.autodesk.com`, DATOMS its `DATOMS_HOST`), a string or `URL` only (a `Request` is refused), `data/latest` refused in any case and with a trailing slash; a secret is redacted at any length, a value that is not a secret from 6 characters on;
+  - Autodesk OSS buckets (`AUTODESK_OSS_BUCKETS`, Q815): unset is a `SKIP` line; set, one read per bucket with counts only and no bucket name in the output; more than 3 buckets are not read past the step cap; an entry that is not a bucket key, or a 403, fails;
+  - DATOMS: four calls exactly, never `data/latest`, the typed confirmation (anything but `DATOMS` sends nothing), a 429 stops the run;
+  - **no value in the output**: every planted value is made at run time from random bytes (none is written in the test), and one run of `all` against services that echo the URL, the headers and the body of every request must print none of them, nor any `Bearer` or `Basic` credential;
+  - pins: the 2D basemap is read from the real `apps/web/src/components/map/arcgis/settings.ts`, and the placeholder ids of the Entra check are the API's `DEV_ENTRA_DEFAULTS`.
+- Misuse exits 2 without repeating the unknown word (it may be a pasted value).
+
 ## Fixtures and fake data
 - `packages/datoms-client/fixtures/` holds real recorded responses, cleaned of tokens and headers.
 - `packages/testing` holds the fake connector and its helpers (`packages/testing/src/fake-connector.ts`). It has no scale generators.

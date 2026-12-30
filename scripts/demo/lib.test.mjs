@@ -15,6 +15,7 @@ import {
   LIVE_SCAN_CLIENT,
   LIVE_SIGN_SQL,
   liveDatomsGate,
+  demoKeysCheck,
   readDatabaseMark,
   resetMarkRefusal,
   confirmLiveDatoms,
@@ -921,4 +922,40 @@ test('demo:check --real and demo:reset --real tolerate the live DATOMS lines wit
   const parsed = parseDemoFile('DATOMS_TOKEN=x\nOTHER=y', { tolerate: ['DATOMS_TOKEN'] });
   assert.deepEqual(Object.keys(parsed.values), ['OTHER']);
   assert.equal(parsed.refused.length, 1);
+});
+
+test('demo:start --real runs pnpm keys:check autodesk on the keys of .env.demo first, and stops on a FAIL (Q836)', async () => {
+  const file = `${accountFile()}\nAUTODESK_VIEWER_TOKEN_CHOICE=service_account_viewables\nAUTODESK_OSS_BUCKETS=nexus-models\n${liveFile()}`;
+  const config = loadDemoConfig({ env: {}, demoFileText: file, real: true, liveDatoms: true });
+  const logged = [];
+  let seen;
+  const run = async (deps) => {
+    seen = deps;
+    deps.write('  PASS  autodesk.config');
+    return 0;
+  };
+  await demoKeysCheck(config, { run, log: (l) => logged.push(l) });
+  assert.deepEqual(Object.keys(seen.env).sort(), [
+    ...[...AUTODESK_ACCOUNT_NAMES, 'AUTODESK_OSS_BUCKETS', 'AUTODESK_VIEWER_TOKEN_CHOICE'].sort(),
+  ]);
+  assert.equal(seen.env.DATOMS_TOKEN, undefined, 'never the DATOMS key');
+  assert.equal(await seen.confirm(), false, 'no live DATOMS call is confirmed');
+  assert.ok(logged.some((l) => l.includes('PASS  autodesk.config')));
+  assert.ok(logged.every((l) => !l.includes(KEY)));
+
+  await assert.rejects(demoKeysCheck(config, { run: async () => 1, log: () => {} }), (e) => {
+    assert.match(e.lines[0], /did not pass pnpm keys:check autodesk/);
+    return true;
+  });
+  await assert.rejects(
+    demoKeysCheck(config, {
+      run: async () => {
+        throw Object.assign(new Error('Cannot find module'), { code: 'ERR_MODULE_NOT_FOUND' });
+      },
+      log: () => {},
+    }),
+    /could not run \(ERR_MODULE_NOT_FOUND\); start without --skip-build/,
+  );
+  // The key check the start imports is where it says.
+  for (const path of ['../keys/lib.mjs', '../keys/autodesk.mjs']) assert.ok(existsSync(new URL(path, import.meta.url)), path);
 });

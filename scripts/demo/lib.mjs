@@ -152,7 +152,13 @@ export const AUTODESK_ACCOUNT_NAMES = [
   'AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY',
 ];
 /** What `--real` reads from `.env.demo`: the account, the shape reader switch (Q764) and the API's viewer token choice. */
-export const REAL_FILE_NAMES = [...AUTODESK_ACCOUNT_NAMES, 'AUTODESK_SHAPE_READER_ENABLED', 'AUTODESK_VIEWER_TOKEN_CHOICE'];
+export const REAL_FILE_NAMES = [
+  ...AUTODESK_ACCOUNT_NAMES,
+  'AUTODESK_SHAPE_READER_ENABLED',
+  'AUTODESK_VIEWER_TOKEN_CHOICE',
+  // The OSS buckets the models are uploaded to (P2-OSS, Q815): read only by the key check at the start, for now.
+  'AUTODESK_OSS_BUCKETS',
+];
 /** What `--live-datoms` reads from `.env.demo` (Q833): the switch, the key, the organisation and which key it is. */
 export const LIVE_DATOMS_FILE_NAMES = ['DATOMS_LIVE', 'DATOMS_TOKEN', 'DATOMS_ORG_ID', 'DEMO_DATOMS_KEY_KIND'];
 /** docs/04: the provisional read-only test key, or the contract key. */
@@ -343,6 +349,7 @@ export function loadDemoConfig({
   const secrets = { autodesk: undefined, datoms: undefined };
   let shapeReaderEnabled = false;
   let viewerTokenChoice;
+  let ossBuckets;
   if (real) {
     const missing = AUTODESK_ACCOUNT_NAMES.filter((name) => !isSet(file[name]));
     if (missing.length > 0 && missing.length < AUTODESK_ACCOUNT_NAMES.length) {
@@ -365,6 +372,7 @@ export function loadDemoConfig({
     if (viewerTokenChoice !== undefined && !/^[a-z_]{1,64}$/.test(viewerTokenChoice)) {
       errors.push('AUTODESK_VIEWER_TOKEN_CHOICE (in .env.demo): one of the choices of docs/04');
     }
+    ossBuckets = isSet(file.AUTODESK_OSS_BUCKETS) ? file.AUTODESK_OSS_BUCKETS.trim() : undefined;
   }
   let datomsKeyKind;
   if (liveDatoms) {
@@ -392,6 +400,7 @@ export function loadDemoConfig({
     datomsKeyKind,
     shapeReaderEnabled,
     viewerTokenChoice,
+    ossBuckets,
     database,
     pg: { host: pgHost, port: pgPort, adminUser: pgAdminUser },
     ports: { api, web },
@@ -1254,6 +1263,51 @@ export async function confirmLiveDatoms(config, { others, ask, isTTY = process.s
         }
       })();
   if (typed?.trim() !== expected) throw new DemoRefusal(['--live-datoms was not confirmed; nothing was started']);
+}
+
+/**
+ * `pnpm keys:check autodesk` (P2-KEYS-CHECK, Q810) on the keys of `.env.demo`, at the start of demo:start --real
+ * (Q836): read-only, at most CALL_CAPS.autodesk calls, names printed and never a value. Any FAIL stops the start
+ * before anything is created or started. The key check gets only the Autodesk names (never the DATOMS key: its live
+ * calls need their own confirmation, `pnpm keys:check datoms`). `run` is for the tests: (deps) => exit code.
+ */
+export async function demoKeysCheck(config, { run, log = console.log } = {}) {
+  const env = {
+    ...config.secrets.autodesk,
+    ...(config.viewerTokenChoice ? { AUTODESK_VIEWER_TOKEN_CHOICE: config.viewerTokenChoice } : {}),
+    ...(config.ossBuckets ? { AUTODESK_OSS_BUCKETS: config.ossBuckets } : {}),
+  };
+  const runner =
+    run ??
+    (async (deps) => {
+      // Imported here: the key check runs the built connector (dist/), which the start has just built.
+      const [{ runKeyChecks }, { checkAutodesk }] = await Promise.all([
+        import('../keys/lib.mjs'),
+        import('../keys/autodesk.mjs'),
+      ]);
+      return runKeyChecks(['autodesk'], { ...deps, checks: { autodesk: checkAutodesk } });
+    });
+  log('\n[demo] pnpm keys:check autodesk, on the keys in .env.demo (read-only):');
+  let code;
+  try {
+    code = await runner({
+      env,
+      fetch: globalThis.fetch,
+      write: (line) => log(line),
+      confirm: async () => false,
+      now: Date.now,
+      readText: (path) => readFileSync(join(REPO_ROOT, path), 'utf8'),
+    });
+  } catch (error) {
+    throw new DemoRefusal([
+      `pnpm keys:check autodesk could not run (${typeof error?.code === 'string' ? error.code : (error?.name ?? 'error')}); start without --skip-build, so the packages it runs are built`,
+    ]);
+  }
+  if (code !== 0) {
+    throw new DemoRefusal([
+      'the Autodesk keys in .env.demo did not pass pnpm keys:check autodesk (its FAIL lines are above); nothing was started',
+    ]);
+  }
 }
 
 /**

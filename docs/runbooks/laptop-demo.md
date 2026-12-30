@@ -210,7 +210,7 @@ The demo runs on the laptop: the API, the worker, the database and the web app k
 
 The real-content mode is ready. It waits for the keys (Q357) and for the answers on linking (Q490, Q491, Q600). Ahmed's go for live DATOMS (Q359) is a separate switch. Decisions: Q830 to Q836.
 
-> **TODO (P2-KEYS-CHECK):** when `pnpm keys:check` is on `p2-main`, run it first; `pnpm demo:start --real` will then call it at its start. Until then, the first `pnpm demo:start --real` is the key check: it refuses with the names of any missing key, and a key that does not work shows as a failed model-source run in `pnpm demo:check --real`.
+**The key check comes first (Q836):** `pnpm demo:start --real` begins with `pnpm keys:check autodesk` on the keys in `.env.demo` (read-only, at most 24 calls, names printed and never a value; `docs/runbooks/runbook.md` section 12b). A `FAIL` line stops the start before anything is created or started. `AUTODESK_OSS_BUCKETS` in `.env.demo` adds the bucket line (Q815). The DATOMS key is not part of it, because its live calls need their own confirmation: run `pnpm keys:check datoms` yourself (with the key in your own `.env`).
 
 ### 16.1 What `--real` does
 
@@ -248,6 +248,7 @@ The real-content mode is ready. It waits for the keys (Q357) and for the answers
   - `DATOMS_ORG_ID`;
   - `DEMO_DATOMS_KEY_KIND`, `test` or `contract`, which says which key it is (docs/04). The start prints the kind, never the key.
   - `pnpm demo:check --real` and `pnpm demo:reset --real` accept these lines in `.env.demo` and never read them. `pnpm demo:start --real` without `--live-datoms`, and every command without `--real`, still refuses them.
+  - To rehearse `--real` without live DATOMS while these lines are in `.env.demo`, comment them out (`#`): `pnpm demo:start --real` refuses them without `--live-datoms`. This is the same advice as for the `AUTODESK_*` lines in section 16.2.
 - **One polling environment per key:** the start refuses while another database on the laptop's PostgreSQL polled DATOMS live in the last 15 minutes. That means a DATOMS run (`live_poll`, `catalogue_sync`, `asset_state` or `events_sync`) whose details say mode `live`; a worker on the recorded answers does not count. This includes a developer's `nexus`.
   - Each database is only read, in a read-only session of at most 5 s.
   - A database that cannot be read also refuses, as "could not be checked (error CODE)".
