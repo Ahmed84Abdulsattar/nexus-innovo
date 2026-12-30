@@ -33,8 +33,8 @@ export function maintenanceRetryDelay(failures: number): number {
 /**
  * The maintenance job (S3-08): once at start-up, then daily at 02:00 Asia/Dubai, leader only and
  * never overlapping (the scheduler guarantees both). It creates partitions ahead, drops expired
- * ones with clamped retention, prunes the job history and records a `sync_run` row. The rules are
- * in `maintenance/run-maintenance.ts`.
+ * ones with clamped retention, prunes the job history, analyses the events parents (Q734) and records a
+ * `sync_run` row. The rules are in `maintenance/run-maintenance.ts`.
  */
 @Injectable()
 export class MaintenanceJob implements OnModuleInit {
@@ -86,6 +86,7 @@ export class MaintenanceJob implements OnModuleInit {
       `maintenance done: created ${details.created.reduce((n, c) => n + c.count, 0)} partitions, ` +
         `dropped ${details.dropped.reduce((n, d) => n + d.partitions.length, 0)}, ` +
         `clamped ${details.clamped.length}, sync_run pruned ${details.syncRunsPruned}, ` +
+        `analyzed ${details.analyzed?.join(' and ') ?? 'nothing'}, ` +
         `warnings ${details.warnings.length}`,
     );
     return details;
