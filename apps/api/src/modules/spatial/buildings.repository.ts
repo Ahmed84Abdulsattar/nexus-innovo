@@ -3,6 +3,7 @@ import type { Database } from '@nexus/db';
 import {
   ELEVATION_M_MAX,
   ELEVATION_SOURCES,
+  MODEL_LEVEL_GUID_MAX,
   MODULE_FEATURE_FLAGS,
   type Building,
   type ElevationSource,
@@ -66,6 +67,17 @@ function elevationOf(
     return { elevationM: null, elevationSource: null };
   }
   return { elevationM, elevationSource: source };
+}
+
+/**
+ * `core.level.model_level_guid` as stored (P2-50b, Q616). The column takes up to 500 characters and the contract 100
+ * (`MODEL_LEVEL_GUID_MAX`): a longer one is answered as "not known" (null) and logged, never cut, because a cut guid
+ * would name another level or none.
+ */
+function modelLevelGuidOf(stored: string | null): string | null {
+  return stored !== null && stored.length >= 1 && stored.length <= MODEL_LEVEL_GUID_MAX
+    ? stored
+    : null;
 }
 
 /** `bim_ref.arcgisLevelValue` when it is a whole number that fits the contract (a scene layer level, route A1). */
@@ -132,6 +144,13 @@ export class PostgresBuildingsRepository implements BuildingsRepository {
       if (rows.some((l, i) => l.height_m !== null && stored[i]!.heightM === null)) {
         notAsStored.push('level.height_m');
       }
+      if (
+        rows.some(
+          (l) => l.model_level_guid !== null && modelLevelGuidOf(l.model_level_guid) === null,
+        )
+      ) {
+        notAsStored.push('level.model_level_guid');
+      }
       if (notAsStored.length > 0 && this.shapeWarnings.allow(b.id)) {
         this.logger.warn(
           `Building ${b.id}: stored values not answered as stored (${notAsStored.join(', ')})`,
@@ -147,9 +166,9 @@ export class PostgresBuildingsRepository implements BuildingsRepository {
           elevationSource: known.elevationSource,
           heightM: known.heightM,
           sortOrder: l.sort_order,
-          // `core.level.model_level_guid` is planned (P2-28's migration, Q507) and not in the schema yet, so no
-          // level has one stored: null, never a guess from the name. The task that adds the column reads it here.
-          modelLevelGuid: null,
+          // As the worker stored it from the model (P2-50); null for a level that did not come from a model. Never
+          // a guess from the name.
+          modelLevelGuid: modelLevelGuidOf(l.model_level_guid),
           ...levelPlanOf(currentVersionId, l.id, links),
           arcgisLevelValue: arcgisLevelValueOf(l.arcgis_level_value),
           slice: slice.slice,
@@ -232,6 +251,7 @@ export class PostgresBuildingsRepository implements BuildingsRepository {
         'l.elevation_source',
         'l.height_m',
         'l.sort_order',
+        'l.model_level_guid',
         sql<
           string | null
         >`CASE WHEN jsonb_typeof(l.bim_ref -> 'arcgisLevelValue') = 'number' THEN l.bim_ref ->> 'arcgisLevelValue' END`.as(

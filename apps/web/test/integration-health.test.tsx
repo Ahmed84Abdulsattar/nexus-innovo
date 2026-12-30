@@ -46,6 +46,7 @@ const emptyJob = (
   lag: null,
   rollup: null,
   warnings24h: [],
+  notShownRun: null,
 });
 
 /** Typed details of an events-sync run as the worker stores them (D21-03g, ADR 0015). */

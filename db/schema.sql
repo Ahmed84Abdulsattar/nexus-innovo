@@ -1105,6 +1105,8 @@ CREATE TRIGGER project_module_touch BEFORE UPDATE ON core.project_module
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 
 -- The worker is the only writer (migration worker_only, ADR 0026): the API reads. There is no API guard trigger.
+-- Since migration 0036 (P2-50b) the worker's INSERT and UPDATE are column lists (db/roles.sql): never connected_at,
+-- and never the key or feed_kind of a row after the insert.
 
 CREATE TABLE access.role (
   code             text PRIMARY KEY,      -- admin, leadership, project_manager, site_user, viewer
@@ -2279,6 +2281,8 @@ CREATE TABLE bim.source_project (
 CREATE INDEX source_project_live_idx ON bim.source_project (source_system, last_walk_at) WHERE retired_at IS NULL;
 CREATE INDEX source_project_live_project_idx ON bim.source_project (project_id)
   WHERE project_id IS NOT NULL AND retired_at IS NULL;
+-- The source projects of a Nexus project, live or not: what bim.api_source_item joins (migration 0036).
+CREATE INDEX source_project_project_idx ON bim.source_project (project_id) WHERE project_id IS NOT NULL;
 CREATE TRIGGER source_project_touch BEFORE UPDATE ON bim.source_project
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 
@@ -2422,6 +2426,8 @@ CREATE TABLE bim.floor_plan (
 CREATE UNIQUE INDEX floor_plan_level_live_uq ON bim.floor_plan (level_id) WHERE retired_at IS NULL;
 CREATE INDEX floor_plan_live_project_idx ON bim.floor_plan (project_id) WHERE retired_at IS NULL;
 CREATE INDEX floor_plan_view_idx ON bim.floor_plan (source_view_id);
+-- The live links of one file: bim.api_source_item's "has a live link" and the buildings answer (migration 0036).
+CREATE INDEX floor_plan_live_item_idx ON bim.floor_plan (source_item_id) WHERE retired_at IS NULL;
 CREATE TRIGGER floor_plan_touch BEFORE UPDATE ON bim.floor_plan
   FOR EACH ROW EXECUTE FUNCTION core.touch_updated_at();
 
@@ -2497,7 +2503,9 @@ CREATE TRIGGER source_item_cycle_guard BEFORE INSERT OR UPDATE OF parent_id ON b
 -- link or a live model of the same Nexus project, and only the columns a screen needs. No folder, no path, and no
 -- file of a project that is not linked: the API role has no SELECT on bim.source_item itself. The view runs with
 -- its owner's rights (not security_invoker), which is the point; security_barrier keeps a caller's function from
--- seeing a row before the filter.
+-- seeing a row before the filter. The model's project is compared with IS NOT DISTINCT FROM (both sides are NOT
+-- NULL, so the rows are those of =): it keeps the planner from reading all of bim.model as a hashed subplan, so a
+-- file is checked by model_source_key (migration 0036).
 CREATE VIEW bim.api_source_item WITH (security_barrier = true) AS
   SELECT i.id, p.project_id, i.external_id, i.name, i.file_type, i.latest_version_no, i.retired_at
     FROM bim.source_item i
@@ -2507,7 +2515,7 @@ CREATE VIEW bim.api_source_item WITH (security_barrier = true) AS
      AND (EXISTS (SELECT 1 FROM bim.floor_plan f WHERE f.source_item_id = i.id AND f.retired_at IS NULL)
           OR EXISTS (SELECT 1 FROM bim.model m
                       WHERE m.source_system = p.source_system AND m.external_id = i.external_id
-                        AND m.project_id = p.project_id AND m.retired_at IS NULL));
+                        AND m.project_id IS NOT DISTINCT FROM p.project_id AND m.retired_at IS NULL));
 
 -- The sheets and views of those files, and of no other (N2): the API role has no SELECT on bim.source_view itself,
 -- so the view names of a project that nothing shows stay unread. Joined to bim.api_source_item, so it opens and

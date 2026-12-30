@@ -3,11 +3,13 @@ import { ApiTags } from '@nestjs/swagger';
 import {
   RUNS_DEFAULT_RANGE_DAYS,
   RUNS_MAX_RANGE_DAYS,
+  integrationHealthQuerySchema,
   integrationHealthSchema,
   integrationRunPageSchema,
   integrationRunsQuerySchema,
   type IntegrationHealth,
   type IntegrationRun,
+  type NotShownRun,
 } from '@nexus/shared';
 import { createZodDto, ZodResponse } from 'nestjs-zod';
 import { z } from 'zod';
@@ -16,7 +18,7 @@ import { FixedWindowLimiter } from '../../common/rate-limit/fixed-window-limiter
 import { TooManyRequestsException } from '../../common/rate-limit/rate-limit.js';
 import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import { createDto } from '../../common/http/dto.js';
-import { assertTimeRange, invalidCursor } from '../../common/http/field-error.js';
+import { assertTimeRange, fieldError, invalidCursor } from '../../common/http/field-error.js';
 import {
   ADMIN_INTEGRATIONS_REPOSITORY,
   type AdminIntegrationsRepository,
@@ -24,6 +26,7 @@ import {
 } from './admin-integrations.repository.js';
 
 class IntegrationHealthDto extends createDto(integrationHealthSchema) {}
+class IntegrationHealthQueryDto extends createZodDto(integrationHealthQuerySchema) {}
 class IntegrationRunsQueryDto extends createZodDto(integrationRunsQuerySchema) {}
 class IntegrationRunPageDto extends createDto(integrationRunPageSchema) {}
 
@@ -82,6 +85,17 @@ const isSiteWarning = (warning: unknown): boolean =>
   SITE_WARNING_CODE.test((warning as { code: string }).code);
 
 /**
+ * The model source's warnings that name source projects (`source_project_ambiguous`: their own ids, and its `_more`
+ * count, P2-50 review M2).
+ */
+const SOURCE_PROJECT_WARNING_CODE = /^source_project_/;
+const isSourceProjectWarning = (warning: unknown): boolean =>
+  typeof warning === 'object' &&
+  warning !== null &&
+  typeof (warning as { code?: unknown }).code === 'string' &&
+  SOURCE_PROJECT_WARNING_CODE.test((warning as { code: string }).code);
+
+/**
  * What a catalogue run says about sites and links across all projects is for a role with all projects only (D21-06g,
  * like `/admin/source-sites` and `/admin/link-todo`): `details.sites` (counts of every DATOMS site), `details.linking`
  * (the links the run made, with site and project ids) and the site and project warnings (`site_*`, `sites_*`, `project_*`,
@@ -92,6 +106,7 @@ const isSiteWarning = (warning: unknown): boolean =>
  * trigger plus an API backstop), so no caller of these routes lacks all projects (Q120 (a), 2026-12-14).
  */
 export function withoutSiteDetails(run: IntegrationRun): IntegrationRun {
+  if (run.job === 'bim_source_sync') return withoutSourceProjectDetails(run);
   if (run.job !== 'catalogue_sync' || run.details === null) return run;
   const { sites: _sites, linking: _linking, ...details } = run.details;
   void _sites;
@@ -108,20 +123,59 @@ export function withoutSiteDetails(run: IntegrationRun): IntegrationRun {
   };
 }
 
-/** The health answer for one caller: without the site details of `withoutSiteDetails` unless they see all projects. */
+/**
+ * The same rule for the model source's run (P2-50b, Q672): `details.notShown[]` names Nexus projects and the
+ * source's own project, file and level names across all projects, and `source_project_ambiguous` names source
+ * project ids. For a caller without all projects the run keeps its counts (`notShownCount`, `notShownTruncated`)
+ * and loses the list and those warnings. Defence in depth, as above (Q115).
+ */
+export function withoutSourceProjectDetails(run: IntegrationRun): IntegrationRun {
+  if (run.job !== 'bim_source_sync' || run.details === null) return run;
+  const { notShown: _notShown, ...details } = run.details;
+  void _notShown;
+  const warnings = details['warnings'];
+  return {
+    ...run,
+    details: {
+      ...details,
+      ...(Array.isArray(warnings)
+        ? { warnings: warnings.filter((w: unknown) => !isSourceProjectWarning(w)) }
+        : {}),
+    },
+  };
+}
+
+/** The older run's list (Q675) for a caller without all projects: its run and counts, not its lines (Q672). */
+export function withoutNotShownList(run: NotShownRun | null): NotShownRun | null {
+  if (run === null) return null;
+  const { notShown: _notShown, ...rest } = run;
+  void _notShown;
+  return rest;
+}
+
+/**
+ * The health answer for one caller: without the site details of `withoutSiteDetails` (and the model source's list
+ * of `withoutSourceProjectDetails`) unless they see all projects.
+ */
 export function healthFor(health: IntegrationHealth, allProjects: boolean): IntegrationHealth {
   if (allProjects) return health;
+  const hidden: Partial<Record<string, (warning: unknown) => boolean>> = {
+    catalogue_sync: isSiteWarning,
+    bim_source_sync: isSourceProjectWarning,
+  };
   return {
     ...health,
-    jobs: health.jobs.map((j) =>
-      j.job !== 'catalogue_sync'
+    jobs: health.jobs.map((j) => {
+      const isHidden = hidden[j.job];
+      return isHidden === undefined
         ? j
         : {
             ...j,
             lastRun: j.lastRun === null ? null : withoutSiteDetails(j.lastRun),
-            warnings24h: j.warnings24h.filter((w) => !isSiteWarning(w)),
-          },
-    ),
+            warnings24h: j.warnings24h.filter((w) => !isHidden(w)),
+            notShownRun: withoutNotShownList(j.notShownRun),
+          };
+    }),
   };
 }
 
@@ -144,14 +198,23 @@ export class AdminIntegrationsController {
     private readonly repository: AdminIntegrationsRepository,
   ) {}
 
-  /** Per job: last run, last success, 24 h failures, lag, warnings; budget use per window; open link to-dos. */
+  /**
+   * Per job of one source system (`?sourceSystem=`, default `datoms`; P2-50b): last run, last success, 24 h
+   * failures, lag, warnings; budget use per window; open link to-dos. 422 for a code that `core.source_system`
+   * does not have.
+   */
   @RequirePermission('admin.integrations')
   @Get('health')
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 200, description: 'Integration health.', type: IntegrationHealthDto })
-  async health(@CurrentAuth() auth: CurrentAuthValue): Promise<IntegrationHealthDto> {
+  async health(
+    @CurrentAuth() auth: CurrentAuthValue,
+    @Query() query: IntegrationHealthQueryDto,
+  ): Promise<IntegrationHealthDto> {
     this.limit(this.healthLimit, auth.userId);
-    return healthFor(await this.repository.health(), auth.access.allProjects);
+    const health = await this.repository.health(query.sourceSystem);
+    if (health === null) throw fieldError('sourceSystem', 'Unknown source system.');
+    return healthFor(health, auth.access.allProjects);
   }
 
   /** `sync_run` history of one job, newest first, with the typed details. Always time-bounded. */

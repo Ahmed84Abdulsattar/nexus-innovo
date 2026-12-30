@@ -122,6 +122,21 @@ function propertyNames(schema: z.ZodType): string[] {
   return [...names];
 }
 
+/**
+ * The YAML describes only what phase 2 adds to the health answer: `jobs[].lastRun.details`. The whole answer is
+ * `integrationHealthSchema`; its run details are `integrationRunDetailsSchema` (P2-50b).
+ */
+const healthNotShownExampleSchema = z.object({
+  jobs: z.array(
+    z.object({
+      job: shared.syncRunJobSchema,
+      lastRun: z.union([z.object({ details: shared.integrationRunDetailsSchema }), z.null()]),
+      notShownRun: shared.jobHealthSchema.shape.notShownRun,
+    }),
+  ),
+  budget: shared.integrationHealthSchema.shape.budget,
+});
+
 const ID = '0193a7c2-0000-7000-8000-0000000000a1';
 const ID2 = '0193a7c2-0000-7000-8000-0000000000a2';
 /** An import id of the old upload design: no answer may carry one. Its own value, so a leak is easy to tell. */
@@ -440,10 +455,16 @@ describe('modules: the live fields, the modules list and the overview', () => {
 
   it('integration health: what a sync could not show, and why (ADR 0026)', () => {
     const body = example('GET /v1/admin/integrations/health 200');
-    answerCase(shared.integrationHealthNotShownSchema, body);
-    const details = at((body['jobs'] as Json[])[1], 'lastRun', 'details') as Json;
+    answerCase(healthNotShownExampleSchema, body);
+    const details = at((body['jobs'] as Json[])[0], 'lastRun', 'details') as Json;
     answerCase(shared.syncNotShownDetailsSchema, details);
-    const item = (details['notShown'] as Json[])[0] as Json;
+    // The run details of the health answer itself (P2-50b) type the same members and keep the job's own.
+    accepts(shared.integrationRunDetailsSchema, details);
+    expect(
+      shared.integrationRunDetailsSchema.parse({ ...details, job: 'bim_source_sync' }),
+    ).toHaveProperty('job');
+    refuses(shared.integrationRunDetailsSchema, { ...details, notShownCount: -1 });
+    const item = (details['notShown'] as Json[])[1] as Json;
     answerCase(shared.syncNotShownItemSchema, item);
     expect(item['kind']).toBe('building_shape');
     refuses(shared.syncNotShownItemSchema, { ...item, reason: 'because' });
@@ -463,9 +484,11 @@ describe('modules: the live fields, the modules list and the overview', () => {
     refuses(shared.syncNotShownDetailsSchema, { notShownCount: -1 });
     refuses(shared.syncNotShownDetailsSchema, { notShownTruncated: 'yes' });
     // A job of phase 1, or one that never ran, has none of it.
-    accepts(shared.integrationHealthNotShownSchema, {
-      jobs: [{ job: 'live_poll', lastRun: null }],
+    accepts(healthNotShownExampleSchema, {
+      jobs: [{ job: 'live_poll', lastRun: null, notShownRun: null }],
+      budget: null,
     });
+    accepts(shared.integrationRunDetailsSchema, { job: 'live_poll', warnings: [] });
     const health = at(
       openapi.paths['/v1/admin/integrations/health']?.['get'],
       'responses',
@@ -1506,7 +1529,7 @@ describe('coverage of the YAML', () => {
   /** The schema of every example of the YAML, by its id. `request` ids are strict; the others are answers. */
   const EXAMPLE_SCHEMAS: Record<string, z.ZodType> = {
     'GET /v1/config 200': shared.configResponseSchema,
-    'GET /v1/admin/integrations/health 200': shared.integrationHealthNotShownSchema,
+    'GET /v1/admin/integrations/health 200': healthNotShownExampleSchema,
     'GET /v1/projects 200': shared.projectLivePageSchema,
     'GET /v1/projects/{projectId} 200': shared.projectLiveDetailSchema,
     'GET /v1/projects/{projectId}/modules 200': shared.projectModulesSchema,
