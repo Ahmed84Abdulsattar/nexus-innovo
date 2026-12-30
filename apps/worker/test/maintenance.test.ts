@@ -311,6 +311,38 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(details.warnings).toEqual([]);
     });
 
+    it('Q734: analyses the partitioned parents of the events as the worker, through the definer function', async () => {
+      // The worker owns neither table and has no privilege at all on events.event_read: ANALYZE needs the owner on
+      // PostgreSQL 16, so only core.analyze_event_parents() (migration 0039) can do it.
+      const owner = await admin.query<{ worker_owns: boolean; read_priv: boolean; x: boolean }>(
+        `SELECT pg_has_role('nexus_worker', (SELECT relowner FROM pg_class WHERE oid = 'events.event'::regclass), 'MEMBER') AS worker_owns,
+                has_table_privilege('nexus_worker', 'events.event_read', 'SELECT') AS read_priv,
+                has_function_privilege('nexus_worker', 'core.analyze_event_parents()', 'EXECUTE') AS x`,
+      );
+      expect(owner.rows[0]).toEqual({ worker_owns: false, read_priv: false, x: true });
+      await admin.query(
+        `INSERT INTO events.event (occurred_at, source_system, external_id, category, title)
+         SELECT now() - g * interval '1 hour', 'q734', 'q734-' || g, 'fault', '' FROM generate_series(1, 20) g`,
+      );
+      const parentStats = async () =>
+        (
+          await admin.query<{ n: number }>(
+            `SELECT count(*)::int AS n FROM pg_stats
+              WHERE schemaname = 'events' AND tablename = 'event' AND inherited`,
+          )
+        ).rows[0]?.n ?? 0;
+      await admin.query(
+        `DELETE FROM pg_statistic WHERE starelid = 'events.event'::regclass AND stainherit`,
+      );
+      expect(await parentStats()).toBe(0);
+      const { details } = await runMaintenance({ db });
+      expect(details.analyzed).toEqual(['events.event', 'events.event_read']);
+      expect(details.warnings).toEqual([]);
+      expect(await parentStats()).toBeGreaterThan(0);
+      expect(syncRunDetailsSchema.safeParse(details).success).toBe(true);
+      await admin.query(`DELETE FROM events.event WHERE source_system = 'q734'`);
+    });
+
     it('clamps unsafe retention (0, negative, text) and reports it', async () => {
       const real = new Date();
       await setSetting('retention.packet_days', 0);
@@ -584,6 +616,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect.arrayContaining([
           expect.objectContaining({ step: 'drop', message: 'aborted: leadership lost' }),
           expect.objectContaining({ step: 'prune_sync_run' }),
+          expect.objectContaining({ step: 'analyze', message: 'aborted: leadership lost' }),
         ]),
       );
       expect(await exists('telemetry', `packet_p${compact(old)}`)).toBe(true);
