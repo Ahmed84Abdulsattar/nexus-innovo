@@ -6,9 +6,16 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { inspect } from 'node:util';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
+  AUTODESK_ACCOUNT_NAMES,
+  confirmLiveDatoms,
+  databaseMarkRefusal,
+  databaseModeRefusal,
+  demoSwitches,
+  livePollingDatabases,
   acquireLock,
   assertDemoDatabase,
   assertNothingRecordedRuns,
@@ -611,4 +618,161 @@ test('a stale lock is taken over by one script only, and a lock taken over in be
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---- The real-content mode and live DATOMS (P2-25-PREP, Q830 to Q835) ----
+
+const KEY = 'S3cr3t-autodesk-value-never-printed';
+const PEM = '-----BEGIN PRIVATE KEY-----\nS3cr3tPemLine\n-----END PRIVATE KEY-----';
+const accountFile = () =>
+  [
+    'AUTODESK_CLIENT_ID=client-id-value',
+    `AUTODESK_CLIENT_SECRET=${KEY}`,
+    'AUTODESK_SERVICE_ACCOUNT_ID=account-id-value',
+    'AUTODESK_SERVICE_ACCOUNT_KEY_ID=key-id-value',
+    `AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY="${PEM.replaceAll('\n', '\n')}"`,
+  ].join('\n');
+const realOf = (file, env = {}, more = {}) => loadDemoConfig({ env, demoFileText: file, real: true, ...more });
+
+test('the switches are read from the command line', () => {
+  assert.deepEqual(demoSwitches(['--skip-build']), { real: false, liveDatoms: false });
+  assert.deepEqual(demoSwitches(['--real', '--live-datoms']), { real: true, liveDatoms: true });
+});
+
+test('--real: the Autodesk account comes from .env.demo only, into its own database', () => {
+  const config = realOf(accountFile());
+  assert.equal(config.mode, 'real');
+  assert.equal(config.database, 'nexus_demo_real');
+  assert.deepEqual(Object.keys(config.secrets.autodesk).sort(), [...AUTODESK_ACCOUNT_NAMES].sort());
+  assert.equal(config.secrets.autodesk.AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY, PEM, 'a multi-line key in double quotes');
+  // The secrets are not enumerable: printing the config shows none.
+  for (const text of [JSON.stringify(config), inspect(config, { depth: 5 })]) {
+    assert.ok(!text.includes(KEY) && !text.includes('S3cr3tPemLine'), 'no secret in the printed config');
+  }
+  // The same names in the terminal are refused, with --real too, and never with their value.
+  const lines = refusalsOf(() => realOf(accountFile(), { AUTODESK_CLIENT_SECRET: KEY }));
+  assert.ok(lines.some((l) => l.startsWith('AUTODESK_CLIENT_SECRET:')));
+  assert.ok(lines.every((l) => !l.includes(KEY)));
+});
+
+test('without --real the Autodesk names are refused in .env.demo too; --real without keys refuses cleanly', () => {
+  const plain = refusalsOf(() => configOf({}, accountFile()));
+  assert.equal(plain.length, AUTODESK_ACCOUNT_NAMES.length);
+  assert.ok(plain.every((l) => /read only by pnpm demo:start --real/.test(l) && !l.includes(KEY)));
+  const none = refusalsOf(() => realOf(''));
+  assert.equal(none.length, 1);
+  assert.match(none[0], /--real needs the Autodesk service account in \.env\.demo; not set there: AUTODESK_CLIENT_ID/);
+  // demo:reset --real and demo:check --real may run with no keys; half an account is refused whatever the command.
+  assert.equal(realOf('', {}, { requireKeys: false }).secrets.autodesk, undefined);
+  const half = refusalsOf(() => realOf(`AUTODESK_CLIENT_ID=x\nAUTODESK_CLIENT_SECRET=${KEY}`, {}, { requireKeys: false }));
+  assert.match(half[0], /not complete; not set there: AUTODESK_SERVICE_ACCOUNT_ID/);
+  assert.ok(refusalsOf(() => realOf(`${accountFile()}\nAUTODESK_SHAPE_READER_ENABLED=yes`)).length === 1);
+  assert.equal(realOf(`${accountFile()}\nAUTODESK_SHAPE_READER_ENABLED=true`).shapeReaderEnabled, true);
+});
+
+test('synthetic and real content never share a database: by name, and by the database mark', () => {
+  assert.match(databaseModeRefusal('nexus_demo', true), /not a real-content database/);
+  assert.match(databaseModeRefusal('nexus_demo_ci', true), /not a real-content database/);
+  assert.equal(databaseModeRefusal('nexus_demo_real', true), undefined);
+  assert.equal(databaseModeRefusal('nexus_demo_real_2', true), undefined);
+  assert.match(databaseModeRefusal('nexus_demo_real', false), /real-content database/);
+  assert.equal(databaseModeRefusal('nexus_demo', false), undefined);
+  assert.ok(refusalsOf(() => configOf({ DEMO_DB_NAME: 'nexus_demo_real' })).some((l) => l.startsWith('DEMO_DB_NAME')));
+  assert.ok(refusalsOf(() => realOf(accountFile(), { DEMO_DB_NAME: 'nexus_demo' })).some((l) => l.startsWith('DEMO_DB_NAME')));
+  // The guard still comes first: never nexus or nexus_preview.
+  assert.match(refusalsOf(() => realOf(accountFile(), { DEMO_DB_NAME: 'nexus' }))[0], /development database/);
+
+  const real = { mode: 'real', database: 'nexus_demo_real' };
+  const synthetic = { mode: 'synthetic', database: 'nexus_demo' };
+  assert.equal(databaseMarkRefusal(real, 'nexus-demo:real'), undefined);
+  assert.match(databaseMarkRefusal(real, 'nexus-demo:synthetic'), /made for synthetic content, not real content/);
+  assert.match(databaseMarkRefusal(real, null), /unknown content/);
+  assert.equal(databaseMarkRefusal(synthetic, null), undefined, 'a database made before the marks is synthetic');
+  assert.match(databaseMarkRefusal(synthetic, 'nexus-demo:real'), /made for real content/);
+});
+
+test('--real: the worker and the API get the account; the web app and the steps get none of it', () => {
+  const envs = childEnvs(realOf(`${accountFile()}\nAUTODESK_VIEWER_TOKEN_CHOICE=service_account_viewables`), {});
+  for (const name of AUTODESK_ACCOUNT_NAMES) {
+    assert.ok(envs.worker[name] && envs.api[name], name);
+    for (const step of ['web', 'db', 'seed', 'build']) assert.equal(envs[step][name], undefined, `${step} ${name}`);
+  }
+  assert.equal(envs.worker.AUTODESK_SHAPE_READER_ENABLED, 'false');
+  assert.equal(envs.api.AUTODESK_VIEWER_TOKEN_CHOICE, 'service_account_viewables');
+  assert.equal(envs.worker.DATOMS_LIVE, 'false', 'DATOMS stays on the fixtures without --live-datoms');
+  assert.match(envs.worker.WORKER_DATABASE_URL, /\/nexus_demo_real$/);
+  // The synthetic mode gives none of them.
+  const plain = childEnvs(configOf(), {});
+  for (const name of AUTODESK_ACCOUNT_NAMES) assert.equal(plain.worker[name] ?? plain.api[name], undefined);
+});
+
+const liveFile = (more = '') =>
+  `DATOMS_LIVE=true\nDATOMS_TOKEN=${KEY}\nDATOMS_ORG_ID=20283\nDEMO_DATOMS_KEY_KIND=contract\n${more}`;
+
+test('--live-datoms: the switch, the key and the organisation from .env.demo only, and which key it is', () => {
+  const config = loadDemoConfig({ env: {}, demoFileText: liveFile(), liveDatoms: true });
+  assert.equal(config.liveDatoms, true);
+  assert.equal(config.datomsKeyKind, 'contract');
+  const envs = childEnvs(config, {});
+  assert.equal(envs.worker.DATOMS_LIVE, 'true');
+  assert.equal(envs.worker.DATOMS_TOKEN, KEY);
+  assert.equal(envs.worker.DATOMS_ORG_ID, '20283');
+  assert.equal(envs.worker.DATOMS_MAX_SHARE_CEILING, '0.1', 'live or not, a tenth of the shared quota at most');
+  assert.equal(envs.api.DATOMS_TOKEN, undefined);
+  assert.ok(!JSON.stringify(config).includes(KEY));
+
+  // Without the switch, the same file is refused; in the terminal, the names are refused even with it.
+  assert.equal(refusalsOf(() => configOf({}, liveFile())).length, 4);
+  const terminal = refusalsOf(() =>
+    loadDemoConfig({ env: { DATOMS_LIVE: 'true' }, demoFileText: liveFile(), liveDatoms: true }),
+  );
+  assert.ok(terminal.some((l) => l.startsWith('DATOMS_LIVE:')));
+  // Each part is needed.
+  const missing = refusalsOf(() => loadDemoConfig({ env: {}, demoFileText: 'DATOMS_LIVE=false', liveDatoms: true }));
+  assert.ok(missing.some((l) => /DATOMS_LIVE=true/.test(l)));
+  assert.ok(missing.some((l) => /DATOMS_TOKEN/.test(l)));
+  assert.ok(missing.some((l) => /DATOMS_ORG_ID/.test(l)));
+  assert.ok(missing.some((l) => /DEMO_DATOMS_KEY_KIND/.test(l)));
+  assert.ok(missing.every((l) => !l.includes(KEY)));
+});
+
+test('--live-datoms refuses while another local database polls live, or cannot be checked', async () => {
+  const config = { database: 'nexus_demo_real' };
+  const listDatabases = async () => ['nexus', 'nexus_preview', 'other', 'postgres'];
+  const asked = [];
+  const query = async (name, sqlText) => {
+    asked.push(name);
+    if (name === 'other') throw new Error('no access');
+    return name === 'nexus_preview' && sqlText.includes('live_poll') ? 1 : 0;
+  };
+  const others = await livePollingDatabases(config, { listDatabases, query });
+  assert.deepEqual(others, [
+    { name: 'nexus_preview', why: 'polled DATOMS live in the last 15 minutes' },
+    { name: 'other', why: 'could not be checked' },
+  ]);
+  await assert.rejects(confirmLiveDatoms({ ...config, datomsKeyKind: 'test' }, { others, ask: async () => '' }), (e) => {
+    assert.ok(e instanceof DemoRefusal);
+    assert.match(e.lines[0], /nexus_preview polled DATOMS live.*one polling environment per DATOMS key/);
+    return true;
+  });
+});
+
+test('--live-datoms needs a typed confirmation every time, and says which key kind it uses', async () => {
+  const config = { database: 'nexus_demo_real', datomsKeyKind: 'test' };
+  const logged = [];
+  const log = (line) => logged.push(line);
+  await assert.rejects(confirmLiveDatoms(config, { others: [], isTTY: false, log }), /a terminal to confirm in/);
+  await assert.rejects(confirmLiveDatoms(config, { others: [], ask: async () => 'yes', log }), /not confirmed/);
+  let question;
+  await confirmLiveDatoms(config, { others: [], ask: async (q) => ((question = q), 'live nexus_demo_real'), log });
+  assert.equal(question, 'live nexus_demo_real');
+  assert.ok(logged.some((l) => l.includes('the provisional test key (DEMO_DATOMS_KEY_KIND=test)')));
+  assert.ok(logged.some((l) => l.includes('Q359')));
+});
+
+test('a state file may say its mode, synthetic or real', () => {
+  const base = { runId: '0a1b2c3d', processes: [] };
+  assert.deepEqual(stateFileProblems({ ...base, mode: 'real' }), []);
+  assert.deepEqual(stateFileProblems({ ...base, mode: 'synthetic' }), []);
+  assert.ok(stateFileProblems({ ...base, mode: 'live' }).length > 0);
 });

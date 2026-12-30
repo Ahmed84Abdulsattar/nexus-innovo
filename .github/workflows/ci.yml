@@ -347,6 +347,40 @@ jobs:
           count=$(psql -h localhost -U postgres -d postgres -tAc \
             "SELECT count(*) FROM pg_database WHERE datname IN ('nexus', 'nexus_preview')")
           if [ "$count" != "2" ]; then echo "a canary database is gone ($count of 2 left)"; exit 1; fi
+      # P2-25-PREP (Q830, Q833): the real-content mode and live DATOMS refuse cleanly here, where no key exists. Each
+      # refusal is exit 2, before anything starts; the messages name variables, never values.
+      - name: Real content and live DATOMS refuse without keys, and the default mode still refuses AUTODESK_*
+        run: |
+          expect_refusal() {
+            local want="$1"; shift
+            set +e
+            "$@" < /dev/null > refusal.log 2>&1
+            local code=$?
+            set -e
+            cat refusal.log
+            if [ "$code" -ne 2 ]; then echo "exit $code, not 2: $*"; exit 1; fi
+            if ! grep -q -- "$want" refusal.log; then echo "the refusal does not say: $want"; exit 1; fi
+          }
+          expect_refusal 'AUTODESK_CLIENT_ID: an Autodesk credential is set' env AUTODESK_CLIENT_ID=x pnpm demo:start --skip-build
+          expect_refusal '--real needs the Autodesk service account in .env.demo' pnpm demo:start --real --skip-build
+          printf 'AUTODESK_CLIENT_ID=x\n' > .env.demo
+          expect_refusal 'read only by pnpm demo:start --real' pnpm demo:start --skip-build
+          expect_refusal 'AUTODESK_CLIENT_ID: an Autodesk credential is set' env AUTODESK_CLIENT_ID=x pnpm demo:start --real --skip-build
+          printf 'DATOMS_LIVE=true\nDATOMS_TOKEN=%s\nDATOMS_ORG_ID=1\nDEMO_DATOMS_KEY_KIND=test\n' "$(openssl rand -hex 12)" > .env.demo
+          expect_refusal 'a live DATOMS setting, read only with --live-datoms' pnpm demo:start --skip-build
+          # Another local database that polled DATOMS live a minute ago: one polling environment per key (Q359).
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nexus_live_canary'
+          psql -h localhost -U postgres -d nexus_live_canary -v ON_ERROR_STOP=1 \
+            -c 'CREATE SCHEMA integration' \
+            -c 'CREATE TABLE integration.sync_run (job text, details jsonb, started_at timestamptz)' \
+            -c 'CREATE TABLE integration.api_call (source_system text, at timestamptz)' \
+            -c "INSERT INTO integration.sync_run VALUES ('live_poll', '{\"mode\": \"live\"}', now() - interval '1 minute')"
+          expect_refusal 'database nexus_live_canary polled DATOMS live' pnpm demo:start --live-datoms --skip-build
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE nexus_live_canary'
+          # No other live database, but no terminal to type the confirmation in: refused, every time.
+          expect_refusal '--live-datoms needs a terminal to confirm in' pnpm demo:start --live-datoms --skip-build
+          rm -f .env.demo refusal.log
+          if pgrep -f 'nexus-demo-' > /dev/null; then pgrep -af 'nexus-demo-'; exit 1; fi
       - name: pnpm demo:stop (after the second start)
         if: always()
         run: pnpm demo:stop

@@ -135,7 +135,7 @@ What the synthetic content holds, so you know what to point at:
 - Two made-up source projects that the worker could **not** link: one with a job number no Nexus project has, one with no job number.
 - Every other project has no site layout tab: a module with no source has no tab.
 
-**Real content (P2-25).** The rehearsal with Innovo's own models needs, first: Forma access for the service account (Q357), the answers on how projects and files are linked (Q490, Q491), the Autodesk keys on the laptop, and Ahmed's go for live DATOMS (Q359). The demo scripts refuse those keys today on purpose; P2-25 adds the real-content mode and starts from `pnpm demo:reset`, so no synthetic model is ever shown next to a real one.
+**Real content (P2-25).** The rehearsal with Innovo's own models needs, first: Forma access for the service account (Q357), the answers on how projects and files are linked (Q490, Q491), the Autodesk keys on the laptop, and Ahmed's go for live DATOMS (Q359). Without `--real` the demo scripts refuse those keys on purpose. The real-content mode is built and waits for them: section 16. It has its own database (`nexus_demo_real`), so no synthetic model is ever shown next to a real one.
 
 ## 10. Why a project, a model or a shape is missing
 
@@ -181,6 +181,10 @@ The demo runs on the laptop: the API, the worker, the database and the web app k
 | `PostgreSQL does not answer` | Start it: `powershell -ExecutionPolicy Bypass -File scripts/pg-local.ps1 start` or `docker compose up -d`. |
 | `port 3710 is in use` (or 5710) | Another program, or a demo started from another folder, uses it. Stop it, or set `DEMO_API_PORT` / `DEMO_WEB_PORT` in `.env.demo`. |
 | `a demo is already running` | `pnpm demo:stop`, then start again. |
+| `--real needs the Autodesk service account in .env.demo` | The keys are not in `.env.demo` yet (section 16.2), or a name is misspelled. Without the keys, start without `--real`. |
+| `an Autodesk setting, read only by pnpm demo:start --real` | `.env.demo` holds Autodesk lines and the start was without `--real`. Add `--real`, or comment those lines out. |
+| `was made for synthetic content, not real content` (or the other way) | That database belongs to the other mode. `pnpm demo:reset --real --yes` (or without `--real`) makes it new for this one. |
+| `polled DATOMS live in the last 15 minutes` | Another worker on this laptop polls DATOMS live with a key. Stop it, wait 15 minutes, and start again (section 16.3). |
 | `could not verify pid` and a number (from stop, start or reset) | Windows did not answer the question "which program is this process id now". Nothing was stopped and `.demo/state.json` is kept. Run `pnpm demo:stop` again after a minute. If it says the same: Task Manager, Details, add the "Command line" column; if that process id has `nexus-demo-` in its command line, end it; then delete `.demo/state.json`. |
 | `stopped (pid N), but its child process ... still runs` | A process the demo started had a helper (Vite's esbuild) that did not end with it. Task Manager, Details: end the process with that number if its name is `node.exe` or `esbuild.exe`. |
 | `another demo:start runs` (or `demo:reset`) | Another terminal is starting or resetting the demo. Wait for it to end. If no other terminal runs one, the message names the process id: check it in Task Manager, then delete `.demo/lock`. |
@@ -196,4 +200,52 @@ The demo runs on the laptop: the API, the worker, the database and the web app k
 
 - The scripts: `scripts/demo/lib.mjs` (every safety rule, tested by `scripts/demo/lib.test.mjs`; the process control on real processes by `scripts/demo/process.test.mjs`; both `pnpm demo:test`), `start.mjs`, `check.mjs`, `stop.mjs`, `reset.mjs`.
 - The content: `apps/worker/test/demo/synthetic-demo-content.ts` (the made-up tree and readers, and one run of `runBimSourceSync` with `createBimSourceSyncSteps`) and its entry point `seed-demo.ts`. It lives in a test folder, so the lint rule, the images and the test-kit scan keep it out of every app (ADR 0020 decision 15). No setting or variable of the worker can name a synthetic source.
-- Tests: `apps/api/test/p2-24-demo-content-db.test.ts` (the content, then the read routes, on a throwaway database); the CI job `demo` (`.github/workflows/ci.yml`: start, check, a second start refused, stop, nothing left running, then reset, start, check and stop again, and the canaries: a reset naming `nexus` or `nexus_preview` exits 2 and both databases are still there); and the CI job `demo-windows` (`pnpm demo:test` on Windows, so the Windows paths of the process control run for real: pnpm through cmd.exe, `Get-CimInstance Win32_Process`, `taskkill`).
+- Tests: `apps/api/test/p2-24-demo-content-db.test.ts` (the content, then the read routes, on a throwaway database); the CI job `demo` (`.github/workflows/ci.yml`: start, check, a second start refused, stop, nothing left running, then reset, start, check and stop again, and the canaries: a reset naming `nexus` or `nexus_preview` exits 2 and both databases are still there); the real-content refusals in the same job (`--real` without keys, `AUTODESK_*` without `--real`, `--live-datoms` beside a database that polls live, and with no terminal); `apps/worker/test/p2-25-prep-real-demo-db.test.ts` (the worker's config from the demo's `--real` names, its production steps against the Autodesk test kit's fake HTTP, the call count of section 16.1 and the kill switch); and the CI job `demo-windows` (`pnpm demo:test` on Windows, so the Windows paths of the process control run for real: pnpm through cmd.exe, `Get-CimInstance Win32_Process`, `taskkill`).
+
+## 16. Real content (P2-25)
+
+The real-content mode is ready. It waits for the keys (Q357) and for the answers on linking (Q490, Q491, Q600). Ahmed's go for live DATOMS (Q359) is a separate switch. Decisions: Q830 to Q836.
+
+> **TODO (P2-KEYS-CHECK):** when `pnpm keys:check` is on `p2-main`, run it first; `pnpm demo:start --real` will then call it at its start. Until then, the first `pnpm demo:start --real` is the key check: it refuses with the names of any missing key, and a key that does not work shows as a failed model-source run in `pnpm demo:check --real`.
+
+### 16.1 What `--real` does
+
+- **Its own database:** `nexus_demo_real` (or `nexus_demo_real_<letters and digits>`). The database carries a mark saying which content it was made for. `--real` never opens the synthetic `nexus_demo`, and the default mode never opens `nexus_demo_real`.
+- **No made-up content:** no sample projects and no synthetic models. The projects come from the DATOMS catalogue (on the recorded answers, or live with `--live-datoms`). The models come from the worker's own model sync.
+- **The Autodesk keys come from `.env.demo` only:** the five `AUTODESK_*` names (`.env.demo.example` lists them). The same names in the terminal are still refused. Without `--real`, they are refused in `.env.demo` too.
+- **Two processes get the keys:**
+  - the worker, which then runs the production model sync against Forma: link, track, levels and plans, model sync, and the shape fill only with `AUTODESK_SHAPE_READER_ENABLED=true` (keep it `false` until the spike P2-41a, Q764). There are no rooms yet: no room reader exists (Q506);
+  - the API, which needs them for the model viewer.
+- **The kill switch is honoured:** with `core.source_system.enabled` false for `autodesk_forma` (Q717), the sync makes no call, and the start says so.
+- **At the end it reports the first model-source run:** the start waits for that run (up to 600 s, `DEMO_REAL_SYNC_WAIT_SECONDS`) and prints its status and **how many calls it made to Autodesk**. Compare that count once with the Autodesk application's own usage for the same minutes (Q527).
+
+### 16.2 The day the keys arrive
+
+1. A developer puts the five `AUTODESK_*` lines into `.env.demo` on the demo laptop (never in the terminal, never in a chat or a ticket). The private key goes in double quotes, with its line breaks.
+2. `pnpm demo:stop` if a demo runs.
+3. `pnpm demo:reset --real --yes`, then `pnpm demo:start --real`.
+4. `pnpm demo:check --real`. The same 12 checks, on real content:
+   - the counts must be above 0;
+   - no name may be "Sample project …" or "Synthetic …";
+   - the model source's last run must be `ok` (or `partial`, which is still linked).
+   A check whose part needs a key that is not there says `SKIP` and why. A `SKIP` is not a failure.
+5. Open **Admin, Integration health**, model source. Every demo project must be linked; none may be under `no_project_code_match` (Q490). **Known today:** the Autodesk connector does not read a project's job number yet (Q600). Until the spike settles where it comes from, no real project links and the check "project with a site layout" fails with that reason.
+
+### 16.3 Live DATOMS (`--live-datoms`), only with Ahmed's go (Q359)
+
+- **What `.env.demo` must hold:**
+  - `DATOMS_LIVE=true` (it is never read from the terminal);
+  - `DATOMS_TOKEN`;
+  - `DATOMS_ORG_ID`;
+  - `DEMO_DATOMS_KEY_KIND`, `test` or `contract`, which says which key it is (docs/04). The start prints the kind, never the key.
+- **One polling environment per key:** the start refuses while another database on the laptop's PostgreSQL polled DATOMS live in the last 15 minutes. That includes a developer's `nexus`; each database is only read. Stop that worker first.
+- **Typed confirmation every time:** the start asks you to type `live <database>`, for example `live nexus_demo_real`. With no terminal it refuses.
+- **The quota:** the worker still uses at most a tenth of the shared DATOMS quota (ADR 0005).
+- **The test key:** docs/04 says it was valid until 10 November 2026, so expect the contract key.
+- **Combining the switches:** `pnpm demo:start --real --live-datoms` uses both.
+
+### 16.4 After a real-content demo
+
+As section 13, and also:
+- remove the `AUTODESK_*` and `DATOMS_*` lines from `.env.demo`;
+- `pnpm demo:reset --real --yes` if the laptop leaves your hands.

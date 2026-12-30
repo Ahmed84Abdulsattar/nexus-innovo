@@ -29,7 +29,7 @@ These docs are the single source of truth for people **and** for Claude Code age
 | — | `runbooks/handover.md` | First day for a new team member: repo map, rules, how work is done, open questions (S9-01) |
 | — | `adr/` | Decisions and their reasons (list below) |
 | — | `source/` | Client brief, structure sheet, DATOMS API reference, DATOMS parameter list, sprint sheet (inputs; read-only; `source/README.md` says which file is current). Agents read the markdown copies: `brief.md`, `structure.md`, `datoms-api-v4.md` (the 21 Oct 2026 reference), `datoms-parameters.md`, `backlog.md`. |
-| — | `open-questions.md` | Questions for Innovo, DATOMS, Ahmed or the orchestrator, with their answers (Q1–Q800 on 2026-12-30, with gaps in the numbers; phase 2 starts at Q496). Never guess these into code. |
+| — | `open-questions.md` | Questions for Innovo, DATOMS, Ahmed or the orchestrator, with their answers (Q1–Q836 on 2026-12-30, with gaps in the numbers; phase 2 starts at Q496). Never guess these into code. |
 
 ## Decision records (`adr/`)
 | ADR | Decision |

@@ -1,15 +1,18 @@
-// pnpm demo:reset [--yes] [--skip-build]
+// pnpm demo:reset [--yes] [--skip-build] [--real]
 // Drops the demo database and makes it new: migrated, seeded, with the synthetic phase 2 content loaded again
 // (P2-24, docs/runbooks/laptop-demo.md). Only the demo database: the name passes the guard of lib.mjs
 // (nexus_demo or nexus_demo_<suffix>; never nexus or nexus_preview) before anything is dropped. It refuses while
 // a demo is running (or a recorded pid cannot be verified), holds .demo/lock while it works (one start or reset at a
 // time), and asks to type the database name unless --yes is given.
+// --real (P2-25-PREP, Q830): the real-content database (nexus_demo_real) instead, made new with no sample projects
+// and no synthetic content; the next demo:start --real fills it from the sources.
 import { createInterface } from 'node:readline/promises';
 import {
   acquireLock,
   assertDemoDatabase,
   assertNothingRecordedRuns,
   buildPackages,
+  demoSwitches,
   childEnvs,
   DemoRefusal,
   dropDatabase,
@@ -22,7 +25,8 @@ import {
 } from './lib.mjs';
 
 async function main() {
-  const config = loadDemoConfig();
+  // --real: the real-content database (nexus_demo_real); the keys need not be there to make it new (Q830).
+  const config = loadDemoConfig({ real: demoSwitches().real, requireKeys: false });
   assertDemoDatabase(config.database);
   acquireLock('reset');
   assertNothingRecordedRuns(readState());
