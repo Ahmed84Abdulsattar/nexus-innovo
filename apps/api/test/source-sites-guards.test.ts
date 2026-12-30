@@ -104,6 +104,7 @@ const pollRun = (): IntegrationRun => ({
 const health = (): IntegrationHealth => ({
   generatedAt: '2026-12-14T08:02:00.000Z',
   sourceSystem: 'datoms',
+  enabled: true,
   jobs: [
     {
       job: 'catalogue_sync',
@@ -223,6 +224,7 @@ describe('integration health without all projects: no site or link details (defe
     const repo: AdminIntegrationsRepository = {
       health: vi.fn().mockResolvedValue(shared),
       runs: vi.fn().mockResolvedValue({ items: [frozenRun], next: null }),
+      sources: vi.fn().mockResolvedValue([]),
     };
     const controller = new AdminIntegrationsController(repo);
     const query = { job: 'catalogue_sync', limit: 25 } as IntegrationRunsQuery;
