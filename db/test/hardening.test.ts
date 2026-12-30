@@ -658,6 +658,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
            JOIN pg_type t ON t.oid = a.atttypid
           WHERE a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND ${USER_SCHEMAS}
             AND t.typname IN ('timestamp', '_timestamp')
+            -- The migration tool's own table (node-pg-migrate's run log), not Nexus data: the one exception.
+            AND format('%I.%I', n.nspname, c.relname) <> 'public.pgmigrations'
           ORDER BY 1`,
       );
       expect(columns.rows.map((r) => r.c)).toEqual([]);
