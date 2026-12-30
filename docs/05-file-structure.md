@@ -21,6 +21,7 @@ nexus/
 ├── .gitignore
 ├── .dockerignore                     # keeps secrets, tools, tests, infra and the web app out of image builds (Q295)
 ├── .gitleaks.toml                    # secret scan rules for the repository (the jobs `secrets` of ci.yml and weekly-scan.yml)
+├── .gitleaks-lockfiles.toml          # secret scan rules for every pnpm-lock.yaml, without gitleaks' default config (the jobs `secrets` of ci.yml and weekly-scan.yml; Q790)
 ├── .husky/                           # git hooks: lint-staged (pre-commit), commitlint (commit-msg)
 ├── commitlint.config.js              # Conventional Commits
 ├── renovate.json                     # dependency update rules (Renovate)

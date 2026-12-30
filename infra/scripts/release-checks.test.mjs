@@ -441,6 +441,7 @@ test('L5: the DATOMS token rules find a written token and leave the code alone',
   checkSecretScans([read('.github/workflows/ci.yml'), read('.github/workflows/weekly-scan.yml')]);
   checkDailyGate(read('.github/workflows/weekly-scan.yml'));
   checkGitleaksConfig(read('.gitleaks.toml'));
+  checkLockfileConfig(read(LOCKFILE_CONFIG_FILE));
 });
 
 /*
@@ -454,6 +455,9 @@ test('L5: the DATOMS token rules find a written token and leave the code alone',
  *
  * The text of .gitleaks.toml is also read line by line (checkConfigText), in case gitleaks's own TOML reader
  * reads a line in another way than smol-toml: no character codes, no `#` behind a setting or inside a list.
+ *
+ * P2-SEC-b (Q790): .gitleaks-lockfiles.toml, the config of the lockfile scans, is read the same two ways and must
+ * be GITLEAKS_LOCKFILE_CONFIG, which is built from the rules of GITLEAKS_CONFIG: the two files hold the same rules.
  */
 
 /** A file of the repository, as text. */
@@ -494,12 +498,12 @@ function checkPlainCharacters(text, file) {
   assert.doesNotMatch(text, CONTROL, `${file}: a control character or line separator`);
 }
 
-function parseConfig(toml) {
-  checkPlainCharacters(toml, '.gitleaks.toml');
+function parseConfig(toml, file = '.gitleaks.toml') {
+  checkPlainCharacters(toml, file);
   try {
     return plain(parseToml(toml));
   } catch (error) {
-    assert.fail(`.gitleaks.toml does not parse: ${error.message.split('\n')[0]}`);
+    assert.fail(`${file} does not parse: ${error.message.split('\n')[0]}`);
   }
 }
 
@@ -527,6 +531,14 @@ const CI_DATABASE_LINE = String.raw`^\s+[A-Z_]+: postgres://postgres:p{1}ostgres
 const LOCKFILES = ['pnpm-lock.yaml', 'tools/model-bench/pnpm-lock.yaml'];
 /** A lockfile line that is a package checksum and nothing else (P2-SEC). */
 const INTEGRITY_LINE = String.raw`^\s+resolution: \{integrity: sha512-[A-Za-z0-9+/]{86}==\}\s*$`;
+/** The allow-list of the integrity lines of the two lockfiles, in both configs (P2-SEC, Q790). */
+const INTEGRITY_LIST = {
+  description: 'Package checksums of the two lockfiles (the product and the model bench): the whole integrity line',
+  condition: 'AND',
+  paths: LOCKFILES.map(exact),
+  regexTarget: 'line',
+  regexes: [INTEGRITY_LINE],
+};
 /** Every made-up password of the 13 database-address test files, now and in their history (P2-SEC). */
 const DATABASE_TEST_PASSWORDS = ['hunter2', 'secret', 'made-up-value', 'pw2', 'plain-key', '5432'];
 /** An allow-list by value: one rule, its exact files AND its exact made-up values. */
@@ -582,6 +594,16 @@ const GITLEAKS_CONFIG = {
       ['apps/worker/test/p2-04-job-runner.test.ts'],
       ['^abc123456789$'],
     ),
+    // P2-SEC-b: one commit of this branch wrote a made-up _authToken value in a test of this file; the file has
+    // since built it at run time. That commit, this file and that value only.
+    {
+      description: 'A made-up _authToken value in one commit of infra/scripts/release-checks.test.mjs (P2-SEC-b), since built at run time',
+      targetRules: ['generic-api-key'],
+      condition: 'AND',
+      commits: ['4cfb053781f397948524f90027eacfe93783c78b'],
+      paths: [exact('infra/scripts/release-checks.test.mjs')],
+      regexes: ['^abc123def456$'],
+    },
     valueList(
       'A made-up Autodesk model id (base64 of urn:adsk.wipprod:fs.file:vf.abc?version=1) in one test of the model bench (P2-60); an id, not a key',
       'nexus-high-entropy-key',
@@ -622,13 +644,7 @@ const GITLEAKS_CONFIG = {
       secretGroup: 1,
       entropy: 4.5,
       allowlists: [
-        {
-          description: 'Package checksums of the two lockfiles (the product and the model bench): the whole integrity line',
-          condition: 'AND',
-          paths: LOCKFILES.map(exact),
-          regexTarget: 'line',
-          regexes: [INTEGRITY_LINE],
-        },
+        INTEGRITY_LIST,
         {
           description: 'A made-up character set in one API test',
           condition: 'AND',
@@ -682,16 +698,65 @@ const GITLEAKS_CONFIG = {
 };
 
 /**
+ * P2-SEC-b (Q790): the copy of .gitleaks-lockfiles.toml. No [extend], so no default config and no global allow-list
+ * of gitleaks (which skips every lockfile). The four rules of GITLEAKS_CONFIG, each limited to the files named
+ * pnpm-lock.yaml at any depth, with the one allow-list of the integrity lines and no other, then LOCKFILE_ONLY_RULES.
+ */
+const LOCKFILE_CONFIG_FILE = '.gitleaks-lockfiles.toml';
+const LOCKFILE_PATH = String.raw`(?:^|/)pnpm-lock\.yaml$`;
+/**
+ * Review nit 2: four rules of the lockfile scan alone, for registry credentials in a resolved address or a copied
+ * .npmrc line. Pinned here as they are; the four shared rules above stay built from GITLEAKS_CONFIG.
+ */
+const LOCKFILE_ONLY_RULES = [
+  {
+    id: 'nexus-lockfile-aws-access-key',
+    description: 'An AWS access key id in a lockfile',
+    regex: String.raw`\b(AKIA[0-9A-Z]{16})\b`,
+    keywords: ['akia'],
+  },
+  {
+    id: 'nexus-lockfile-aws-signature',
+    description: 'A signed AWS address (X-Amz-Signature) in a lockfile',
+    regex: 'X-Amz-Signature=([0-9a-f]{64})',
+    keywords: ['x-amz-signature'],
+  },
+  {
+    id: 'nexus-lockfile-npm-token',
+    description: 'An npm access token in a lockfile',
+    regex: String.raw`\b(npm_[A-Za-z0-9]{36})\b`,
+    keywords: ['npm_'],
+  },
+  {
+    id: 'nexus-lockfile-auth-token',
+    description: 'An _authToken setting with a value in a lockfile',
+    regex: String.raw`(?i)_authToken["']?[ \t]*[=:][ \t]*["']?([^\s"'}]{8,})`,
+    keywords: ['_authtoken'],
+  },
+].map((rule) => ({ ...rule, path: LOCKFILE_PATH, secretGroup: 1 }));
+const GITLEAKS_LOCKFILE_CONFIG = {
+  title: 'Nexus lockfile secret scan',
+  rules: [
+    ...GITLEAKS_CONFIG.rules.map(({ allowlists, ...rule }) => ({
+      ...rule,
+      path: LOCKFILE_PATH,
+      ...(allowlists?.includes(INTEGRITY_LIST) ? { allowlists: [INTEGRITY_LIST] } : {}),
+    })),
+    ...LOCKFILE_ONLY_RULES,
+  ],
+};
+
+/**
  * The text of .gitleaks.toml, line by line, in the plain form that every TOML reader reads the same way:
  *  - no `\u`, `\U` or `\x` anywhere, so no name and no value is spelled with character codes;
  *  - a line is blank, a whole-line comment, a known header, or `name = value` with a bare name and a plain value
  *    (a text without escapes, a number, true or false, or a list of texts), with no `#` behind it;
  *  - a list over several lines holds one text per line, and no comment and no blank line (so no `# ]`).
  */
-function checkConfigText(toml) {
-  checkPlainCharacters(toml, '.gitleaks.toml');
-  const where = (index) => `.gitleaks.toml text, line ${index + 1}`;
-  assert.doesNotMatch(toml, /\\[uUx]/, '.gitleaks.toml text: a character written as a code');
+function checkConfigText(toml, file = '.gitleaks.toml') {
+  checkPlainCharacters(toml, file);
+  const where = (index) => `${file} text, line ${index + 1}`;
+  assert.doesNotMatch(toml, /\\[uUx]/, `${file} text: a character written as a code`);
   const text = String.raw`(?:"[^"\\]*"|'''[^'\n]*''')`;
   const header = /^(?:\[extend\]|\[\[rules\]\]|\[\[allowlists\]\]| {2}\[\[rules\.allowlists\]\])$/;
   const setting = new RegExp(String.raw`^(?: {2})?[A-Za-z]+ = (?:${text}|'''.*'''|\[${text}(?:, ${text})*\]|\d+(?:\.\d+)?|true|false)$`);
@@ -710,7 +775,7 @@ function checkConfigText(toml) {
       assert.ok(header.test(line) || setting.test(line), `${where(index)}: not a known header and not a plain setting`);
     }
   });
-  assert.equal(open, -1, `.gitleaks.toml text: the list of line ${open + 1} is not closed`);
+  assert.equal(open, -1, `${file} text: the list of line ${open + 1} is not closed`);
 }
 
 /** The whole parsed config is GITLEAKS_CONFIG: every rule, every setting, every allow-list, nothing more. */
@@ -723,6 +788,16 @@ function checkGitleaksConfig(toml) {
   checkConfigData(parseConfig(toml));
 }
 
+/** P2-SEC-b: .gitleaks-lockfiles.toml, as text and as data: GITLEAKS_LOCKFILE_CONFIG, nothing more. */
+function checkLockfileConfig(toml) {
+  checkConfigText(toml, LOCKFILE_CONFIG_FILE);
+  same(
+    parseConfig(toml, LOCKFILE_CONFIG_FILE),
+    GITLEAKS_LOCKFILE_CONFIG,
+    `${LOCKFILE_CONFIG_FILE} is not GITLEAKS_LOCKFILE_CONFIG in infra/scripts/release-checks.test.mjs`,
+  );
+}
+
 /** Every `actions/checkout` step of a parsed workflow. */
 const checkoutsOf = (workflow) =>
   Object.values(workflow?.jobs ?? {})
@@ -730,6 +805,8 @@ const checkoutsOf = (workflow) =>
     .filter((step) => typeof step?.uses === 'string' && /^actions\/checkout@/i.test(step.uses));
 
 const GITLEAKS_FLAGS = '--config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1';
+/** P2-SEC-b: the same flags with the config of the lockfile scans. */
+const LOCKFILE_FLAGS = GITLEAKS_FLAGS.replace('/.gitleaks.toml ', `/${LOCKFILE_CONFIG_FILE} `);
 const DOCKER = 'docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo';
 const SAFE_DIRECTORY = '--env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/repo';
 // `--text`: git shows every file as text, also one that a .gitattributes marks `-diff` or `binary`.
@@ -738,81 +815,159 @@ const EVERY_REF_LOG = '--log-opts "--full-history --text --all"';
 
 /**
  * The two jobs `secrets`, as parsed: ci.yml reads the whole history of the commit under test, then the files of
- * its tree; weekly-scan.yml reads every branch and tag. Each call prints file, line and rule and never the value
+ * its tree, then both again with the lockfile config (P2-SEC-b); weekly-scan.yml reads every branch and tag, with
+ * each of the two configs (Q788). Each call prints file, line and rule and never the value
  * (--verbose --redact), is deaf to `gitleaks:allow` in a file (--ignore-gitleaks-allow) and fails on a finding.
  * Every step runs in bash (-eo pipefail). No `if`, no `continue-on-error`, no `env`, no `defaults`, no other
  * timeout. The two pins that Renovate moves (the checkout commit and the gitleaks image) are read from the files
  * and must be the same everywhere.
  */
 /**
- * P2-SEC (Q792): the canary, the last step of the job secrets of ci.yml. It plants made-up secrets, built at run
- * time (never written in the repository), in a folder of RUNNER_TEMP at the paths the narrowed allow-lists name,
- * and runs the same image with the same flags on it. It fails the job unless the scan ends with 1 and names the
- * database password and the second Bearer token, and fails it if the scan names the lockfile: gitleaks' own default
- * config skips every pnpm-lock.yaml, so a finding there means gitleaks changed and the lockfile allow-list must be
- * checked again.
+ * P2-SEC (Q792), P2-SEC-b (Q790): the canary, the last step of the job secrets of ci.yml. It plants made-up secrets,
+ * built at run time (never written in the repository), in two folders of RUNNER_TEMP at the paths the narrowed
+ * allow-lists name, and runs the same image with the same flags on them, three times:
+ *  - .gitleaks.toml on the first folder must end with 1 and name the database password, the second Bearer token
+ *    and the key next to the character set of qa-di-02, and must not name the lockfile (gitleaks' own default
+ *    config skips every pnpm-lock.yaml; a finding there means gitleaks changed: Q792);
+ *  - .gitleaks-lockfiles.toml on the same folder must end with 1, name the token of the lockfile, and name nothing
+ *    outside pnpm-lock.yaml;
+ *  - .gitleaks-lockfiles.toml on a folder with integrity lines only must end with 0 and name nothing: the integrity
+ *    allow-list works in gitleaks itself, not only in the stand-in of this file.
  */
 const CANARY_STEP = 'Secret scan canary (gitleaks)';
+/** The docker call of the canary on one folder (`canary` or `sums`), read-only and without network. */
+const canaryDocker = (folder) => `docker run --rm --network none --volume "$PWD:/repo:ro" --volume "$${folder}:/scan:ro" --workdir /scan \\`;
+/** The checks of the canary; each is a line of its script that must be there (see checkCanary). */
+const CANARY_CHECKS = [
+  "if [ \"$status\" -ne 1 ]; then echo \"::error::the canary scan ended with $status, not 1 (leaks found)\"; failed=1; fi",
+  "if ! found \"$log\" 'apps/api/test/config\\.test\\.ts' nexus-database-url-password; then",
+  "if ! found \"$log\" 'apps/api/test/qa-di-03-create\\.test\\.ts' nexus-bearer-token; then",
+  "if ! found \"$log\" 'apps/api/test/qa-di-02-data-issue-db\\.test\\.ts' nexus-high-entropy-key; then",
+  "if grep -Eq 'Fingerprint:[[:space:]]+(\\./)?pnpm-lock\\.yaml:' \"$log\"; then",
+  "if [ \"$lockstatus\" -ne 1 ]; then echo \"::error::the canary lockfile scan ended with $lockstatus, not 1 (leaks found)\"; failed=1; fi",
+  "planted nexus-high-entropy-key '3|10|17|24|31' 'tokens in a tarball address'",
+  "planted nexus-lockfile-npm-token '4|11|18|25|32' 'npm tokens'",
+  "planted nexus-lockfile-aws-access-key '5|12|19|26|33' 'AWS access key ids'",
+  "planted nexus-lockfile-aws-signature '6|13|20|27|34' 'AWS signatures'",
+  "planted nexus-lockfile-auth-token '7|14|21|28|35' '_authToken settings'",
+  "if [ \"$(count \"$locklog\" '[^:]+' '1|2|8|9|15|16|22|23|29|30')\" -ne 0 ]; then",
+  "if grep -E 'Fingerprint:' \"$locklog\" | grep -Ev 'Fingerprint:[[:space:]]+(\\./)?pnpm-lock\\.yaml:' > /dev/null; then",
+  "if [ \"$sumstatus\" -ne 0 ] || grep -q 'Fingerprint:' \"$sumlog\"; then",
+];
 const canaryScript = (image) =>
   [
-    'canary="$RUNNER_TEMP/gitleaks-canary"',
-    'log="$RUNNER_TEMP/gitleaks-canary.log"',
-    'mkdir -p "$canary/apps/api/test"',
+    "canary=\"$RUNNER_TEMP/gitleaks-canary\"",
+    "sums=\"$RUNNER_TEMP/gitleaks-canary-checksums\"",
+    "log=\"$RUNNER_TEMP/gitleaks-canary.log\"",
+    "locklog=\"$RUNNER_TEMP/gitleaks-canary-lockfiles.log\"",
+    "sumlog=\"$RUNNER_TEMP/gitleaks-canary-checksums.log\"",
+    "mkdir -p \"$canary/apps/api/test\" \"$sums\"",
     "made_up() { head -c 48 /dev/urandom | base64 -w 0 | tr -d '+/='; }",
-    'for n in 1 2 3 4 5; do',
-    "  printf '  /canary-%s@1.0.0:\\n    resolution: {integrity: sha512-%s, tarball: https://registry.example/canary.tgz?token=%s}\\n' \\",
-    '    "$n" "$(head -c 64 /dev/urandom | base64 -w 0)" "$(made_up)"',
-    'done > "$canary/pnpm-lock.yaml"',
-    'for n in 1 2 3 4 5; do',
-    `  printf "const url%s = 'postgres://canary:%s@db.example:5432/nexus';\\n" "$n" "$(made_up)"`,
-    'done > "$canary/apps/api/test/config.test.ts"',
-    'for n in 1 2 3 4 5; do',
-    `  printf "const header%s = 'Bearer %s';\\n" "$n" "$(made_up)"`,
-    'done > "$canary/apps/api/test/qa-di-03-create.test.ts"',
-    'status=0',
-    'docker run --rm --network none --volume "$PWD:/repo:ro" --volume "$canary:/scan:ro" --workdir /scan \\',
+    "checksum() { head -c 64 /dev/urandom | base64 -w 0 | tr '/' 'A'; }",
+    "pick() { local x; x=$(head -c 2000 /dev/urandom | tr -dc \"$1\"); printf '%s' \"${x:0:$2}\"; }",
+    "for n in 1 2 3 4 5; do",
+    "  printf '  /canary-%s@1.0.0:\\n    resolution: {integrity: sha512-%s}\\n' \"$n\" \"$(checksum)\"",
+    "  printf '    resolution: {tarball: https://registry.example/canary-%s.tgz?token=%s}\\n' \"$n\" \"$(made_up)\"",
+    "  printf '    npmToken: npm_%s\\n    awsKey: AKIA%s\\n' \"$(pick 'A-Za-z0-9' 36)\" \"$(pick 'A-Z0-9' 16)\"",
+    "  printf '    tarball: https://bucket.example/canary.tgz?X-Amz-Signature=%s\\n' \"$(pick '0-9a-f' 64)\"",
+    "  printf '    //registry.example/:_authToken=%s\\n' \"$(made_up)\"",
+    "done > \"$canary/pnpm-lock.yaml\"",
+    "for n in 1 2 3 4 5; do",
+    "  printf '  /canary-%s@1.0.0:\\n    resolution: {integrity: sha512-%s}\\n' \"$n\" \"$(checksum)\"",
+    "done > \"$sums/pnpm-lock.yaml\"",
+    "for n in 1 2 3 4 5; do",
+    "  printf \"const url%s = 'postgres://canary:%s@db.example:5432/nexus';\\n\" \"$n\" \"$(made_up)\"",
+    "done > \"$canary/apps/api/test/config.test.ts\"",
+    "for n in 1 2 3 4 5; do",
+    "  printf \"const header%s = 'Bearer %s';\\n\" \"$n\" \"$(made_up)\"",
+    "done > \"$canary/apps/api/test/qa-di-03-create.test.ts\"",
+    "for n in 1 2 3 4 5; do",
+    "  printf \"const key%s = '%s';\\n\" \"$n\" \"$(made_up)\"",
+    "done > \"$canary/apps/api/test/qa-di-02-data-issue-db.test.ts\"",
+    "status=0",
+    canaryDocker('canary'),
     `  ${image} \\`,
     `  dir ${GITLEAKS_FLAGS} . \\`,
-    '  > "$log" 2>&1 || status=$?',
-    'cat "$log"',
-    'found() { grep -Eq "Fingerprint:[[:space:]]+(\\./)?$1:$2:[0-9]+" "$log"; }',
-    'failed=0',
-    'if [ "$status" -ne 1 ]; then echo "::error::the canary scan ended with $status, not 1 (leaks found)"; failed=1; fi',
-    "if ! found 'apps/api/test/config\\.test\\.ts' nexus-database-url-password; then",
-    '  echo "::error::the canary database password in apps/api/test/config.test.ts was not found"; failed=1',
-    'fi',
-    "if ! found 'apps/api/test/qa-di-03-create\\.test\\.ts' nexus-bearer-token; then",
-    '  echo "::error::the canary Bearer token in apps/api/test/qa-di-03-create.test.ts was not found"; failed=1',
-    'fi',
-    `if grep -Eq 'Fingerprint:[[:space:]]+(\\./)?pnpm-lock\\.yaml:' "$log"; then`,
-    '  echo "::error::gitleaks now reads pnpm-lock.yaml: check the lockfile allow-list of .gitleaks.toml (Q792)"; failed=1',
-    'fi',
-    'exit "$failed"',
+    "  > \"$log\" 2>&1 || status=$?",
+    "lockstatus=0",
+    canaryDocker('canary'),
+    `  ${image} \\`,
+    `  dir ${LOCKFILE_FLAGS} . \\`,
+    "  > \"$locklog\" 2>&1 || lockstatus=$?",
+    "sumstatus=0",
+    canaryDocker('sums'),
+    `  ${image} \\`,
+    `  dir ${LOCKFILE_FLAGS} . \\`,
+    "  > \"$sumlog\" 2>&1 || sumstatus=$?",
+    "for file in \"$log\" \"$locklog\" \"$sumlog\"; do echo \"== $file\"; cat \"$file\"; done",
+    "found() { grep -Eq \"Fingerprint:[[:space:]]+(\\./)?$2:$3:[0-9]+\" \"$1\"; }",
+    "failed=0",
+    CANARY_CHECKS[0],
+    CANARY_CHECKS[1],
+    "  echo \"::error::the canary database password in apps/api/test/config.test.ts was not found\"; failed=1",
+    "fi",
+    CANARY_CHECKS[2],
+    "  echo \"::error::the canary Bearer token in apps/api/test/qa-di-03-create.test.ts was not found\"; failed=1",
+    "fi",
+    CANARY_CHECKS[3],
+    "  echo \"::error::the canary key in apps/api/test/qa-di-02-data-issue-db.test.ts was not found\"; failed=1",
+    "fi",
+    CANARY_CHECKS[4],
+    "  echo \"::error::gitleaks now reads pnpm-lock.yaml with .gitleaks.toml: check both lockfile allow-lists (Q792)\"; failed=1",
+    "fi",
+    CANARY_CHECKS[5],
+    "count() { { grep -E \"Fingerprint:[[:space:]]+(\\./)?pnpm-lock\\.yaml:$2:($3)([^0-9]|$)\" \"$1\" || true; } | sort -u | wc -l; }",
+    "planted() {",
+    "  if [ \"$(count \"$locklog\" \"$1\" \"$2\")\" -ne 5 ]; then",
+    "    echo \"::error::the lockfile scan did not find all five canary $3 (rule $1, Q790)\"; failed=1",
+    "  fi",
+    "}",
+    CANARY_CHECKS[6],
+    CANARY_CHECKS[7],
+    CANARY_CHECKS[8],
+    CANARY_CHECKS[9],
+    CANARY_CHECKS[10],
+    CANARY_CHECKS[11],
+    "  echo \"::error::the lockfile scan found a package or integrity line of the canary lockfile: check its allow-list (Q790)\"; failed=1",
+    "fi",
+    CANARY_CHECKS[12],
+    "  echo \"::error::the lockfile scan found something outside pnpm-lock.yaml: check the path of its rules (Q790)\"; failed=1",
+    "fi",
+    CANARY_CHECKS[13],
+    "  echo \"::error::the lockfile scan of the integrity lines ended with $sumstatus or found one: check its allow-list (Q790)\"; failed=1",
+    "fi",
+    "exit \"$failed\"",
     '',
   ].join('\n');
 
 /**
- * The named checks of the canary (P2-SEC, Q792), so that a refused change says why; the exact copy catches the rest.
+ * The named checks of the canary (P2-SEC, Q792; P2-SEC-b, Q790), so that a refused change says why; the exact copy
+ * catches the rest.
  */
 function checkCanary(steps, image) {
   const canary = steps.at(-1);
   assert.equal(canary?.name, CANARY_STEP, 'ci.yml: the canary is not the last step of the job secrets');
   assert.equal(steps.filter((step) => step?.name === CANARY_STEP).length, 1, 'ci.yml: more than one canary');
   const run = typeof canary.run === 'string' ? canary.run : '';
-  assert.ok(run.includes(`  ${image} \\\n`), 'ci.yml: the canary runs another gitleaks image');
-  assert.ok(run.includes(`  dir ${GITLEAKS_FLAGS} . \\\n`), 'ci.yml: the canary without the pinned flags');
-  assert.ok(
-    run.includes('--network none --volume "$PWD:/repo:ro" --volume "$canary:/scan:ro" --workdir /scan '),
-    'ci.yml: the canary does not scan its own folder, read-only and without network',
+  const lines = run.split('\n');
+  const images = lines.filter((line) => line.includes('gitleaks:'));
+  assert.ok(images.length === 3 && images.every((line) => line === `  ${image} \\`), 'ci.yml: the canary runs another gitleaks image');
+  same(
+    lines.filter((line) => line.startsWith('  dir ')),
+    [`  dir ${GITLEAKS_FLAGS} . \\`, `  dir ${LOCKFILE_FLAGS} . \\`, `  dir ${LOCKFILE_FLAGS} . \\`],
+    'ci.yml: the canary without the pinned flags',
   );
-  assert.ok(run.startsWith('canary="$RUNNER_TEMP/gitleaks-canary"\n'), 'ci.yml: the canary folder is not in RUNNER_TEMP');
-  for (const line of [
-    'if [ "$status" -ne 1 ]; then',
-    "if ! found 'apps/api/test/config\\.test\\.ts' nexus-database-url-password; then",
-    "if ! found 'apps/api/test/qa-di-03-create\\.test\\.ts' nexus-bearer-token; then",
-    `if grep -Eq 'Fingerprint:[[:space:]]+(\\./)?pnpm-lock\\.yaml:' "$log"; then`,
-  ]) {
-    assert.ok(run.includes(`${line}`), `ci.yml: the canary does not fail the job without its findings (${line})`);
+  same(
+    lines.filter((line) => line.includes('docker')),
+    [canaryDocker('canary'), canaryDocker('canary'), canaryDocker('sums')],
+    'ci.yml: the canary does not scan its own folders, read-only and without network',
+  );
+  assert.ok(
+    run.startsWith('canary="$RUNNER_TEMP/gitleaks-canary"\nsums="$RUNNER_TEMP/gitleaks-canary-checksums"\n'),
+    'ci.yml: the canary folders are not in RUNNER_TEMP',
+  );
+  for (const line of CANARY_CHECKS) {
+    assert.ok(lines.includes(line), `ci.yml: the canary does not fail the job without its findings (${line})`);
   }
   assert.ok(run.endsWith('\nexit "$failed"\n'), 'ci.yml: the canary does not fail the job without its findings (exit)');
 }
@@ -828,6 +983,8 @@ function secretJobs(checkout, image) {
         checkoutStep,
         scan('Secret scan of the whole history (gitleaks)', DOCKER, SAFE_DIRECTORY, image, `git ${GITLEAKS_FLAGS}`, `${HISTORY_LOG} /repo`),
         scan('Secret scan of the checked-out files (gitleaks)', DOCKER, image, `dir ${GITLEAKS_FLAGS} .`),
+        scan('Lockfile secret scan of the whole history (gitleaks)', DOCKER, SAFE_DIRECTORY, image, `git ${LOCKFILE_FLAGS}`, `${HISTORY_LOG} /repo`),
+        scan('Lockfile secret scan of the checked-out files (gitleaks)', DOCKER, image, `dir ${LOCKFILE_FLAGS} .`),
         { name: CANARY_STEP, shell: 'bash', run: canaryScript(image) },
       ],
     },
@@ -838,6 +995,7 @@ function secretJobs(checkout, image) {
       steps: [
         checkoutStep,
         scan('Secret scan of every branch and tag (gitleaks)', DOCKER, SAFE_DIRECTORY, image, `git ${GITLEAKS_FLAGS}`, `${EVERY_REF_LOG} /repo`),
+        scan('Lockfile secret scan of every branch and tag (gitleaks)', DOCKER, SAFE_DIRECTORY, image, `git ${LOCKFILE_FLAGS}`, `${EVERY_REF_LOG} /repo`),
       ],
     },
   };
@@ -931,25 +1089,38 @@ function checkSecretScans([ciText, weeklyText]) {
     const runs = steps.map((step) => step?.run).filter((run) => typeof run === 'string' && run.includes('gitleaks:'));
     for (const run of runs) {
       assert.doesNotMatch(run, REFUSED_FLAGS, `${file}: a refused flag`);
-      assert.ok(run.includes('--ignore-gitleaks-allow'), `${file}: a scan without --ignore-gitleaks-allow`);
-      assert.ok(run.includes('--verbose --redact'), `${file}: a scan without --verbose --redact`);
-      assert.ok(run.includes(GITLEAKS_FLAGS), `${file}: a scan without the pinned flags`);
+      // Every call of the step (the canary makes three) has these flags, and the pinned flags of one of the configs.
+      const calls = run.split('--config ').length - 1;
+      const each = (flag) => run.split(flag).length - 1 >= Math.max(calls, 1);
+      assert.ok(each('--ignore-gitleaks-allow'), `${file}: a scan without --ignore-gitleaks-allow`);
+      assert.ok(each('--verbose --redact'), `${file}: a scan without --verbose --redact`);
+      const pinned = run.split(GITLEAKS_FLAGS).length - 1 + run.split(LOCKFILE_FLAGS).length - 1;
+      assert.ok(calls > 0 && pinned === calls, `${file}: a scan without the pinned flags`);
     }
-    const history = runs.filter((run) => run.includes(' git --config '));
-    assert.equal(history.length, 1, `${file}: one scan of the history`);
-    assert.match(history[0], /--log-opts "[^"]*--text[^"]*"/, `${file}: the history scan without --text`);
-    assert.ok(history[0].includes(logOpts), `${file}: the log options of the history scan`);
-    if (file === 'ci.yml') checkCanary(steps, image);
+    // One scan of the history with each config, in both files (P2-SEC-b, Q788: the lockfiles).
+    const configs = [GITLEAKS_FLAGS, LOCKFILE_FLAGS];
+    for (const flags of configs) {
+      const history = runs.filter((run) => run.includes(` git ${flags} `));
+      assert.equal(history.length, 1, `${file}: one scan of the history with ${flags.split(' ')[1]}`);
+      assert.match(history[0], /--log-opts "[^"]*--text[^"]*"/, `${file}: the history scan without --text`);
+      assert.ok(history[0].includes(logOpts), `${file}: the log options of the history scan`);
+    }
+    assert.equal(runs.filter((run) => run.includes(' git --config ')).length, configs.length, `${file}: one scan of the history per config`);
+    if (file === 'ci.yml') {
+      const lockfileFiles = runs.filter((run) => run.endsWith(` dir ${LOCKFILE_FLAGS} .`));
+      assert.equal(lockfileFiles.length, 1, 'ci.yml: one lockfile scan of the checked-out files');
+      checkCanary(steps, image);
+    }
     same(job, expected[name], `${file}: the job secrets is not its copy in infra/scripts/release-checks.test.mjs`);
   }
 
   // Outside its job `secrets` a file runs no gitleaks and sets no log options.
-  for (const [file, text, calls] of [
-    ['ci.yml', ciText, 3],
-    ['weekly-scan.yml', weeklyText, 1],
+  for (const [file, text, calls, logs] of [
+    ['ci.yml', ciText, 7, 2],
+    ['weekly-scan.yml', weeklyText, 2, 2],
   ]) {
     assert.equal(text.split('gitleaks:v').length - 1, calls, `${file}: gitleaks outside the job secrets`);
-    assert.equal(text.split('--log-opts').length - 1, 1, `${file}: --log-opts outside the job secrets`);
+    assert.equal(text.split('--log-opts').length - 1, logs, `${file}: --log-opts outside the job secrets`);
   }
 }
 
@@ -1036,6 +1207,8 @@ function nexusSecretRules(config = parseConfig(readRepo('.gitleaks.toml'))) {
     id: rule.id,
     regex: js(rule.regex),
     every: js(rule.regex, 'g'),
+    // As gitleaks: a rule with a path reads only the files whose path matches it (P2-SEC-b, the lockfile scan).
+    files: rule.path === undefined ? null : js(rule.path),
     minEntropy: rule.entropy ?? 0,
     allow: (rule.allowlists ?? []).map((list) => ({
       paths: (list.paths ?? []).map((path) => js(path)),
@@ -1047,8 +1220,8 @@ function nexusSecretRules(config = parseConfig(readRepo('.gitleaks.toml'))) {
   }));
   /** The ids of the rules that report this line of this file, one per finding (every match of a rule counts). */
   const findings = (path, line) =>
-    rules.flatMap(({ id, every, minEntropy, allow }) =>
-      [...line.matchAll(every)]
+    rules.flatMap(({ id, every, files, minEntropy, allow }) =>
+      [...(files === null || files.test(path) ? line.matchAll(every) : [])]
         .filter((match) => entropy(match[1]) >= minEntropy)
         .filter((match) => {
           const texts = { secret: match[1], match: match[0], line };
@@ -1261,15 +1434,62 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'a list behind it': [DATA, () => `${toml}\n  [[rules.allowlists]]\n  description = "more"\n  paths = ['''^docs/x$''']\n`],
   });
 
+  // P2-SEC-b (Q790): .gitleaks-lockfiles.toml, the config of the lockfile scans, read the same two ways.
+  const lockToml = readRepo(LOCKFILE_CONFIG_FILE);
+  checkLockfileConfig(lockToml);
+  const LOCK_TEXT = /^\.gitleaks-lockfiles\.toml text/;
+  const LOCK_DATA = /^\.gitleaks-lockfiles\.toml is not GITLEAKS_LOCKFILE_CONFIG/;
+  const lockEdit = (from, to, times) => () => change(lockToml, from, to, times);
+  const lockTitle = 'title = "Nexus lockfile secret scan"\n';
+  const lockPath = "path = '''(?:^|/)pnpm-lock\\.yaml$'''\n";
+  const bearerRegex = "regex = '''(?i)\\bbearer\\s+([A-Za-z0-9+/_=.~-]{20,})'''\n";
+  refuses(checkLockfileConfig, {
+    "gitleaks' default config, which skips every lockfile": [LOCK_DATA, lockEdit(lockTitle, `${lockTitle}\n[extend]\nuseDefault = true\n`)],
+    'a rule on every file': [LOCK_DATA, lockEdit(`${bearerRegex}${lockPath}`, bearerRegex)],
+    'the root lockfile only': [LOCK_DATA, lockEdit(lockPath, "path = '''^pnpm-lock\\.yaml$'''\n", 8)],
+    // Review nit 2: the lockfile-only rules are pinned too.
+    'a lockfile-only rule less': [
+      LOCK_DATA,
+      lockEdit(lockToml.slice(lockToml.indexOf('[[rules]]\nid = "nexus-lockfile-npm-token"'), lockToml.indexOf('[[rules]]\nid = "nexus-lockfile-auth-token"')), ''),
+    ],
+    'the npm rule on every file': [LOCK_DATA, lockEdit("regex = '''\\b(npm_[A-Za-z0-9]{36})\\b'''\n" + lockPath, "regex = '''\\b(npm_[A-Za-z0-9]{36})\\b'''\n")],
+    'the AWS key rule never matches': [LOCK_DATA, lockEdit('AKIA[0-9A-Z]{16}', 'AKIA[0-9A-Z]{99}')],
+    'the signature rule with an entropy': [LOCK_DATA, lockEdit('id = "nexus-lockfile-aws-signature"\n', 'id = "nexus-lockfile-aws-signature"\nentropy = 9.0\n')],
+    'the auth token rule with keywords never in a file': [LOCK_DATA, lockEdit('keywords = ["_authtoken"]', 'keywords = ["never-there"]')],
+    'the auth token rule across lines': [LOCK_DATA, lockEdit('_authToken["\']?[ \\t]*[=:][ \\t]*', '_authToken["\']?\\s*[=:]\\s*')],
+    'the auth token rule on any length': [LOCK_DATA, lockEdit('([^\\s"\'}]{8,})', '([^\\s"\'}]+)')],
+    'a global allow-list': [LOCK_DATA, () => `${lockToml}\n[[allowlists]]\npaths = ['''^pnpm-lock\\.yaml$''']\n`],
+    'a rule switched off': [LOCK_DATA, lockEdit(lockTitle, `${lockTitle}\n[extend]\ndisabledRules = ["nexus-high-entropy-key"]\n`)],
+    'the lockfiles whole again': [LOCK_DATA, lockEdit('  regexTarget = "line"\n', '')],
+    'any integrity line': [LOCK_DATA, lockEdit('sha512-[A-Za-z0-9+/]{86}==', 'sha512-.*')],
+    'a rule with another entropy than .gitleaks.toml': [LOCK_DATA, lockEdit('entropy = 4.5', 'entropy = 9.0')],
+    'a rule less': [LOCK_DATA, lockEdit(lockToml.slice(lockToml.indexOf('[[rules]]\nid = "nexus-datoms-token"'), lockToml.indexOf('[[rules]]\nid = "nexus-bearer-token"')), '')],
+    'a list of a rule with any text': [LOCK_DATA, () => `${lockToml}\n  [[rules.allowlists]]\n  regexes = ['''.''']\n`],
+    'a comment behind a setting': [LOCK_TEXT, lockEdit('keywords = ["bearer"]', 'keywords = ["bearer"] # and more')],
+    'a setting spelled with a code': [LOCK_TEXT, lockEdit(bearerRegex, `${bearerRegex}"p\\u0061th" = '''^docs/'''\n`)],
+    'a control character': [/^\.gitleaks-lockfiles\.toml: a control character or line separator$/, lockEdit(lockTitle, `\u2028${lockTitle}`)],
+    'does not parse': [/^\.gitleaks-lockfiles\.toml does not parse/, () => `${lockToml}\n[[rules]]\nid = "x"\nid = "y"\n`],
+  });
+
   // The workflows. Each case changes one thing of the real file.
   const scans = ([a, b]) => checkSecretScans([a, b]);
   const inCi = (from, to, times) => () => [change(ci, from, to, times), weekly];
   const inWeekly = (from, to, times) => () => [ci, change(weekly, from, to, times)];
+  /** One change at the first or the last place of a text that a file has more than once (P2-SEC-b, Q788). */
+  const atIn = (text, file, from, to, last) => {
+    const at = last ? text.lastIndexOf(from) : text.indexOf(from);
+    assert.ok(at >= 0 && text.indexOf(from) !== text.lastIndexOf(from), `not more than once in ${file}: ${from}`);
+    return text.slice(0, at) + to + text.slice(at + from.length);
+  };
+  const atInCi = (from, to, last = false) => () => [atIn(ci, 'ci.yml', from, to, last), weekly];
+  const atInWeekly = (from, to, last = false) => () => [ci, atIn(weekly, 'weekly-scan.yml', from, to, last)];
   const image = / (\S+gitleaks\S*) git /.exec(parseYaml(ci).jobs.secrets.steps[1].run)[1];
   const checkout = checkoutsOf(parseYaml(ci))[0].uses;
   const ciJob = `  secrets:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - uses: ${checkout}`;
   const weeklyJob = `  secrets:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    permissions:\n`;
-  const filesEnd = ' --exit-code 1 .\n';
+  // The end of the files scan with .gitleaks.toml; the lockfile scan of the files ends the same with its own config.
+  const filesHead = '/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow --no-banner';
+  const filesEnd = `${filesHead} --exit-code 1 .\n`;
   const canaryEnd = '          exit "$failed"\n';
   const filesStep = '      - name: Secret scan of the checked-out files (gitleaks)\n';
   const historyStep = '      - name: Secret scan of the whole history (gitleaks)\n';
@@ -1281,7 +1501,7 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'a comment line, then if: false, in ci.yml': [/ci\.yml: the job secrets has if/, inCi(canaryEnd, `${canaryEnd}  # the next job\n    if: false\n`)],
     'a comment line, then if: false, in weekly-scan.yml': [
       /weekly-scan\.yml: the job secrets has if/,
-      inWeekly(everyRef, `${everyRef}  # the next job\n    if: false\n`),
+      atInWeekly(everyRef, `${everyRef}  # the next job\n    if: false\n`, true),
     ],
     'BASH_ENV for the whole file': [/ci\.yml: a workflow-level env/, inCi(jobsKey, `\nenv:\n  BASH_ENV: ./run-first.sh\n${jobsKey}`)],
     'PATH for the whole file': [/weekly-scan\.yml: a workflow-level env/, inWeekly(jobsKey, `\nenv:\n  PATH: /tmp/bin\n${jobsKey}`)],
@@ -1291,8 +1511,10 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'a step that may fail': [/ci\.yml: a step of the job secrets has continue-on-error/, inCi(filesStep, `${filesStep}        continue-on-error: true\n`)],
     'timeout-minutes: 0 on the job': [/weekly-scan\.yml: the timeout of the job secrets/, inWeekly(weeklyJob, weeklyJob.replace(': 10', ': 0'))],
     'timeout-minutes: 0 on a step': [/ci\.yml: a step of the job secrets has timeout-minutes/, inCi(historyStep, `${historyStep}        timeout-minutes: 0\n`)],
-    'no --text in ci.yml': [/ci\.yml: the history scan without --text/, inCi('--full-history --text HEAD', '--full-history HEAD')],
-    'no --text in weekly-scan.yml': [/weekly-scan\.yml: the history scan without --text/, inWeekly('--full-history --text --all', '--full-history --all')],
+    'no --text in ci.yml': [/ci\.yml: the history scan without --text/, atInCi('--full-history --text HEAD', '--full-history HEAD')],
+    'no --text in the lockfile scan of the history': [/ci\.yml: the history scan without --text/, atInCi('--full-history --text HEAD', '--full-history HEAD', true)],
+    'no --text in weekly-scan.yml': [/weekly-scan\.yml: the history scan without --text/, atInWeekly('--full-history --text --all', '--full-history --all')],
+    'no --text in the weekly lockfile scan': [/weekly-scan\.yml: the history scan without --text/, atInWeekly('--full-history --text --all', '--full-history --all', true)],
     'another checkout commit': [/a checkout with another SHA/, inCi(ciJob, ciJob.replace(checkout, `actions/checkout@${'d'.repeat(40)}`))],
     'the token kept by the checkout': [/persist-credentials is not false/, inWeekly('          persist-credentials: false\n      - name: Secret scan', '          persist-credentials: true\n      - name: Secret scan')],
   });
@@ -1313,7 +1535,7 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
   // A CRLF file is refused too (the repository is LF, .gitattributes `eol=lf`).
   refuses(scans, { 'ci.yml with CRLF': [/^ci\.yml: a control character or line separator$/, () => [ci.replaceAll('\n', '\r\n'), weekly]] });
   // N1: the image may move up, never below v8.30.1. N2: the concurrency of ci.yml is pinned.
-  const version = (to) => () => [change(ci, image, image.replace(/:v[\d.]+@/, `:${to}@`), 3), change(weekly, image, image.replace(/:v[\d.]+@/, `:${to}@`))];
+  const version = (to) => () => [change(ci, image, image.replace(/:v[\d.]+@/, `:${to}@`), 7), change(weekly, image, image.replace(/:v[\d.]+@/, `:${to}@`), 2)];
   for (const newer of ['v8.30.2', 'v8.31.0', 'v9.0.0']) checkSecretScans(version(newer)());
   refuses(scans, {
     'an older gitleaks': [/^ci\.yml: the gitleaks image is older than v8\.30\.1$/, version('v8.30.0')],
@@ -1328,12 +1550,15 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'ci.yml, the history, hears gitleaks:allow': [/ci\.yml: a scan without --ignore-gitleaks-allow/, inCi('git --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow', 'git --config /repo/.gitleaks.toml --verbose --redact')],
     'ci.yml, the files, hear gitleaks:allow': [/ci\.yml: a scan without --ignore-gitleaks-allow/, inCi('\n          dir --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow', '\n          dir --config /repo/.gitleaks.toml --verbose --redact')],
     'the canary hears gitleaks:allow': [/ci\.yml: a scan without --ignore-gitleaks-allow/, inCi('\n            dir --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow', '\n            dir --config /repo/.gitleaks.toml --verbose --redact')],
-    'weekly-scan.yml hears gitleaks:allow': [/weekly-scan\.yml: a scan without --ignore-gitleaks-allow/, inWeekly(' --ignore-gitleaks-allow', '')],
+    'weekly-scan.yml hears gitleaks:allow': [/weekly-scan\.yml: a scan without --ignore-gitleaks-allow/, atInWeekly(' --ignore-gitleaks-allow', '')],
+    'the weekly lockfile scan hears gitleaks:allow': [/weekly-scan\.yml: a scan without --ignore-gitleaks-allow/, atInWeekly(' --ignore-gitleaks-allow', '', true)],
     // In a folded block `#` is text, so bash would read the rest of the command as a comment.
-    'the flag only in a comment': [/ci\.yml: the job secrets is not its copy/, inCi(filesEnd, ' --exit-code 1 . # --ignore-gitleaks-allow\n')],
-    'the value in the log': [/ci\.yml: a scan without --verbose --redact/, inCi('--verbose --redact ', '--verbose ', 3)],
-    'every branch becomes one': [/weekly-scan\.yml: the log options of the history scan/, inWeekly('--full-history --text --all', '--full-history --text HEAD')],
-    'a finding that does not fail': [/ci\.yml: a scan without the pinned flags/, inCi(filesEnd, ' --exit-code 0 .\n')],
+    'the flag only in a comment': [/ci\.yml: the job secrets is not its copy/, inCi(filesEnd, filesHead + ' --exit-code 1 . # --ignore-gitleaks-allow\n')],
+    'the value in the log': [/ci\.yml: a scan without --verbose --redact/, inCi('--verbose --redact ', '--verbose ', 7)],
+    'the value in the log of the lockfile scan': [/ci\.yml: a scan without --verbose --redact/, atInCi('lockfiles.toml --verbose --redact ', 'lockfiles.toml --verbose ')],
+    'every branch becomes one': [/weekly-scan\.yml: the log options of the history scan/, atInWeekly('--full-history --text --all', '--full-history --text HEAD')],
+    'every branch becomes one for the lockfiles': [/weekly-scan\.yml: the log options of the history scan/, atInWeekly('--full-history --text --all', '--full-history --text HEAD', true)],
+    'a finding that does not fail': [/ci\.yml: a scan without the pinned flags/, inCi(filesEnd, filesHead + ' --exit-code 0 .\n')],
     'a third call outside the job': [
       /weekly-scan\.yml: gitleaks outside the job secrets/,
       () => [ci, `${weekly}\n  other:\n    steps:\n      - run: docker run x/gitleaks:v8 git --log-opts HEAD\n`],
@@ -1343,13 +1568,15 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
       inWeekly(weeklyJob, weeklyJob.replace('    runs-on:', "    if: ${{ github.event.schedule == '47 2 * * *' }}\n    runs-on:")),
     ],
     // Review M3: the steps and their jobs are exact copies.
-    'a global flag that hides the findings': [/ci\.yml: the job secrets is not its copy/, inCi(`${image}\n          dir `, `${image}\n          dir --log-level fatal `)],
+    'a global flag that hides the findings': [/ci\.yml: the job secrets is not its copy/, atInCi(`${image}\n          dir `, `${image}\n          dir --log-level fatal `)],
+    'a global flag that hides the lockfile findings': [/ci\.yml: one lockfile scan of the checked-out files/, atInCi(`${image}\n          dir `, `${image}\n          dir --log-level fatal `, true)],
     'one more folder in the container': [
       /ci\.yml: the job secrets is not its copy/,
-      inCi('--workdir /repo\n          zricethezav', '--workdir /repo --volume "$HOME:/home:ro"\n          zricethezav'),
+      atInCi('--workdir /repo\n          zricethezav', '--workdir /repo --volume "$HOME:/home:ro"\n          zricethezav'),
     ],
-    'a pipe behind the call': [/ci\.yml: the job secrets is not its copy/, inCi(filesEnd, ' --exit-code 1 . | cat\n')],
-    'a pipe behind the weekly call': [/weekly-scan\.yml: the job secrets is not its copy/, inWeekly(everyRef, `${EVERY_REF_LOG} /repo | cat\n`)],
+    'a pipe behind the call': [/ci\.yml: the job secrets is not its copy/, inCi(filesEnd, filesHead + ' --exit-code 1 . | cat\n')],
+    'a pipe behind the weekly call': [/weekly-scan\.yml: the job secrets is not its copy/, atInWeekly(everyRef, `${EVERY_REF_LOG} /repo | cat\n`)],
+    'a pipe behind the weekly lockfile call': [/weekly-scan\.yml: the job secrets is not its copy/, atInWeekly(everyRef, `${EVERY_REF_LOG} /repo | cat\n`, true)],
     'a step that is skipped': [/ci\.yml: a step of the job secrets has if/, inCi(historyStep, `${historyStep}        if: ${'$'}{{ github.event_name == 'push' }}\n`)],
     'the weekly step is skipped': [/weekly-scan\.yml: a step of the job secrets has if/, inWeekly(weeklyStep, `${weeklyStep}        if: false\n`)],
     'the job of ci.yml is skipped': [/ci\.yml: the job secrets has if/, inCi(ciJob, ciJob.replace('    runs-on:', "    if: github.event_name == 'push'\n    runs-on:"))],
@@ -1360,49 +1587,137 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'a default shell for the job': [/ci\.yml: the job secrets has defaults/, inCi(ciJob, ciJob.replace('    steps:', '    defaults:\n      run:\n        shell: sh\n    steps:'))],
     'env on the job': [/weekly-scan\.yml: the job secrets has env/, inWeekly(weeklyJob, weeklyJob.replace('    permissions:', '    env:\n      BASH_ENV: ./x.sh\n    permissions:'))],
     'a setting of the step from outside': [/ci\.yml: a step of the job secrets has env/, inCi(filesStep, `${filesStep}        env:\n          GITLEAKS_CONFIG: /tmp/other.toml\n`)],
-    'a line of the command made a comment': [/ci\.yml: the job secrets is not its copy/, inCi(`          ${HISTORY_LOG} /repo\n`, `          # ${HISTORY_LOG} /repo\n`)],
+    'a line of the command made a comment': [/ci\.yml: the job secrets is not its copy/, atInCi(`          ${HISTORY_LOG} /repo\n`, `          # ${HISTORY_LOG} /repo\n`)],
     'a step before the scan': [/ci\.yml: the job secrets is not its copy/, inCi(historyStep, `      - run: rm -f .gitleaks.toml\n${historyStep}`)],
     'a shallow checkout': [/weekly-scan\.yml: the job secrets is not its copy/, inWeekly('          fetch-depth: 0\n', '          fetch-depth: 1\n')],
-    'another image': [/ci\.yml: no pinned gitleaks image/, inCi(image, image.replace('zricethezav', 'someone'), 3)],
-    'another image in one call': [/weekly-scan\.yml: the job secrets is not its copy/, inWeekly(image, image.replace(/@sha256:\w+/, `@sha256:${'e'.repeat(64)}`))],
+    'another image': [/ci\.yml: no pinned gitleaks image/, inCi(image, image.replace('zricethezav', 'someone'), 7)],
+    'another image in one call': [/weekly-scan\.yml: the job secrets is not its copy/, atInWeekly(image, image.replace(/@sha256:\w+/, `@sha256:${'e'.repeat(64)}`))],
+    'another image in the weekly lockfile call': [/weekly-scan\.yml: the job secrets is not its copy/, atInWeekly(image, image.replace(/@sha256:\w+/, `@sha256:${'e'.repeat(64)}`), true)],
     'a merge key in the job': [/ci\.yml: the job secrets is not its copy/, inCi(ciJob, ciJob.replace('    steps:', '    <<: { if: false }\n    steps:'))],
     'a key twice': [/ci\.yml does not parse/, inCi(ciJob, ciJob.replace('    steps:', '    timeout-minutes: 0\n    steps:'))],
     'another trigger': [/ci\.yml: the top-level on/, inCi('  pull_request:\n', "  pull_request:\n    paths-ignore: ['docs/**']\n")],
     // Review M2: what lets a file, an old list or a size decide what is read.
-    'an ignore file by its path': [/ci\.yml: a refused flag/, inCi(filesEnd, ' --exit-code 1 --gitleaks-ignore-path /repo/docs .\n')],
-    'an ignore file, short form': [/weekly-scan\.yml: a refused flag/, inWeekly(`--exit-code 1\n          ${everyRef}`, `--exit-code 1 -i /repo/docs\n          ${everyRef}`)],
-    'a baseline': [/ci\.yml: a refused flag/, inCi(filesEnd, ' --exit-code 1 --baseline-path /repo/known.json .\n')],
-    'a baseline, short form': [/ci\.yml: a refused flag/, inCi(filesEnd, ' --exit-code 1 -b /repo/known.json .\n')],
+    'an ignore file by its path': [/ci\.yml: a refused flag/, inCi(filesEnd, filesHead + ' --exit-code 1 --gitleaks-ignore-path /repo/docs .\n')],
+    'an ignore file, short form': [/weekly-scan\.yml: a refused flag/, atInWeekly(`--exit-code 1\n          ${everyRef}`, `--exit-code 1 -i /repo/docs\n          ${everyRef}`)],
+    'an ignore file for the weekly lockfile scan': [/weekly-scan\.yml: a refused flag/, atInWeekly(`--exit-code 1\n          ${everyRef}`, `--exit-code 1 -i /repo/docs\n          ${everyRef}`, true)],
+    'a baseline': [/ci\.yml: a refused flag/, inCi(filesEnd, filesHead + ' --exit-code 1 --baseline-path /repo/known.json .\n')],
+    'a baseline, short form': [/ci\.yml: a refused flag/, inCi(filesEnd, filesHead + ' --exit-code 1 -b /repo/known.json .\n')],
   });
 
-  // P2-SEC (Q792): the canary. Each case changes one thing of it in the real file.
-  const canaryStart = '      # The canary must find the planted database password';
+  // P2-SEC (Q792), P2-SEC-b (Q790): the canary. Each case changes one thing of it in the real file.
+  const canaryStart = '      # The canary runs the pinned image three times';
   const canaryBlock = ci.slice(ci.indexOf(canaryStart), ci.indexOf(canaryEnd) + canaryEnd.length);
   assert.ok(canaryBlock.startsWith(canaryStart) && canaryBlock.endsWith(canaryEnd), 'the canary block of ci.yml');
   const otherDigest = image.replace(/@sha256:\w+/, `@sha256:${'e'.repeat(64)}`);
   const never = (line) => inCi(`          ${line}\n`, '          if false; then\n');
+  const NOT_FAILED = /ci\.yml: the canary does not fail the job without its findings/;
   refuses(scans, {
     'no canary': [/ci\.yml: the canary is not the last step/, () => [ci.replace(canaryBlock, ''), weekly]],
     'the canary before the scans': [
       /ci\.yml: the canary is not the last step/,
       () => [change(ci.replace(canaryBlock, ''), historyStep, `${canaryBlock}${historyStep}`), weekly],
     ],
-    'the canary on another image': [/ci\.yml: the canary runs another gitleaks image/, inCi(`            ${image} \\\n`, `            ${otherDigest} \\\n`)],
-    'the canary without the pinned flags': [/ci\.yml: a scan without the pinned flags/, inCi('--exit-code 1 . \\\n', '--exit-code 0 . \\\n')],
-    'the canary on another folder': [/ci\.yml: the canary without the pinned flags/, inCi('--exit-code 1 . \\\n', '--exit-code 1 /repo \\\n')],
-    'the canary on the repository': [/ci\.yml: the canary does not scan its own folder/, inCi('--volume "$canary:/scan:ro" --workdir /scan', '--workdir /repo')],
-    'the canary with network': [/ci\.yml: the canary does not scan its own folder/, inCi('--network none --volume "$PWD:/repo:ro" --volume "$canary', '--volume "$PWD:/repo:ro" --volume "$canary')],
-    'the canary planted in the checkout': [/ci\.yml: the canary folder is not in RUNNER_TEMP/, inCi('canary="$RUNNER_TEMP/gitleaks-canary"', 'canary="$PWD/gitleaks-canary"')],
-    'the canary passes on any end of the scan': [/ci\.yml: the canary does not fail the job without its findings/, never('if [ "$status" -ne 1 ]; then echo "::error::the canary scan ended with $status, not 1 (leaks found)"; failed=1; fi')],
-    'the canary without the password': [/ci\.yml: the canary does not fail the job without its findings/, never("if ! found 'apps/api/test/config\\.test\\.ts' nexus-database-url-password; then")],
-    'the canary without the second Bearer': [/ci\.yml: the canary does not fail the job without its findings/, never("if ! found 'apps/api/test/qa-di-03-create\\.test\\.ts' nexus-bearer-token; then")],
-    'the canary accepts a lockfile finding': [/ci\.yml: the canary does not fail the job without its findings/, never(`if grep -Eq 'Fingerprint:[[:space:]]+(\\./)?pnpm-lock\\.yaml:' "$log"; then`)],
+    'the canary on another image': [/ci\.yml: the canary runs another gitleaks image/, atInCi(`            ${image} \\\n`, `            ${otherDigest} \\\n`)],
+    'the last canary call on another image': [/ci\.yml: the canary runs another gitleaks image/, atInCi(`            ${image} \\\n`, `            ${otherDigest} \\\n`, true)],
+    'the canary without the pinned flags': [/ci\.yml: a scan without the pinned flags/, atInCi('--exit-code 1 . \\\n', '--exit-code 0 . \\\n')],
+    'the canary lockfile scan without the pinned flags': [/ci\.yml: a scan without the pinned flags/, atInCi('--exit-code 1 . \\\n', '--exit-code 0 . \\\n', true)],
+    'the canary on another folder': [/ci\.yml: the canary without the pinned flags/, atInCi('--exit-code 1 . \\\n', '--exit-code 1 /repo \\\n')],
+    'the canary lockfile scan with the main config': [
+      /ci\.yml: the canary without the pinned flags/,
+      atInCi(`dir --config /repo/${LOCKFILE_CONFIG_FILE} `, 'dir --config /repo/.gitleaks.toml ', true),
+    ],
+    'the canary on the repository': [/ci\.yml: the canary does not scan its own folders/, atInCi('--volume "$canary:/scan:ro" --workdir /scan', '--workdir /repo')],
+    'the integrity lines on the first folder': [/ci\.yml: the canary does not scan its own folders/, inCi('--volume "$sums:/scan:ro"', '--volume "$canary:/scan:ro"')],
+    'the canary with network': [/ci\.yml: the canary does not scan its own folders/, atInCi('--network none --volume "$PWD:/repo:ro" --volume "$', '--volume "$PWD:/repo:ro" --volume "$', true)],
+    'the canary planted in the checkout': [/ci\.yml: the canary folders are not in RUNNER_TEMP/, inCi('canary="$RUNNER_TEMP/gitleaks-canary"', 'canary="$PWD/gitleaks-canary"')],
+    'the integrity lines planted in the checkout': [/ci\.yml: the canary folders are not in RUNNER_TEMP/, inCi('sums="$RUNNER_TEMP/gitleaks-canary-checksums"', 'sums="$PWD/sums"')],
+    ...Object.fromEntries(
+      [
+        'the canary passes on any end of the scan',
+        'the canary without the password',
+        'the canary without the second Bearer',
+        'the canary without the key of qa-di-02',
+        'the canary accepts a lockfile finding of .gitleaks.toml',
+        'the canary passes on any end of the lockfile scan',
+        'the canary without the tarball tokens',
+        'the canary without the npm tokens',
+        'the canary without the AWS access key ids',
+        'the canary without the AWS signatures',
+        'the canary without the _authToken settings',
+        'the canary accepts a found package or integrity line',
+        'the canary accepts a lockfile scan of other files',
+        'the canary accepts a found integrity line in the folder of checksums',
+      ].map((name, index) => [name, [NOT_FAILED, never(CANARY_CHECKS[index])]]),
+    ),
+    // Review nit 1: the planted lines are counted by line number, all five of each kind.
+    'the tarball tokens counted on any line': [
+      NOT_FAILED,
+      inCi(`          ${CANARY_CHECKS[6]}\n`, "          planted nexus-high-entropy-key '[0-9]+' 'tokens in a tarball address'\n"),
+    ],
+    'one tarball token enough': [/ci\.yml: the job secrets is not its copy/, inCi(' -ne 5 ]; then\n', ' -lt 1 ]; then\n')],
+    'the token back on the integrity line': [
+      /ci\.yml: the job secrets is not its copy/,
+      atInCi(String.raw`    resolution: {integrity: sha512-%s}\n' "$n" "$(checksum)"`, String.raw`    resolution: {integrity: sha512-%s, tarball: x?token=%s}\n' "$n" "$(checksum)" "$(made_up)"`),
+    ],
     'the canary always passes': [/ci\.yml: the canary does not fail the job without its findings \(exit\)/, inCi(canaryEnd, '          exit 0\n')],
     'the canary may fail': [/ci\.yml: a step of the job secrets has continue-on-error/, inCi(`      - name: ${CANARY_STEP}\n`, `      - name: ${CANARY_STEP}\n        continue-on-error: true\n`)],
     'the canary skipped': [/ci\.yml: a step of the job secrets has if/, inCi(`      - name: ${CANARY_STEP}\n`, `      - name: ${CANARY_STEP}\n        if: false\n`)],
     'a planted value written out': [/ci\.yml: the job secrets is not its copy/, inCi('"$n" "$(made_up)"\n          done > "$canary/apps/api/test/config.test.ts"', '"$n" "made-up-value"\n          done > "$canary/apps/api/test/config.test.ts"')],
-    'large files skipped': [/weekly-scan\.yml: a refused flag/, inWeekly(`--exit-code 1\n          ${everyRef}`, `--exit-code 1 --max-target-megabytes 1\n          ${everyRef}`)],
+    'a checksum with its slashes, so that it is no finding without the allow-list': [/ci\.yml: the job secrets is not its copy/, inCi("| tr '/' 'A'; }", '; }')],
+    'large files skipped': [/weekly-scan\.yml: a refused flag/, atInWeekly(`--exit-code 1\n          ${everyRef}`, `--exit-code 1 --max-target-megabytes 1\n          ${everyRef}`)],
   });
+
+  // P2-SEC-b (Q790): the lockfile scans of ci.yml. Each case changes one thing of the real file.
+  const lockHistoryStep = '      - name: Lockfile secret scan of the whole history (gitleaks)\n';
+  const lockFilesStep = '      - name: Lockfile secret scan of the checked-out files (gitleaks)\n';
+  const lockFilesEnd = `dir --config /repo/${LOCKFILE_CONFIG_FILE} --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1 .\n`;
+  const lockHistory = `git --config /repo/${LOCKFILE_CONFIG_FILE} `;
+  const stepOf = (name) => ci.slice(ci.indexOf(name), ci.indexOf('      - name: ', ci.indexOf(name) + name.length));
+  const lockComment = '      # P2-SEC-b: the lockfiles, which the two scans above never read (Q790). Same image and flags, another config.\n';
+  refuses(scans, {
+    'no lockfile scan of the history': [/ci\.yml: one scan of the history with \/repo\/\.gitleaks-lockfiles\.toml/, inCi(stepOf(lockHistoryStep), '')],
+    'no lockfile scan of the files': [/ci\.yml: one lockfile scan of the checked-out files/, inCi(stepOf(lockFilesStep), '')],
+    'no lockfile scans at all': [/ci\.yml: one scan of the history with/, () => [ci.replace(lockComment + stepOf(lockHistoryStep) + stepOf(lockFilesStep), ''), weekly]],
+    'the lockfile history with the main config': [/ci\.yml: one scan of the history with/, inCi(lockHistory, 'git --config /repo/.gitleaks.toml ')],
+    'the lockfile files with the main config': [/ci\.yml: one lockfile scan of the checked-out files/, inCi(lockFilesEnd, lockFilesEnd.replace(LOCKFILE_CONFIG_FILE, '.gitleaks.toml'))],
+    'the lockfile files on one folder': [/ci\.yml: one lockfile scan of the checked-out files/, inCi(lockFilesEnd, lockFilesEnd.replace(' .\n', ' apps\n'))],
+    'the lockfile history on one branch of its own': [/ci\.yml: the log options of the history scan/, atInCi('--full-history --text HEAD', '--full-history --text main', true)],
+    'the lockfile scan may fail': [/ci\.yml: a step of the job secrets has continue-on-error/, inCi(lockFilesStep, `${lockFilesStep}        continue-on-error: true\n`)],
+    'the lockfile scan skipped': [/ci\.yml: a step of the job secrets has if/, inCi(lockHistoryStep, `${lockHistoryStep}        if: false\n`)],
+    'the lockfile scan hears gitleaks:allow': [/ci\.yml: a scan without --ignore-gitleaks-allow/, inCi(lockFilesEnd, lockFilesEnd.replace(' --ignore-gitleaks-allow', ''))],
+    'a lockfile finding that does not fail': [/ci\.yml: a scan without the pinned flags/, inCi(lockFilesEnd, lockFilesEnd.replace('--exit-code 1', '--exit-code 0'))],
+    'a pipe behind the lockfile scan': [/ci\.yml: one lockfile scan of the checked-out files/, inCi(lockFilesEnd, lockFilesEnd.replace(' .\n', ' . | cat\n'))],
+    'a baseline for the lockfiles': [/ci\.yml: a refused flag/, inCi(lockFilesEnd, lockFilesEnd.replace(' .\n', ' --baseline-path /repo/known.json .\n'))],
+    'the lockfile scan with network': [/ci\.yml: the job secrets is not its copy/, () => [change(ci, stepOf(lockFilesStep), stepOf(lockFilesStep).replace('--network none ', '')), weekly]],
+  });
+
+  // Q788: the lockfile scan of every branch and tag in weekly-scan.yml, the last step of its job secrets.
+  const weeklyLockStep = '      - name: Lockfile secret scan of every branch and tag (gitleaks)\n';
+  const weeklyLockComment = "      # P2-SEC-b (Q788, Q790): the lockfiles of every branch and tag, which the step above never reads (gitleaks'\n";
+  const weeklyLock = weekly.slice(weekly.indexOf(weeklyLockStep), weekly.indexOf('\n\n', weekly.indexOf(weeklyLockStep)) + 1);
+  assert.ok(weeklyLock.startsWith(weeklyLockStep) && weeklyLock.endsWith(everyRef), 'the lockfile step of weekly-scan.yml');
+  const inWeeklyLock = (from, to) => () => [ci, change(weekly, weeklyLock, change(weeklyLock, from, to))];
+  refuses(scans, {
+    'no weekly lockfile scan': [/weekly-scan\.yml: one scan of the history with \/repo\/\.gitleaks-lockfiles\.toml/, inWeekly(weeklyLock, '')],
+    'the weekly lockfile scan with the main config': [
+      /weekly-scan\.yml: one scan of the history with/,
+      inWeeklyLock(`git --config /repo/${LOCKFILE_CONFIG_FILE} `, 'git --config /repo/.gitleaks.toml '),
+    ],
+    'the weekly lockfile scan before the other': [
+      /weekly-scan\.yml: the job secrets is not its copy/,
+      () => [ci, change(change(weekly, weeklyLock, ''), weeklyStep, weeklyLock + weeklyStep)],
+    ],
+    'the weekly lockfile scan skipped': [/weekly-scan\.yml: a step of the job secrets has if/, inWeeklyLock(weeklyLockStep, `${weeklyLockStep}        if: false\n`)],
+    'the weekly lockfile scan on the daily schedule only': [
+      /weekly-scan\.yml: a step of the job secrets has if/,
+      inWeeklyLock(weeklyLockStep, `${weeklyLockStep}        if: \${{ github.event.schedule == '47 2 * * *' }}\n`),
+    ],
+    'the weekly lockfile scan may fail': [/weekly-scan\.yml: a step of the job secrets has continue-on-error/, inWeeklyLock(weeklyLockStep, `${weeklyLockStep}        continue-on-error: true\n`)],
+    'the weekly lockfile scan with network': [/weekly-scan\.yml: the job secrets is not its copy/, inWeeklyLock('--network none ', '')],
+    'the weekly lockfile scan without its value hidden': [/weekly-scan\.yml: a scan without --verbose --redact/, inWeeklyLock('--verbose --redact ', '--verbose ')],
+    'a weekly lockfile finding that does not fail': [/weekly-scan\.yml: a scan without the pinned flags/, inWeeklyLock('--exit-code 1', '--exit-code 0')],
+  });
+  assert.ok(weekly.includes(weeklyLockComment), 'the comment of the weekly lockfile step');
 
   // .gitleaksignore and .gitattributes.
   checkNoIgnoreFile(['.gitleaks.toml', 'docs/.gitleaks.md', 'apps/web/gitleaksignore.ts']);
@@ -1603,6 +1918,66 @@ test('P2-36a review L4: perf.yml runs by hand or by the label perf-full only, re
   same(checkoutsOf(perf).map((s) => s.uses), [checkoutsOf(ci)[0].uses], 'perf.yml: one checkout, the pinned one');
   // perf:full is no longer a job of ci.yml, so a perf run does not run the whole suite again.
   assert.equal(ci.jobs['perf-full'], undefined, 'ci.yml: no perf-full job');
+});
+
+test('P2-SEC-b: the lockfile scan reads every pnpm-lock.yaml and nothing else, and allows only their integrity lines', () => {
+  const toml = readRepo(LOCKFILE_CONFIG_FILE);
+  checkLockfileConfig(toml);
+  const { rules, findings } = nexusSecretRules(parseConfig(toml, LOCKFILE_CONFIG_FILE));
+  // The four rules of .gitleaks.toml, each limited to the lockfiles, then the four lockfile-only rules.
+  same(
+    rules.map((rule) => rule.id),
+    [...GITLEAKS_CONFIG.rules, ...LOCKFILE_ONLY_RULES].map((rule) => rule.id),
+    'the rules of the lockfile scan',
+  );
+  // Put together here, so that this file holds no long text and no address with a password itself.
+  const token = ['aB3dE5fG7hJ9kL1m', 'N2pQ4rS6tU8vW0xYz'].join('');
+  const sum = createHash('sha512').update('nexus').digest('base64');
+  const tarball = `    resolution: {tarball: https://registry.example/x.tgz?token=${token}}`;
+  for (const lock of LOCKFILES) {
+    same(findings(lock, `    resolution: {integrity: sha512-${sum}}`), [], lock);
+    same(findings(lock, tarball), ['nexus-high-entropy-key'], lock);
+    same(findings(lock, `    resolution: {integrity: sha512-${sum}} ${token}`), ['nexus-high-entropy-key'], lock);
+    // A Bearer token in a lockfile is found by both rules, as in .gitleaks.toml.
+    same(findings(lock, `    authorization: Bearer ${token}`).sort(), ['nexus-bearer-token', 'nexus-high-entropy-key'], lock);
+  }
+  // Every pnpm-lock.yaml, at any depth, is read; the integrity lines are allowed in the two lockfiles only.
+  same(findings('apps/web/pnpm-lock.yaml', tarball), ['nexus-high-entropy-key'], 'a lockfile in a folder');
+  // Review nit 2: registry credentials, put together here so that this file holds none of them.
+  const upper = 'QWERTYUIOPASDFGH';
+  const npm = ['npm_Ab1Cd2Ef3Gh4Ij5Kl6', 'Mn7Op8Qr9St0Uv1Wx2'].join('');
+  const hex = 'a1'.repeat(32);
+  for (const lock of LOCKFILES) {
+    same(findings(lock, `    awsKey: ${['AKIA', upper].join('')}`), ['nexus-lockfile-aws-access-key'], lock);
+    same(findings(lock, `    tarball: https://bucket.example/x.tgz?${['X-Amz-Signature', hex].join('=')}`), ['nexus-lockfile-aws-signature'], lock);
+    same(findings(lock, `    npmToken: ${npm}`).sort(), ['nexus-high-entropy-key', 'nexus-lockfile-npm-token'], lock);
+    same(findings(lock, `    //registry.example/:${['_authToken', 'abc123'.repeat(2)].join('=')}`), ['nexus-lockfile-auth-token'], lock);
+    same(findings(lock, `    "_authToken": "${['$', '{NPM_TOKEN}'].join('')}"`), ['nexus-lockfile-auth-token'], lock);
+    // The same names without a value, or a text that only looks alike, are no finding.
+    for (const line of ['    _authToken:', `    ${['_authToken', 'abc123'].join('=')}`, `    awsKey: ${['AKIA', upper.slice(0, 15)].join('')}`, `    ${['npm', 'short'].join('_')}`]) {
+      same(findings(lock, line), [], `${lock}: ${line}`);
+    }
+  }
+  // Every other file is left to .gitleaks.toml: its made-up values are no finding here.
+  for (const file of ['apps/api/test/qa-di-02-data-issue-db.test.ts', 'apps/api/src/config/env.ts', 'pnpm-lock.yaml.bak', 'docs/pnpm-lock.md']) {
+    same(findings(file, `const key = '${token}';`), [], file);
+    same(findings(file, `const npm = '${npm}';`), [], file);
+  }
+
+  // The tracked lockfiles, as checked out: no finding (CI runs gitleaks itself on them and on their history).
+  const root = new URL('../../', import.meta.url);
+  const tracked = execFileSync('git', ['ls-files', '-z', '--', '*pnpm-lock.yaml'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
+  same(tracked, LOCKFILES, 'the tracked lockfiles');
+  const found = [];
+  for (const file of tracked) {
+    readFileSync(new URL(file, root), 'utf8')
+      .split('\n')
+      .forEach((line, index) => {
+        for (const id of findings(file, line)) found.push(`${file}:${index + 1} ${id}`);
+      });
+  }
+  // Locations only: a finding is never printed with its text.
+  same(found, [], 'findings in the tracked lockfiles');
 });
 
 test('P2-SEC: the narrowed allow-lists allow their made-up values only, not their whole files', () => {
