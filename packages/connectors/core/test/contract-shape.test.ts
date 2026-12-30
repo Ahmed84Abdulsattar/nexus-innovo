@@ -63,12 +63,23 @@ describe('the shape contract checks bite', () => {
     ],
     ['an unknown kind', { found: true, outline: { kind: 'pin', geometry } }, 'kind is not'],
     [
-      'a clockwise ring',
+      'a ring that crosses itself',
       {
         found: true,
         outline: {
           kind: 'bounding_box',
-          geometry: { type: 'Polygon', coordinates: [[...geometry.coordinates[0]!].reverse()] },
+          geometry: {
+            type: 'Polygon',
+            coordinates: [
+              [
+                [54.377, 24.453],
+                [54.378, 24.454],
+                [54.378, 24.453],
+                [54.377, 24.454],
+                [54.377, 24.453],
+              ],
+            ],
+          },
         },
       },
       'geometry is refused',

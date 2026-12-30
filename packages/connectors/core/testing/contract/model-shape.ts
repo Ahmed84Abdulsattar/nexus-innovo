@@ -128,7 +128,10 @@ export function describeModelShapeReaderContract(
 
     it('reads nothing when the signal is already aborted', async () => {
       const { reader, versions } = await make();
-      await expect(reader.readShape(versions[0]!, { signal: abortedSignal() })).rejects.toThrow();
+      // A throw before the promise and a rejected promise are both a refusal.
+      const read = async (): Promise<SourceModelShapeRead> =>
+        reader.readShape(versions[0]!, { signal: abortedSignal() });
+      await expect(read()).rejects.toThrow();
     });
 
     it('states a read time limit only within the bounds of the shape fill', async () => {
