@@ -19,7 +19,7 @@ import { shortTx } from '../db/tx.js';
 /**
  * The lock the admin projects API takes around "is this name free, create or rename" (S3-09,
  * `apps/api/src/modules/admin-projects/support.ts`). The worker takes the SAME lock around match-or-create, so
- * an admin creating "GHAFWOODS" and the worker matching or creating "GHAFWOODS" are serialised and can never
+ * an admin creating a project and the worker matching or creating one of the same name are serialised and can never
  * both succeed with a duplicate (ADR 0012, S3-09 note). The name must stay equal to the API's.
  */
 export const IDENTITY_LOCK_NAME = 'nexus.admin_projects.identity';
