@@ -1,4 +1,8 @@
-import type { ModelViewableRefSource } from '@nexus/connectors-core';
+import type {
+  ListModelProjectsOptions,
+  ModelViewableRefSource,
+  SourceModelProjectPage,
+} from '@nexus/connectors-core';
 import {
   AutodeskShapedTree,
   SyntheticModelShapeReader,
@@ -1274,28 +1278,112 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-50 model sync (PostgreSQ
     );
   });
 
-  it('P2-50c review L1: an incomplete list that names no hub keeps the stored hubs; a complete one clears them', async () => {
-    const hubLine = expect.objectContaining({ kind: 'source_hub' });
+  it('P2-50c review L1, P2-SEC item 11: an incomplete list that names no hub keeps the stored hubs it lists no project of, drops the hubs it lists a project of; a complete one clears them', async () => {
+    // A second hub, with no project, in another region the first connector does not know either.
+    const otherHub = 'b.00000000-0000-4000-8000-00000000f002';
+    tree.fixture.hubs.data.push({
+      type: 'hubs',
+      id: otherHub,
+      attributes: { name: 'Second synthetic hub', region: 'APAC' },
+    });
+    const line = (name: string): SyncNotShownItem => ({
+      kind: 'source_hub',
+      projectId: null,
+      name,
+      reason: 'hub_region_unknown',
+    });
+    const hubLines = (outcome: BimSourceSyncOutcome) =>
+      (outcome.details.notShown ?? []).filter((l) => l.kind === 'source_hub');
+    const storedHubs = async () =>
+      (
+        await rows<{ hubs: unknown }>(
+          `SELECT value -> 'hubsNotRead' AS hubs FROM integration.cursor WHERE job = 'bim_source_sync'`,
+        )
+      )[0]?.hubs;
     connector = new SyntheticModelSourceConnector({
       fixture: tree.fixture,
       sourceSystem: SOURCE,
       knownRegions: ['US'],
     });
     await linked();
-    expect((await run()).details.notShown).toContainEqual(hubLine);
-    // The next list knows the region but has an invalid row: not complete, and it names no hub.
+    const first = await run();
+    expect(hubLines(first)).toHaveLength(2);
+    expect(hubLines(first)).toEqual(
+      expect.arrayContaining([line('Synthetic tree hub'), line('Second synthetic hub')]),
+    );
+    expect(await storedHubs()).toEqual([
+      { id: tree.hubId, name: 'Synthetic tree hub' },
+      { id: otherHub, name: 'Second synthetic hub' },
+    ]);
+    // The next list knows every region but has an invalid row in the first hub: not complete, and it names no hub.
     connector = new SyntheticModelSourceConnector({ fixture: tree.fixture, sourceSystem: SOURCE });
     tree.fixture.projectsByHub[tree.hubId]![0]!.data.push({ type: 'projects', id: 'b.bad-row' });
     nextDay();
     const incomplete = await run();
-    expect(incomplete.details.projects).toMatchObject({ listed: true, complete: false });
-    expect(incomplete.details.notShown).toContainEqual(hubLine);
+    expect(incomplete.details.projects).toMatchObject({
+      listed: true,
+      complete: false,
+      retired: 0,
+    });
+    // The first hub's project is in the list, which proves that hub was read (the contract forbids listing a
+    // project of a hub not read): its line goes. Nothing of the second hub is listed, so nothing proves it was read
+    // in this incomplete list: its line stays (L1).
+    expect(hubLines(incomplete)).toEqual([line('Second synthetic hub')]);
+    expect(await storedHubs()).toEqual([{ id: otherHub, name: 'Second synthetic hub' }]);
     // A complete list clears them.
     tree.fixture.projectsByHub[tree.hubId]![0]!.data.pop();
     nextDay();
     const complete = await run();
     expect(complete.details.projects).toMatchObject({ listed: true, complete: true });
-    expect(complete.details.notShown).not.toContainEqual(hubLine);
+    expect(hubLines(complete)).toEqual([]);
+    expect(await storedHubs()).toBeNull();
+  });
+
+  it('P2-SEC item 12: a connector that wrongly says complete together with hubsNotRead: the list is not complete and nothing is retired', async () => {
+    const wrongHub = 'b.00000000-0000-4000-8000-00000000f003';
+    /** Breaks the contract on purpose: its last page says complete AND names a hub it did not read. */
+    class CompleteWithHubsNotRead extends SyntheticModelSourceConnector {
+      override async *listProjects(
+        options?: ListModelProjectsOptions,
+      ): AsyncIterable<SourceModelProjectPage> {
+        for await (const page of super.listProjects(options)) {
+          yield page.last
+            ? {
+                ...page,
+                complete: true,
+                hubsNotRead: [
+                  { externalId: wrongHub, name: 'Hub not read', reason: 'region_unknown' },
+                ],
+              }
+            : page;
+        }
+      }
+    }
+    const m = await linked();
+    tree.setDetail(newest(m.file), tower());
+    await run();
+    expect((await models()).map((x) => [x.name, x.retired])).toEqual([['Tower.rvt', false]]);
+    // The next day the project is gone from the list, and the connector says the list is complete.
+    tree.removeProject(m.projectId);
+    connector = new CompleteWithHubsNotRead({ fixture: tree.fixture, sourceSystem: SOURCE });
+    nextDay();
+    const wrong = await run();
+    // The guard `&& hubsNotRead.length === 0`: never complete with a hub not read.
+    expect(wrong.details.projects).toMatchObject({ listed: true, complete: false, retired: 0 });
+    expect(wrong.details.warnings).toContainEqual({ code: 'projects_incomplete' });
+    // retire_after_misses is 1 in this suite: a list taken as complete would retire the project at once.
+    expect(
+      await rows(`SELECT retired_at, missed_reads FROM bim.source_project WHERE external_id = $1`, [
+        m.projectId,
+      ]),
+    ).toEqual([{ retired_at: null, missed_reads: 0 }]);
+    expect((await models()).map((x) => [x.name, x.retired])).toEqual([['Tower.rvt', false]]);
+    expect(wrong.details.notShown).toContainEqual({
+      kind: 'source_hub',
+      projectId: null,
+      name: 'Hub not read',
+      reason: 'hub_region_unknown',
+    });
   });
 
   it('M3 (Q609): a source project that now feeds another Nexus project: its model stays in the first, and the second says model_in_other_project', async () => {

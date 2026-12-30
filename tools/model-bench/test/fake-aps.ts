@@ -26,6 +26,8 @@ export interface FakeAps {
   signedRequests: { parts: number; firstPart: number; uploadKey: string | null }[];
   /** The bytes the CDN gives for a derivative download. */
   derivativeFile: Uint8Array;
+  /** The download address the answer of `signedcookies` gives. Autodesk's CDN unless a test changes it. */
+  downloadUrl: string;
   /** When set, a request whose address matches never answers: it ends only when its signal aborts it. */
   hang: RegExp | null;
   uploadedBytes: number;
@@ -45,6 +47,7 @@ export function fakeAps(base = 'https://developer.api.autodesk.com'): FakeAps {
     ifcJobs: 0,
     signedRequests: [],
     derivativeFile: new Uint8Array(),
+    downloadUrl: 'https://cdn.derivative.autodesk.com/fake/output/model.ifc',
     hang: null,
     uploadedBytes: 0,
     bucketExists: false,
@@ -150,7 +153,7 @@ export function fakeAps(base = 'https://developer.api.autodesk.com'): FakeAps {
         );
         return new Response(
           JSON.stringify({
-            url: 'https://cdn.derivative.autodesk.com/fake/output/model.ifc',
+            url: state.downloadUrl,
             size: state.derivativeFile.length,
           }),
           { status: 200, headers },
