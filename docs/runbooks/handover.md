@@ -22,7 +22,7 @@ docs/                    the source of truth
   00-README.md … 14-…    product, requirements, architecture, stack, files, database,
                          DATOMS, auth, map, API, frontend, scale, roadmap, testing
   adr/                   decision records 0001–0026 (and 0000-template.md)
-  open-questions.md      questions and their answers (Q1–Q781, with gaps in the numbers)
+  open-questions.md      questions and their answers (Q1–Q787, with gaps in the numbers)
   scope/                 what the DATOMS API can supply, per requirement (ADR 0014);
                          gap analysis of the 21 Oct 2026 DATOMS reference
   sprints/               task plans (S0–S2, D21-events, D21-06-sites, Q64-data-issue), an early

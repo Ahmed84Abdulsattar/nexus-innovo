@@ -9,7 +9,7 @@
 - **Never** paste a key, a secret, a token or a database URL into a chat, a prompt, a PR, an issue, a log, a URL or a commit, and never into this file. Write config **names** only. Edit your git-ignored `.env` yourself, never through an agent.
 - In Azure, Key Vault and PostgreSQL have no public endpoint. A person writes a secret only from the ops container (`azure-environment.md` section 4.1 steps 3 to 6), and deletes the container in the same Cloud Shell session.
 - Never delete synced rows to "start clean" (hard rule 8). When a source drops something, it is retired (`retired_at`).
-- If something here is unclear, it is an open question in `docs/open-questions.md` (Q770 to Q781 came from this runbook). Do not guess it into code or config.
+- If something here is unclear, it is an open question in `docs/open-questions.md` (Q770 to Q779, Q786 and Q787 came from this runbook). Do not guess it into code or config.
 
 | Section | Input | Blocks |
 |---|---|---|
@@ -20,7 +20,7 @@
 | [5](#5-real-content-for-the-rehearsal-p2-25) | Real content for the rehearsal | P2-25 |
 | [6](#6-github-secret-scanning-branch-protection-private-again) | GitHub settings | Required checks, making the repository private again |
 | [7](#7-the-azure-stage-items-already-recorded) | The Azure stage | Q580, Q718, P2-47, managed identity, the Entra gate |
-| [8](#8-open-questions-from-this-runbook) | — | Open questions Q770 to Q781 |
+| [8](#8-open-questions-from-this-runbook) | — | Open questions Q770 to Q779, Q786 and Q787 |
 
 ## 1. The APS / Autodesk Forma account and keys
 
@@ -55,10 +55,10 @@ How the code behaves (`docs/04-tech-stack.md`, the rows for these names; Q706, Q
 - **Kill switch** (Q717, migration `0038_autodesk_source_enabled`): `core.source_system.enabled` of `autodesk_forma`.
   - False: `bim-source-sync` skips every run before it calls Autodesk. It writes one info line and no `sync_run` row.
   - True again: the next run continues where the last one stopped.
-- **There is no `AUTODESK_SHAPE_READER_ENABLED`**, and no other switch for the building shapes (Q772).
-  - The shape fill (P2-48b) runs only when a real `ModelShapeReader` exists and is passed to the steps in `apps/worker/src/jobs/jobs.module.ts`.
-  - Today no real reader exists, so the step is not in the list.
-  - Turning it on is a code change in a PR (1.6 below), not a setting.
+- **The building shapes switch, `AUTODESK_SHAPE_READER_ENABLED` (worker, not a secret), comes with P2-48c** (PR #48, Q764). It is **not on `p2-main` at 26858c3** (Q772): there, the shape fill (P2-48b) has no real `ModelShapeReader`, so the step is not in the list.
+  - With P2-48c: the worker passes the Autodesk shape reader to the steps in `apps/worker/src/jobs/jobs.module.ts` only when the five `AUTODESK_*` are set **and** this is `true`.
+  - Strict `true` or `false`; blank means false; any other value stops the start. With no Autodesk source it changes nothing.
+  - It is set to true only after the spike has confirmed Q681 (as narrowed by Q761 and Q762 of P2-48c). See 1.6.
 - **Azure: nothing is wired yet** (Q711, P2-47).
   - No Key Vault item, Container App secret reference or Bicep parameter names an Autodesk value.
   - `infra/scripts/release.mjs` (`KNOWN_SETTINGS`, `FROM_VAULT`) stops any release that carries a setting not on its list.
@@ -125,7 +125,7 @@ See `docs/sprints/P2.md`, row P2-41b and its note. It needs 1.2 and 1.3.
 **Then, if a one-file token choice is proved:**
 
 1. Set `AUTODESK_VIEWER_TOKEN_CHOICE` to that choice, and restart the API.
-2. If the API runs more than one replica with a one-file choice, also set `API_MAX_REPLICAS` to the API's maximum replica count. P2-SEC adds this name; it is not in the code at 26858c3, so first check that P2-SEC has merged.
+2. Set `API_MAX_REPLICAS` to the API's maximum replica count (the Bicep parameter `apiMaxReplicas` of the environment). The API refuses to start when a one-file viewer token choice is set with more than 5 replicas (P2-SEC, PR #50, its Q780). The name is not in the code at 26858c3, so first check that P2-SEC has merged.
 
 **Check:** a model opens on the project page, and a second model with the same browser token is refused (the pass test of P2-41b).
 
@@ -137,12 +137,12 @@ How a Forma project is linked to a Nexus project, which files are models, and ho
 
 ### 1.6 Q681 confirmed: the building shapes (backend agent, then review)
 
-1. The spike answers the seven items of Q681 and Q683 (how long one read may take).
-2. The architect writes the reader's design.
-3. A PR adds a real `ModelShapeReader` in `packages/connectors/autodesk-forma` and passes it to the steps in `apps/worker/src/jobs/jobs.module.ts`. From then on, the step `shape-fill` runs right after `model-sync` in each `bim-source-sync` run.
-4. If no method is proved, the reader answers `outline_not_readable` for every version, and the map shows no shape. That is the designed result, not a fault.
+1. The spike answers the seven items of Q681 and Q683 (how long one read may take), and the items of P2-48c that wait on it (Q761, Q762).
+2. Check that P2-48c (PR #48) has merged: `AUTODESK_SHAPE_READER_ENABLED` is in `.env.example` and in `docs/04`. If it has not, the shapes wait for it (Q772).
+3. Set `AUTODESK_SHAPE_READER_ENABLED=true` for the worker (locally in your `.env`; in Azure a plain setting, which `infra/scripts/release.mjs` must list first, as in 1.8) and restart the worker. From then on, the step `shape-fill` runs right after `model-sync` in each `bim-source-sync` run.
+4. If a version's outline cannot be read, the reader answers `outline_not_readable` for it, and the map shows no shape. That is the designed result, not a fault.
 5. **Check:** after the next run, the buildings of a linked project have a shape on the map, and a model without a georeference has none (`docs/06` section 3 items 21 and 28).
-6. **Go back:** revert the PR. There is no setting for it (Q772).
+6. **Go back:** set it to `false` (or empty) and restart the worker. Shapes already stored are not deleted.
 
 ### 1.7 The first real run and its call count (Q527)
 
@@ -338,9 +338,9 @@ Since ADR 0026, nothing is loaded by hand. A source that brought nothing is not 
 
 **Steps and check:** two full rehearsals, one of them with live DATOMS. Before each one, run `pnpm perf:full` (`docs/14-testing-quality.md`, "Loading performance") and warm up the models.
 
-**Blocked (Q778):** P2-25 depends on P2-24, which is not built.
+**Blocked (Q778):** P2-25 depends on P2-24, which is not on `p2-main` at 26858c3 (it is in review, PR #49, Q750 to Q760).
 
-- There is no demo script, no `demo:*` command in `package.json`, no demo env example and no laptop demo runbook.
+- On `p2-main` there is no demo script, no `demo:*` command in `package.json`, no demo env example and no laptop demo runbook. Use the commands of P2-24's runbook once it has merged.
 - P2-25's row still names P2-33 (dropped) and Q355 (superseded).
 - Its acceptance text still names admin loading, which goes against ADR 0026.
 
@@ -367,7 +367,7 @@ No doc or workflow mentions them yet (Q779).
 
 - **Both `secrets` and `bicep` must be required checks** (`release.md` section 6): `secrets` runs the scan, and `bicep` runs the tests that pin it.
 - A path-filtered job must never be required (`docs/14-testing-quality.md`).
-- The full list of required checks is not decided (Q780). Q28 names `ci`, and `docs/14` leaves the `e2e` jobs to Ahmed.
+- The full list of required checks is not decided (Q786). Q28 names `ci`, and `docs/14` leaves the `e2e` jobs to Ahmed.
 - The job `ci` no longer runs the tests: they run in the `test (…)` matrix and `perf-check`. So a list that requires only `ci` lets a PR with failing tests merge.
 
 **Check:** open a PR and see the required checks listed. A PR with a failing `secrets` job cannot be merged.
@@ -443,9 +443,9 @@ Since ADR 0024, every signed-in user sees every project, so the main gate is who
 
 - Set **Assignment required? = Yes** on **both** enterprise apps, `nexus-api` and `nexus-web`, in **every** environment (`entra-app-registration.md` sections 3 and 4).
 - Assign only the Nexus groups.
-- P2-SEC also makes the API refuse B2B guest tokens.
+- P2-SEC (PR #50, its Q781) also makes the API refuse a guest account's token with 403 `guest_account_refused`. **For that check to work, add the optional claim `acct` to `nexus-api`'s access token, in every environment:** Entra admin center > App registrations > `nexus-api` > Token configuration > Add optional claim > Access > `acct`. Without the claim the check does nothing, and "assignment required" stays the only gate.
 
-**Check:** follow `entra-app-registration.md` section 7. A user outside the groups cannot sign in (section 5 says what they see).
+**Check:** follow `entra-app-registration.md` section 7. A user outside the groups cannot sign in (section 5 says what they see). After adding `acct`, a member's access token carries `acct` = 0, and sign-in still works.
 
 **Go back:** do not. Setting it back to No opens the app to the whole tenant.
 
@@ -459,7 +459,7 @@ One line each; the rows in `docs/open-questions.md` have the details.
 - Q360: what to buy.
 - Q367: phase 2 hosting needs.
 - Q406: a CDN or Front Door (recommended: no).
-- Q410: HTTP/2 at the ingress, a Container Apps job and Blob storage (see also Q781).
+- Q410: HTTP/2 at the ingress, a Container Apps job and Blob storage (see also Q787).
 - Q436 and Q437: Autodesk cost and licence.
 - Q438: the CSP hosts and the viewer pin.
 - Q493: the cost of Model Derivative exports.
@@ -471,12 +471,12 @@ One line each; the rows in `docs/open-questions.md` have the details.
 These were added to `docs/open-questions.md` on 2026-12-30 (P2-DOCS):
 
 - Q770 and Q771: the docs link check (decided as built).
-- Q772: there is no switch for the shape reader.
+- Q772: no switch for the shape reader on `p2-main` at 26858c3; P2-48c adds one (Q764).
 - Q773 and Q774: the Autodesk secrets in Azure, and a narrower key for the API.
 - Q775: no command tests the Autodesk keys.
 - Q776: what the first run's call count is compared with.
 - Q777: the name of the materials system.
-- Q778: P2-25 waits on P2-24, which is not built.
+- Q778: P2-25 waits on P2-24 (in review, PR #49).
 - Q779: `.env.demo`, and secret scanning on GitHub.
-- Q780: the list of required checks.
-- Q781: the ingress transport `http`, and HTTP/2.
+- Q786: the list of required checks.
+- Q787: the ingress transport `http`, and HTTP/2.
