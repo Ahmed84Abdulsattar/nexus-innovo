@@ -30,13 +30,13 @@ function record(name, ok, reason) {
 }
 
 /** One request. Returns `{ status, json }`; never throws, never prints the body. */
-async function call(url, { token, method = 'GET', body } = {}) {
+async function call(url, { token, method = 'GET', body, accept = 'application/json' } = {}) {
   try {
     const res = await fetch(url, {
       method,
       signal: AbortSignal.timeout(15_000),
       headers: {
-        accept: 'application/json',
+        accept,
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...(body ? { 'content-type': 'application/json' } : {}),
       },
@@ -76,7 +76,8 @@ async function main() {
     worker === undefined ? 'not started by pnpm demo:start' : isOurProcess(worker) ? undefined : 'not running',
   );
 
-  const page = await call(`${web}/`);
+  // As a browser asks for it: the dev server answers the page only to a request that accepts HTML.
+  const page = await call(`${web}/`, { accept: 'text/html' });
   record(
     'web app',
     page.status === 200 && /<div id="root"/.test(page.text),
