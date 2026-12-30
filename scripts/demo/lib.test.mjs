@@ -776,3 +776,28 @@ test('a state file may say its mode, synthetic or real', () => {
   assert.deepEqual(stateFileProblems({ ...base, mode: 'synthetic' }), []);
   assert.ok(stateFileProblems({ ...base, mode: 'live' }).length > 0);
 });
+
+test('a lock file held open by another program (EPERM, EBUSY, EACCES) is a clear refusal, not a crash', () => {
+  const dir = scratch();
+  try {
+    const file = join(dir, 'lock');
+    const failWith = (code) => () => {
+      throw Object.assign(new Error(`${code}: operation not permitted`), { code });
+    };
+    for (const code of ['EPERM', 'EBUSY', 'EACCES']) {
+      // On the open of a new lock.
+      assert.deepEqual(refusalsOf(() => acquireLock('start', { file, open: failWith(code) })), [
+        `.demo/lock is in use by another program (${code}); try again in a moment`,
+      ]);
+      // On the rename of a stale one.
+      writeFileSync(file, JSON.stringify({ pid: 999999, script: 'reset', at: 'then' }));
+      const lines = refusalsOf(() => acquireLock('start', { file, alive: () => false, rename: failWith(code) }));
+      assert.deepEqual(lines, [`.demo/lock is in use by another program (${code}); try again in a moment`]);
+      rmSync(file, { force: true });
+    }
+    // Any other error is not hidden.
+    assert.throws(() => acquireLock('start', { file, open: failWith('ENOSPC') }), /ENOSPC/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

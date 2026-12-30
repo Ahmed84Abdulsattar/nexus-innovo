@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { deleteGrants } from '@nexus/config/hard-rules/roles-grants';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -619,18 +619,47 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
     });
 
     it('P2-26 acceptance: no column of a phase 2 table can name a person, and none points at a user', async () => {
-      // The phase 2 tables: the bim schema, the module rows and the spatial tables the model sync fills. A source sends
-      // who made or changed a file (`createUserName` …); Nexus keeps none of it (ADR 0026, docs/06).
-      const PHASE2 = `(n.nspname = 'bim' OR format('%I.%I', n.nspname, c.relname) IN
-                        ('core.building', 'core.level', 'core.zone', 'core.project_module'))`;
+      // The phase 2 tables, read from the migrations of phase 2 (0026, P2-02, and later; the Up part of each): every
+      // table, view or materialised view one creates, and every table one alters in any way. The whole of each is
+      // checked. A source sends who made or changed a file (`createUserName` …); Nexus keeps none of it (ADR 0026,
+      // docs/06). Read from the files because the catalogue does not record which migration made a table.
+      // The direction is broad on purpose: a phase 1 table a phase 2 migration touches is checked whole, its old
+      // columns too, so the list can only be too wide, never too narrow.
+      const migrations = new URL('../migrations/', import.meta.url);
+      const phase2 = new Set<string>();
+      const dynamic: string[] = [];
+      const PART = String.raw`(?:"[^"]+"|[a-z_][a-z0-9_]*)`;
+      const made = new RegExp(
+        String.raw`\b(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:MATERIALIZED\s+|UNLOGGED\s+)?(?:TABLE|VIEW)(?:\s+IF\s+NOT\s+EXISTS)?|ALTER\s+TABLE(?:\s+IF\s+EXISTS)?(?:\s+ONLY)?)\s+(${PART})\s*\.\s*(${PART})`,
+        'gi',
+      );
+      /** A part as the catalogue names it: a quoted part as written, any other in lower case. */
+      const part = (p: string): string => (p.startsWith('"') ? p.slice(1, -1) : p.toLowerCase());
+      for (const file of readdirSync(migrations).filter((f) => /^\d{4}_.*\.sql$/.test(f) && Number(f.slice(0, 4)) >= 26)) {
+        const up = readFileSync(new URL(file, migrations), 'utf8').split(/^-- Down Migration/m)[0]!.replace(/--[^\n]*/g, '');
+        for (const m of up.matchAll(made)) phase2.add(`${part(m[1]!)}.${part(m[2]!)}`);
+        // A table made or changed from a string (`EXECUTE format('CREATE TABLE …')`) cannot be read here: fail closed.
+        for (const m of up.matchAll(/\bEXECUTE\s+(?:format\s*\(\s*)?(?:'|\$\w*\$)[^;]*?\b(?:CREATE|ALTER)\b[^;]*?\b(?:TABLE|VIEW)\b/gi)) {
+          dynamic.push(`${file}: ${m[0].slice(0, 60)}`);
+        }
+      }
+      expect(dynamic, 'a phase 2 migration makes or changes a table from a string: name it here').toEqual([]);
+      // The derivation is not empty: the bim schema, the module rows and the spatial tables the model sync fills.
+      expect([...phase2]).toEqual(
+        expect.arrayContaining(['bim.model', 'bim.source_item', 'core.project_module', 'core.building', 'core.level', 'core.zone']),
+      );
+      expect(phase2.size).toBeGreaterThanOrEqual(12);
+      const PHASE2 = `n.nspname || '.' || c.relname = ANY ($1::text[])`;
+      const tables = [[...phase2]];
       const personLike = await admin.query<{ c: string }>(
         `SELECT format('%I.%I.%I', n.nspname, c.relname, a.attname) AS c
            FROM pg_attribute a
            JOIN pg_class c ON c.oid = a.attrelid
            JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r', 'p', 'v', 'm') AND ${PHASE2}
-            AND a.attname ~* '((^|_)(user|person|author|owner|email|uploader|creator|modifier|name_of)(_|$)|_by$)'
+            AND a.attname ~* '(^|_)(user|person|author|owner|email|uploader|creator|modifier|by)(_|$)'
           ORDER BY 1`,
+        tables,
       );
       expect(personLike.rows.map((r) => r.c)).toEqual([]);
       const toUser = await admin.query<{ c: string }>(
@@ -639,14 +668,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
            JOIN pg_class c ON c.oid = con.conrelid
            JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE con.contype = 'f' AND con.confrelid = 'access.app_user'::regclass AND ${PHASE2}`,
+        tables,
       );
       expect(toUser.rows.map((r) => r.c)).toEqual([]);
-      // The check reads real tables: the bim schema has its tables.
+      // The check reads real relations: every name the migrations gave is one the database has.
       const count = await admin.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-          WHERE c.relkind IN ('r', 'p') AND ${PHASE2}`,
+          WHERE c.relkind IN ('r', 'p', 'v', 'm') AND ${PHASE2}`,
+        tables,
       );
-      expect(count.rows[0]!.n).toBeGreaterThanOrEqual(12);
+      expect(count.rows[0]!.n).toBe(phase2.size);
     });
 
     it('rule 9: no column of any schema is a timestamp without time zone, or an array of one', async () => {
@@ -659,7 +690,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
           WHERE a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND ${USER_SCHEMAS}
             AND t.typname IN ('timestamp', '_timestamp')
             -- The migration tool's own table (node-pg-migrate's run log), not Nexus data: the one exception.
-            AND format('%I.%I', n.nspname, c.relname) <> 'public.pgmigrations'
+            AND format('%I.%I.%I', n.nspname, c.relname, a.attname) <> 'public.pgmigrations.run_on'
           ORDER BY 1`,
       );
       expect(columns.rows.map((r) => r.c)).toEqual([]);
