@@ -422,6 +422,11 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
     AUTODESK_CLIENT_SECRET: (name) => name === 'tools/model-bench/src/lib/aps.ts' || isTest(name),
     AUTODESK_SHAPE_READER_ENABLED: (name) =>
       name === 'tools/model-bench/src/spike/report.ts' || isTest(name),
+    // The service account: never named by the tooling's code (the connector's own sign-in reads it); its tests set
+    // synthetic values to check that the bench takes them out of its environment.
+    AUTODESK_SERVICE_ACCOUNT_ID: isTest,
+    AUTODESK_SERVICE_ACCOUNT_KEY_ID: isTest,
+    AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: isTest,
     // Not variables: the connector's own addresses (`endpoints.ts`), which the spike reads through.
     AUTODESK_API_ORIGIN: () => true,
     AUTODESK_TOKEN_URL: () => true,
@@ -443,7 +448,12 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
     );
     expect(misplaced).toEqual([]);
     // A name not on the list fails anywhere, a listed one outside its files fails too.
-    expect(TOOLING_VARIABLES['AUTODESK_SERVICE_ACCOUNT_ID']).toBeUndefined();
+    expect(TOOLING_VARIABLES['AUTODESK_HUB_ID']).toBeUndefined();
+    expect(
+      TOOLING_VARIABLES['AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY']?.(
+        'tools/model-bench/src/spike/tokens.ts',
+      ),
+    ).toBe(false);
     expect(
       TOOLING_VARIABLES['AUTODESK_CLIENT_SECRET']?.('tools/model-bench/src/spike/report.ts'),
     ).toBe(false);

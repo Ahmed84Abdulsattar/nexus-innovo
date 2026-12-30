@@ -3,9 +3,8 @@
   "compilerOptions": {
     "noEmit": true,
     "paths": {
-      "@nexus/connectors-core": ["./src/spike/nexus-core.ts"],
-      "@nexus/connectors-core/testing": ["./test/spike/kit.ts"]
+      "@nexus/connectors-core": ["./src/spike/nexus-core.ts"]
     }
   },
-  "include": ["src", "test", "vitest.config.ts", "vite.config.ts", "vite.spike.config.ts"]
+  "include": ["src", "vitest.config.ts", "vite.config.ts", "vite.spike.config.ts"]
 }
