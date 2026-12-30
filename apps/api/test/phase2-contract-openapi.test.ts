@@ -21,6 +21,8 @@ const BUILT: readonly string[] = [
   '/v1/projects/{projectId}/zones',
   // P2-38: the viewer token. A POST; the plan's 200 is "one of two forms", and both are in the built answer.
   '/v1/projects/{projectId}/models/{modelId}/access',
+  // P2-36a: the timing marks. A POST with a JSON body and a 204: the form of the body is compared instead.
+  '/v1/client-timings',
 ];
 /** In the plan, not built yet, on purpose. A path here must NOT be in openapi.json; the task that builds it moves it. */
 const NOT_BUILT_YET: readonly string[] = [
@@ -155,6 +157,20 @@ function parametersOf(operation: Json, doc: Doc): string[] {
   );
 }
 
+/** The schema of an operation's JSON request body, or undefined when it has none. */
+function bodySchema(operation: Json, doc: Doc): unknown {
+  const body = operation['requestBody'] as Json | undefined;
+  if (body === undefined) return undefined;
+  const content = deref(body, doc)['content'] as Record<string, { schema?: unknown }> | undefined;
+  return content?.['application/json']?.schema;
+}
+
+/** Whether an operation answers 204 with no body and has no 200. */
+function noContent(operation: Json): boolean {
+  const responses = operation['responses'] as Record<string, Json>;
+  return responses['200'] === undefined && responses['204'] !== undefined;
+}
+
 function okSchema(operation: Json): unknown {
   const responses = operation['responses'] as Record<
     string,
@@ -198,6 +214,16 @@ describe('built phase 2 routes against docs/proposals/phase2/openapi-phase2.yaml
       expect(built1['operationId'], method).toBe(planned['operationId']);
       expect(built1['tags'], method).toEqual(planned['tags']);
       expect(parametersOf(built1, built), method).toEqual(parametersOf(planned, plan));
+      const planBody = bodySchema(planned, plan);
+      if (planBody !== undefined) {
+        expect(formOf(bodySchema(built1, built), built), `${method} body`).toEqual(
+          formOf(planBody, plan),
+        );
+      }
+      if (noContent(planned)) {
+        expect(noContent(built1), `${method}: 204 with no 200`).toBe(true);
+        continue;
+      }
       expect(formOf(okSchema(built1), built), method).toEqual(formOf(okSchema(planned), plan));
     }
   });

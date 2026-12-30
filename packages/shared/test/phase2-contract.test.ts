@@ -2069,3 +2069,73 @@ describe('fixes from the review of P2-01', () => {
     }
   });
 });
+
+describe('client timings (P2-36a, 06 section 8.5)', () => {
+  it('accepts the example of the YAML and refuses it with an unknown field', () => {
+    const body = example('POST /v1/client-timings request');
+    strictCase(shared.clientTimingsBodySchema, body);
+    const mark = (body['marks'] as Json[])[1] as Json;
+    strictCase(shared.clientTimingMarkSchema, mark);
+  });
+
+  it('keeps the marks, the enums and the required fields equal to the YAML', () => {
+    expect([...shared.CLIENT_TIMING_MARKS]).toEqual(
+      enumOf('ClientTimingMark', 'properties', 'mark'),
+    );
+    expect([...shared.CLIENT_TIMING_CACHES]).toEqual(
+      enumOf('ClientTimingMark', 'properties', 'cache'),
+    );
+    expect([...shared.CLIENT_TIMING_NETWORKS]).toEqual(
+      enumOf('ClientTimingMark', 'properties', 'network'),
+    );
+    expect([...shared.CLIENT_TIMING_DEVICES]).toEqual(
+      enumOf('ClientTimingMark', 'properties', 'device'),
+    );
+    expect(component('ClientTimingMark', 'properties', 'delivery', '$ref')).toBe(
+      '#/components/schemas/ModelDelivery',
+    );
+    expect([...(component('ClientTimingMark', 'required') as string[])].sort()).toEqual([
+      'app',
+      'cache',
+      'delivery',
+      'device',
+      'mark',
+      'ms',
+      'network',
+    ]);
+    expect(Object.keys(component('ClientTimingMark', 'properties') as Json).sort()).toEqual(
+      Object.keys(shared.clientTimingMarkSchema.shape).sort(),
+    );
+    expect(component('ClientTimingsBody', 'properties', 'marks', 'maxItems')).toBe(
+      shared.CLIENT_TIMINGS_MAX_MARKS,
+    );
+    expect(bodySchema('/v1/client-timings', 'post')).toEqual({
+      $ref: '#/components/schemas/ClientTimingsBody',
+    });
+  });
+
+  it('holds every number to the bound of the YAML', () => {
+    const bounds: [string, number, number][] = [
+      ['ms', 0, shared.CLIENT_TIMING_MAX_MS],
+      ['bytes', 0, shared.CLIENT_TIMING_MAX_BYTES],
+      ['fps', 0, shared.CLIENT_TIMING_MAX_FPS],
+      ['usedMemoryMb', 0, shared.CLIENT_TIMING_MAX_MEMORY_MB],
+      ['quality', 0, 1],
+      ['resourceVersion', 1, shared.CLIENT_TIMING_MAX_RESOURCE_VERSION],
+    ];
+    const base = (example('POST /v1/client-timings request')['marks'] as Json[])[1] as Json;
+    for (const [field, min, max] of bounds) {
+      expect(component('ClientTimingMark', 'properties', field, 'minimum'), field).toBe(min);
+      expect(component('ClientTimingMark', 'properties', field, 'maximum'), field).toBe(max);
+      accepts(shared.clientTimingMarkSchema, { ...base, [field]: min });
+      accepts(shared.clientTimingMarkSchema, { ...base, [field]: max });
+      refuses(shared.clientTimingMarkSchema, { ...base, [field]: min - 1 });
+      refuses(shared.clientTimingMarkSchema, { ...base, [field]: max + 1 });
+    }
+    refuses(shared.clientTimingMarkSchema, { ...base, ms: 1.5 });
+    refuses(shared.clientTimingMarkSchema, { ...base, app: 'x'.repeat(41) });
+    expect(component('ClientTimingMark', 'properties', 'app', 'pattern')).toBe(
+      shared.CLIENT_TIMING_APP_PATTERN.source,
+    );
+  });
+});

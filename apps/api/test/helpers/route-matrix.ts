@@ -231,6 +231,24 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /health/ready': { ok: 200, request: () => get('/health/ready') },
   'GET /me': { ok: 200, request: () => get('/v1/me') },
   'GET /config': { ok: 200, request: () => get('/v1/config') },
+  // P2-36a: a timing mark names no project, so there is no out-of-scope call.
+  'POST /client-timings': {
+    ok: 204,
+    request: () =>
+      post('/v1/client-timings', {
+        marks: [
+          {
+            mark: 'model.first_visible',
+            ms: 2_400,
+            delivery: 'aps_viewable',
+            cache: 'cold',
+            network: '4g',
+            device: 'desktop',
+            app: '0.0.0-matrix',
+          },
+        ],
+      }),
+  },
 
   // ---- Portfolio and project pages ----
   'GET /projects': { ok: 200, request: () => get('/v1/projects?limit=500') },
@@ -662,6 +680,7 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'GET /health/ready': { access: 'public', roles: EVERY_ROLE },
   'GET /me': { access: 'any-signed-in', roles: EVERY_ROLE },
   'GET /config': { access: 'any-signed-in', roles: EVERY_ROLE },
+  'POST /client-timings': { access: 'any-signed-in', roles: EVERY_ROLE },
 
   'GET /projects': p('portfolio.read', EVERY_ROLE),
   'GET /projects/summary': p('portfolio.read', EVERY_ROLE),

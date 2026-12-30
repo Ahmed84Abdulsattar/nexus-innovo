@@ -17,7 +17,7 @@ export const BEARER_AUTH = 'entra';
 /** No token needed. Only /health/* (docs/10). */
 export const Public = (): MethodDecorator => SetMetadata(PUBLIC_KEY, true);
 
-/** Any valid, active Nexus user: /me, /config, /live/token, /live/subscriptions (docs/10). */
+/** Any valid, active Nexus user: /me, /config, /client-timings, /live/token, /live/subscriptions (docs/10). */
 export const AnySignedIn = (): MethodDecorator =>
   applyDecorators(SetMetadata(ANY_SIGNED_IN_KEY, true), ApiBearerAuth(BEARER_AUTH));
 

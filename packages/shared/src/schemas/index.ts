@@ -24,3 +24,4 @@ export * from './bim.js';
 export * from './daily-facts.js';
 export * from './materials.js';
 export * from './media.js';
+export * from './client-timings.js';

@@ -188,6 +188,137 @@ jobs:
           read -r -a filters <<< "$TEST_FILTER"
           pnpm turbo run "$TEST_TASK" "${filters[@]}"
 
+  # P2-36a: `pnpm perf:check`, the gate of the loading measurement (docs/14 "Loading performance"; `06` section 8.3,
+  # trimmed by ADR 0026, Q678). The first view of a made-up large site (20 buildings x 40 levels, 50 rooms a level,
+  # beside 499 small projects) through the real API: bytes, requests, headers and the 304; no time is gated. Its own
+  # job, so it does not slow the others. Measured on its first runs: see docs/14.
+  # It is skipped only when the very same inputs have already passed it, with the content-hash marker of the mock
+  # API checks above (the same reasons why a skip cannot let a change through): an exact key only, no restore-keys,
+  # and the marker is saved by the last step, which a red or a cancelled run never reaches. The inputs are what the
+  # answers and the gate are made of: the API's source, the gate and its helpers, every package and the database
+  # files, the dependencies, the Node version and this file.
+  perf-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The same throw-away PostgreSQL as the ci job (trust: it lives for one job only).
+    services:
+      postgres:
+        image: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    # No password in the address: the container trusts every connection, and the secret scan pins the three lines
+    # of this file that carry the throw-away login (infra/scripts/release-checks.test.mjs, M1).
+    env:
+      TEST_DATABASE_ADMIN_URL: postgres://postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Have these perf:check inputs already passed?
+        id: perf_checked
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/perf-check-passed
+          key: perf-check-passed-${{ runner.os }}-${{ hashFiles('apps/api/src/**', 'apps/api/test/perf/**', 'apps/api/test/helpers/**', 'apps/api/vitest.perf-check.config.ts', 'apps/api/package.json', 'apps/api/tsconfig*.json', 'packages/**', 'db/**', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'turbo.json', 'tsconfig.base.json', '.nvmrc', '.github/workflows/ci.yml') }}
+          lookup-only: true
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        if: steps.perf_checked.outputs.cache-hit != 'true'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.perf_checked.outputs.cache-hit != 'true'
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - if: steps.perf_checked.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile
+      # Builds what the API imports (turbo `^build`), then runs apps/api/test/perf/site-layout.perf-check.ts alone.
+      - name: pnpm perf:check
+        if: steps.perf_checked.outputs.cache-hit != 'true'
+        run: pnpm perf:check
+      - name: Keep the report
+        if: always() && steps.perf_checked.outputs.cache-hit != 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: perf-check-report
+          path: apps/api/test/perf/out/
+          if-no-files-found: ignore
+          retention-days: 7
+      # Reached only when perf:check ran and passed (a failed step skips what follows).
+      - name: Write the passed marker
+        if: steps.perf_checked.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/perf-check-passed"
+          echo "perf:check passed" > "$RUNNER_TEMP/perf-check-passed/passed"
+      - name: Remember that these perf:check inputs passed
+        if: steps.perf_checked.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/perf-check-passed
+          key: ${{ steps.perf_checked.outputs.cache-primary-key }}
+
+  # P2-36a: `pnpm perf:full`, the full run of the loading measurement in Chromium (docs/14 "Loading performance").
+  # On demand: only in a run started by hand (`gh workflow run ci.yml --ref <branch>`), never on a push or a pull
+  # request. The reference machine is the demo laptop; a run here gives the same table on a CI machine. The report
+  # and the trace of every failed case are kept as the artifact `perf-full-report`. A trace holds the dev sign-in
+  # token of a sample user that only this job's API accepted (its key pair is made in memory at start).
+  perf-full:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_ADMIN_URL: postgres://postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # As in e2e.yml: the runner image has the libraries Chromium needs; they are installed only if it does not start.
+      - name: Chromium
+        run: |
+          pnpm --filter @nexus/api exec playwright install chromium
+          start='import("@playwright/test").then(async ({ chromium }) => (await chromium.launch()).close())'
+          if ! pnpm --filter @nexus/api exec node -e "$start"; then
+            pnpm --filter @nexus/api exec playwright install-deps chromium
+            pnpm --filter @nexus/api exec node -e "$start"
+          fi
+      - name: pnpm perf:full
+        run: pnpm perf:full
+      - name: Keep the report and the traces
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: perf-full-report
+          path: apps/api/test/perf/out/
+          if-no-files-found: ignore
+          retention-days: 14
+
   # S0-02: compile and lint the Bicep templates (main, roles) and the dev parameter file. No Azure login, nothing is
   # deployed (deploys are S0-03 / S7-05). Linter levels: infra/bicepconfig.json. Build output goes to
   # the runner's temp folder, never into the repository (.gitignore: infra/**/*.json).

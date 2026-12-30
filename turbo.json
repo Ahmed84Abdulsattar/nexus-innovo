@@ -19,6 +19,23 @@
       "cache": false,
       "passThroughEnv": ["CI", "TEST_DATABASE_ADMIN_URL", "PERF_SCALE_20K"]
     },
+    "perf:check": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": ["CI", "TEST_DATABASE_ADMIN_URL", "GITHUB_SHA", "PERF_OUT_DIR"]
+    },
+    "perf:full": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": [
+        "CI",
+        "TEST_DATABASE_ADMIN_URL",
+        "GITHUB_SHA",
+        "PERF_OUT_DIR",
+        "PERF_RUNS",
+        "PLAYWRIGHT_BROWSERS_PATH"
+      ]
+    },
     "dev": {
       "dependsOn": ["^build"],
       "cache": false,
