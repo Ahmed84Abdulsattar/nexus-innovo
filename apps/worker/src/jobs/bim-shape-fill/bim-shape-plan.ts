@@ -125,6 +125,11 @@ export function buildingHeight(
  * of the building (the height), the building, the project's point and boundary and the distance limit (the distance
  * check). When one changes, the same version is read again; while none changes, it is not. Order-free: the levels
  * are sorted.
+ *
+ * `kept`: the OLDER version whose outline stays in the row instead of this version's (Q685), and whether that version
+ * is retired. A result that kept an older outline rests on it: once that version is retired (or the row changes),
+ * the same version is read again, so its reason replaces the outline (P2-48b re-check L1). Null or absent when the
+ * row holds this version's own unit (or nothing), so a write never makes a second read.
  */
 export function shapeInputHash(input: {
   buildingId: string;
@@ -133,6 +138,7 @@ export function shapeInputHash(input: {
   /** The stored `core.project.boundary`, as stored (any JSON), or null. */
   projectBoundary: unknown;
   maxDistanceM: number;
+  kept?: { versionId: string; retired: boolean } | null;
 }): string {
   const levels = [...input.levels]
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
@@ -148,6 +154,7 @@ export function shapeInputHash(input: {
         p: point,
         g: input.projectBoundary ?? null,
         d: input.maxDistanceM,
+        ...(input.kept ? { k: [input.kept.versionId, input.kept.retired] } : {}),
       }),
     )
     .digest('base64url')

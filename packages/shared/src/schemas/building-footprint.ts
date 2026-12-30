@@ -115,6 +115,7 @@ export function cleanBuildingFootprint(value: unknown): BuildingFootprintResult 
   if (before <= FOOTPRINT_MAX_POINTS) {
     total = Math.floor(before * Math.min(0.9, FOOTPRINT_TEXT_TARGET / storedTextLength(original)));
   }
+  let pointsBefore = before;
   for (let round = 0; round < SIZE_ROUNDS; round++) {
     const { geometry: simplified, changed } = simplifyGeometry(original, total);
     const points = pointsOf(simplified);
@@ -127,8 +128,10 @@ export function cleanBuildingFootprint(value: unknown): BuildingFootprintResult 
       if (!again.ok) return { ok: false, reason: 'cannot_simplify' };
       return { ok: true, footprint: again.boundary, points, simplifiedFrom: before };
     }
-    // Nothing more could go: every corner left is needed to keep the outline sound.
-    if (!changed) break;
+    // Nothing more could go, or no fewer than the round before (review L2): every corner left is needed to keep the
+    // outline sound, and asking again would only spend time.
+    if (!changed || (round > 0 && points >= pointsBefore)) break;
+    pointsBefore = points;
     const ask = Math.floor(
       Math.min(points, total) *
         Math.min(0.9, FOOTPRINT_TEXT_TARGET / Math.max(1, storedTextLength(simplified))),

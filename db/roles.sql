@@ -121,7 +121,7 @@ GRANT UPDATE (name, emirate) ON core.district TO nexus_api;
 -- and external_id, and updates name and retired_at. RESERVED, written by no code yet: the INSERT of `code` (no task
 -- has a source for it; the model sync leaves it NULL) and of `bim_ref` (route A1, P2-21, when a scene layer is
 -- published), and the UPDATE of `bim_ref` (P2-21). The UPDATE of the shape columns (footprint to
--- shape_source_version_id) is for P2-48b (shape fill); until it is built they stay NULL and the API answers
+-- shape_source_version_id) is for P2-48b (shape fill); until it is wired they stay NULL and the API answers
 -- `not_read_yet` (P2-48a).
 GRANT INSERT (id, project_id, name, code, bim_ref, source_system, external_id) ON core.building TO nexus_worker;
 -- base_elevation_m is granted but unused: no source gives it, and the shape fill never writes it (P2-48b review N5).

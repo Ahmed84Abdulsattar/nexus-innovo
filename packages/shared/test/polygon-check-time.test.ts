@@ -139,6 +139,88 @@ describe('the bounding-box pre-filter changes no result', () => {
     }
   });
 
+  /** Closes a ring. */
+  const closed = (corners: number[][]): number[][] => [
+    ...corners.map(([x, y]) => [r7(x as number), r7(y as number)]),
+    [r7(corners[0]![0]!), r7(corners[0]![1]!)],
+  ];
+  const same = (value: unknown): void => {
+    expect(cleanPolygonGeometry(value, LIMITS)).toEqual(
+      cleanPolygonGeometry(value, { ...LIMITS, boxFilter: false }),
+    );
+  };
+
+  // The margin of two small rings is 2 x ON_TOLERANCE_DEG = 2e-7 degrees.
+  it.each([1e-7, 2e-7, 3e-7])(
+    'oblique sides whose boxes are %s degrees apart (the margin less 1e-7, the margin, the margin plus 1e-7)',
+    (gap) => {
+      const G = 0.001;
+      const [x, y] = [55.2, 25.0];
+      // Two parallelograms whose facing sides are parallel and oblique; B's box starts `gap` east of A's.
+      const a = closed([
+        [x, y],
+        [x + G, y],
+        [x + 2 * G, y + G],
+        [x + G, y + G],
+      ]);
+      const b = closed([
+        [x + 2 * G + gap, y],
+        [x + 3 * G + gap, y],
+        [x + 4 * G + gap, y + G],
+        [x + 3 * G + gap, y + G],
+      ]);
+      same({ type: 'MultiPolygon', coordinates: [[a], [b]] });
+      // And B's corner on the line of A's oblique side, `gap` beyond its end.
+      const c = closed([
+        [x + 2 * G + gap, y + G + gap],
+        [x + 3 * G, y + G + gap],
+        [x + 3 * G, y + 2 * G],
+      ]);
+      same({ type: 'MultiPolygon', coordinates: [[a], [c]] });
+      // A hole whose box is `gap` inside its outer ring's.
+      const outer = closed([
+        [x, y],
+        [x + 4 * G, y],
+        [x + 4 * G, y + 4 * G],
+        [x, y + 4 * G],
+      ]);
+      const hole = closed([
+        [x + gap, y + G],
+        [x + gap, y + 2 * G],
+        [x + G, y + 2 * G],
+        [x + G, y + G],
+      ]);
+      same({ type: 'Polygon', coordinates: [outer, hole] });
+    },
+  );
+
+  // A side of 120 degrees: the relative tolerance (1e-9 x the length) is larger than ON_TOLERANCE_DEG, so the
+  // margin is about 2.4e-7.
+  it.each([1e-7, 2e-7, 3e-7, 4e-7])(
+    'a side over 100 degrees long, and a polygon whose box is %s degrees from its end',
+    (gap) => {
+      const long = closed([
+        [-60, 0],
+        [60, 1],
+        [60, 2],
+        [-60, 2],
+      ]);
+      const near = closed([
+        [-60 - gap - 0.001, 0.5],
+        [-60 - gap, 0.5],
+        [-60 - gap, 0.6],
+      ]);
+      same({ type: 'MultiPolygon', coordinates: [[long], [near]] });
+      // Just beyond the long side's far end, on its line.
+      const beyond = closed([
+        [60 + gap, 1],
+        [60 + gap + 0.001, 1],
+        [60 + gap + 0.001, 1.001],
+      ]);
+      same({ type: 'MultiPolygon', coordinates: [[long], [beyond]] });
+    },
+  );
+
   it('cleanZoneBoundary is the filtered check', () => {
     const value = {
       type: 'MultiPolygon',

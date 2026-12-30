@@ -386,9 +386,29 @@ describe('the inputs of a read', () => {
       { ...base, projectPoint: { longitude: 55.3, latitude: 25 } },
       { ...base, projectBoundary: syntheticBoxOutline(SITE, 100, 100) },
       { ...base, maxDistanceM: 4000 },
+      { ...base, kept: { versionId: 'v1', retired: false } },
     ]) {
       expect(shapeInputHash(other)).not.toBe(h);
     }
+  });
+});
+
+describe('the kept outline in the inputs (re-check L1)', () => {
+  it('an older outline kept, and its version retired, are inputs; none kept is the hash with no such input', () => {
+    const base = {
+      buildingId: 'b1',
+      levels: [level('a', 1, 0)],
+      projectBoundary: null,
+      maxDistanceM: 5000,
+    };
+    const keptLive = shapeInputHash({ ...base, kept: { versionId: 'v1', retired: false } });
+    expect(shapeInputHash({ ...base, kept: { versionId: 'v1', retired: true } })).not.toBe(
+      keptLive,
+    );
+    expect(shapeInputHash({ ...base, kept: { versionId: 'v0', retired: false } })).not.toBe(
+      keptLive,
+    );
+    expect(shapeInputHash({ ...base, kept: null })).toBe(shapeInputHash(base));
   });
 });
 

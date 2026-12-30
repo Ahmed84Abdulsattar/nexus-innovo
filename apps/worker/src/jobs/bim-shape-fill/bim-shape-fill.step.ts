@@ -180,16 +180,24 @@ export class BimShapeFillStep implements BimSourceSyncStep {
     try {
       for (const model of models) {
         const ownLevels: ShapeLevel[] = levels.get(model.buildingId) ?? [];
-        const mark: ShapeFillDone = {
-          v: model.sourceVersionId,
-          h: shapeInputHash({
+        // The hash of the inputs, with the stored state the last result rested on: an older version's outline
+        // kept in the row (and whether that version is retired), or none (re-check L1).
+        const hashWith = (kept: { versionId: string; retired: boolean } | null): string =>
+          shapeInputHash({
             buildingId: model.buildingId,
             levels: ownLevels,
             ...(model.projectPoint ? { projectPoint: model.projectPoint } : {}),
             projectBoundary: model.projectBoundary,
             maxDistanceM,
-          }),
-        };
+            kept,
+          });
+        const storedOther =
+          model.stored.hasFootprint &&
+          model.stored.versionId !== null &&
+          model.stored.versionId !== model.versionId
+            ? { versionId: model.stored.versionId, retired: model.stored.versionRetired }
+            : null;
+        const mark: ShapeFillDone = { v: model.sourceVersionId, h: hashWith(storedOther) };
         const done = cursor.done[model.modelId];
         if (done?.v === mark.v && done.h === mark.h) continue;
         const last = cursor.tried[model.modelId];
@@ -272,7 +280,8 @@ export class BimShapeFillStep implements BimSourceSyncStep {
         this.report(model.modelId, plan, log);
         if (plan.notShown === null) delete cursor.why[model.modelId];
         else cursor.why[model.modelId] = plan.notShown;
-        cursor.done[model.modelId] = mark;
+        // Written: the row now holds this version's unit, so the next run's hash has no kept outline in it.
+        cursor.done[model.modelId] = plan.unit === null ? mark : { v: mark.v, h: hashWith(null) };
         delete cursor.tried[model.modelId];
         // A large outline is checked synchronously: give the worker's other jobs a turn between models.
         await nextTurn();

@@ -721,4 +721,43 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-48b shape fill (PostgreS
       },
     ]);
   });
+
+  it('an outline kept behind a reason is looked at again once its version is retired: the reason replaces it (re-check L1)', async () => {
+    const v1 = await nextVersion();
+    reader.setShape(v1.source, outline());
+    await run();
+    const v2 = await nextVersion();
+    reader.setNoOutline(v2.source, 'no_georeference');
+    await run();
+    // v1's outline is kept behind v2's reason; nothing changes, so v2 is not read again.
+    expect(await shape()).toMatchObject({
+      footprint_kind: 'outline',
+      shape_source_version_id: v1.id,
+    });
+    await run();
+    expect(reader.calls).toHaveLength(2);
+
+    // The source takes v1 away.
+    await admin.query(`UPDATE bim.source_version SET retired_at = now() WHERE external_id = $1`, [
+      v1.source,
+    ]);
+    await admin.query(
+      `UPDATE bim.model_version SET status = 'retired', retired_at = now() WHERE id = $1`,
+      [v1.id],
+    );
+    const result = await run();
+    expect(reader.calls).toHaveLength(3);
+    expect(reader.calls[2]?.versionExternalId).toBe(v2.source);
+    expect(await shape()).toMatchObject({
+      footprint: null,
+      footprint_missing_reason: 'no_georeference',
+      shape_source_version_id: v2.id,
+    });
+    expect(result.notShown).toEqual([
+      { kind: 'building_shape', projectId, name: 'Synthetic tower', reason: 'no_georeference' },
+    ]);
+    // Written: the next run makes no read.
+    await run();
+    expect(reader.calls).toHaveLength(3);
+  });
 });

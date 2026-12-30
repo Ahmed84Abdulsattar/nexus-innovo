@@ -204,7 +204,10 @@ function ringOf(value: unknown, outer: boolean, count: PointCount): ZoneRing {
 const ON_TOLERANCE_DEG = 1e-7;
 const ON_TOLERANCE_RELATIVE = 1e-9;
 
-/** The length of the side a-b, in degrees. A plain square root: `Math.hypot` is several times slower. */
+/**
+ * The length of the side a-b, in degrees. A plain square root: `Math.hypot` is several times slower. The two may
+ * differ by about 1 ulp of the length (P2-48b review), which is negligible against the tolerance below.
+ */
 const lengthOf = (a: ZonePosition, b: ZonePosition): number => {
   const dx = b[0] - a[0];
   const dy = b[1] - a[1];

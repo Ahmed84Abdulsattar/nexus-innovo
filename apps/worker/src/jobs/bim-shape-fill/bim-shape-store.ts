@@ -245,8 +245,9 @@ export class BimShapeStore {
   /**
    * THE UNIT, IN ONE STATEMENT: the outline or its reason, the kind, the source, the height, the version and the
    * time, together (migration 0037 holds them together). Only on the live building of the model (the model live and
-   * still linked to that building, review L2), only while the version is still the model's current one, and only when something differs from what is stored (jsonb compares
-   * by value), so the same read twice writes nothing and `shape_updated_at` is the time of the last real change.
+   * still linked to that building, review L2), only while the version is still the model's current one, and only
+   * when something differs from what is stored (jsonb compares by value), so the same read twice writes nothing and
+   * `shape_updated_at` is the time of the last real change.
    * `base_elevation_m` is never written. Returns the rows written (0 or 1).
    */
   async writeUnit(model: ShapeModel, unit: ShapeUnit, at: Date): Promise<number> {
