@@ -25,11 +25,11 @@ pnpm dev:local
 
 (`docker compose up -d` replaces the second command if you use Docker.) Then open http://localhost:5173, open the
 user menu (top right) and choose "Sign in as Admin" (or Leadership, Project manager, Site user, Viewer). Ctrl+C stops
-everything. `pnpm dev:local` checks PostgreSQL, builds the workspace packages, runs `db:migrate` and `db:seed` (demo group
-roles and passwordless local logins), then starts the API (`AUTH_MODE=dev APP_ENV=local`, http://localhost:3000), the worker
+everything. `pnpm dev:local` checks PostgreSQL, builds the workspace packages, runs `db:migrate` and `db:seed` (the DATOMS
+parameter list, the small local DATOMS scope, demo group roles, ten fictional sample projects and passwordless local logins), then starts the API (`AUTH_MODE=dev APP_ENV=local`, http://localhost:3000), the worker
 (`DATOMS_LIVE=false`, fixtures) and the web app (`VITE_AUTH_MODE=dev VITE_USE_MOCKS=false`). It uses only the passwordless
-local database URLs of `docs/04`. The portfolio map lists projects once the catalogue sync has run; until then the list is
-empty. Local sign-in is described in `docs/08` section 7 and exists in no deployed environment.
+local database URLs of `docs/04`. The ten sample projects (`db/seeds/dev-sample-projects.sql`) show in the portfolio at
+once; projects that the catalogue sync links appear after the worker's first run. Local sign-in is described in `docs/08` section 7 and exists in no deployed environment.
 
 Notes:
 
@@ -39,7 +39,7 @@ Notes:
   local API, which serves it through `/v1/config`; the web app has no key setting of its own. An old `VITE_DEV_ARCGIS_API_KEY` line in `.env` still works under `dev:local` (it prints one line asking you to rename it to `ARCGIS_API_KEY`).
   Without a key the map says "Map key not configured". The key is never printed.
 - **Mocks only:** `pnpm --filter @nexus/web dev` (no API, MSW mocks on) serves sample projects and a config without a key, so the map there always says "Map key not configured". Use `pnpm dev:local` for the real map.
-- The project list shows what `GET /v1/projects` returns for the signed-in user. The seeded database has no projects until the catalogue sync has run, so the list is empty ("No projects assigned to you" for a viewer).
+- The project list shows what `GET /v1/projects` returns for the signed-in user. The seeded database has the ten sample projects, and every role holds `all_projects` (ADR 0024), so every demo user sees all of them.
 - `pnpm dev` is the root `turbo run dev` (web, API and worker together, no local sign-in; the web app keeps its MSW mocks).
   Use `pnpm dev:local` for the real API with local sign-in.
 

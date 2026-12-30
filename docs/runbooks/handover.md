@@ -42,7 +42,8 @@ apps/
   api/                   NestJS 11 (Fastify), REST /v1 + OpenAPI. modules/ per area; every route
                          has a permission decorator and project scope
   worker/                NestJS standalone. The only process that calls DATOMS. jobs/, poll/,
-                         state/, events/, linking/, rollup/, maintenance/, leader/, scheduler/, budget/
+                         state/, events/, linking/, catalogue/, rollup/, maintenance/, leader/,
+                         scheduler/, budget/, common/, config/, db/, observability/
 packages/
   shared/                types, zod schemas, permission keys, settings classification,
                          location and event redaction rules
@@ -50,16 +51,17 @@ packages/
                          src/mapping.ts; fixtures/ (recorded responses); scripts/ (the CLI)
   connectors/core, datoms, autodesk-forma  the source-neutral interfaces, the DATOMS connector and
                          the Autodesk Forma model source (phase 2)
-  testing/               fake connector and fixture generators
+  testing/               the fake connector only (a scripted SourceConnector for worker tests)
   config/                shared tsconfig, ESLint and Vitest presets; import-boundary rules
 db/
   schema.sql             the target schema (kept equal to the migrations by pnpm db:check)
-  migrations/            0001_init.sql (frozen) … 0038_autodesk_source_enabled (0026 on: phase 2); one new file per change
+  migrations/            0001_init.sql (frozen) … 0039_analyze_event_parents (0026 on: phase 2); one new file per change
   roles.sql              database roles and grants
   seeds/                 dev seeds (local/dev only) and the DATOMS parameter seed (every env)
   src/, scripts/, test/, bench/   the @nexus/db package, its tools, tests and benchmarks
 scripts/                 dev-local.mjs (pnpm dev:local), pg-local.ps1 (Windows PostgreSQL),
-                         gen-backlog.py, check-api-dist.mjs
+                         gen-backlog.py, check-api-dist.mjs, check-doc-links.mjs (+ its test and
+                         allow file), mock-api/ (the phase 2 mock API, a developer tool)
 tests/                   load tests (k6)
 tools/model-bench/       the model route bake-off bench (P2-60): a project of its own, outside the workspace
 infra/                   Bicep for Azure dev and prod (runbooks/azure-environment.md); not deployed yet
