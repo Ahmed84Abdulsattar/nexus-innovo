@@ -188,12 +188,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         { name: 'Tower North.rvt', building: 'Tower North', current: 1, retired: false },
       ]);
 
-      // A run later: nothing is ordered or read again for a ready version.
+      // A run later: nothing is ordered again, and the manifest of a ready version is not read again.
       tick();
       const before = fake.calls.length;
       await run();
       expect(jobsFor(key)).toHaveLength(1);
-      expect(fake.calls.slice(before).filter((c) => c.path.endsWith('/manifest'))).toHaveLength(1);
+      expect(fake.calls.slice(before).filter((c) => c.path.endsWith('/manifest'))).toHaveLength(0);
     });
 
     it('a model at the job top is a building by its file name', async () => {
