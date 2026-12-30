@@ -2233,7 +2233,7 @@ components:
             are already those of the newer version. Null exactly when the reason is `not_read_yet`.
         footprintMissingReason:
           type: [string, 'null']
-          enum: [not_read_yet, no_georeference, outline_not_readable, geometry_invalid, too_far_from_project, null]
+          enum: [not_read_yet, no_georeference, outline_not_readable, geometry_invalid, too_far_from_project, no_project_point, null]
           description: |
             Why `footprint` is null. Null exactly when there is an outline.
             - `not_read_yet`: the worker has not written a result for this building yet. The API works this
@@ -2247,6 +2247,8 @@ components:
               (`SPATIAL_MAX_SHAPE_DISTANCE_M`, 5,000 m by default; measured to the project's boundary, or to
               its point when it has no boundary). The model's location is then taken as wrong, for example a
               default location nobody set.
+            - `no_project_point`: the project has neither a point nor a boundary, so nothing shows that the
+              outline stands at the project; it is not stored (P2-48c, Q767).
         baseElevationM:
           type: [number, 'null']
           minimum: -1000

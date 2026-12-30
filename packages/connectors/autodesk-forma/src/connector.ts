@@ -863,7 +863,9 @@ export class AutodeskFormaConnector
     );
     const { url, size } = address.body ?? {};
     if (typeof url !== 'string') throw new AutodeskRequestError('derivative', 'invalid_answer');
-    if (typeof size === 'number' && size > maxBytes) throw new SourceFileTooLargeError();
+    if (typeof size === 'number' && size > maxBytes) {
+      throw new SourceFileTooLargeError(address.attempts);
+    }
     // "There will be three headers in the response named Set-Cookie": only `name=value` of each is sent back.
     const cookies = address.headers
       .getSetCookie()
@@ -877,7 +879,9 @@ export class AutodeskFormaConnector
       };
     } catch (error) {
       signal?.throwIfAborted();
-      if (error instanceof SourceFileTooLargeError) throw error;
+      if (error instanceof SourceFileTooLargeError) {
+        throw new SourceFileTooLargeError(address.attempts + file.attempts);
+      }
       throw new AutodeskRequestError('derivative', file.timedOut() ? 'timeout' : 'unreachable');
     } finally {
       file.release();
