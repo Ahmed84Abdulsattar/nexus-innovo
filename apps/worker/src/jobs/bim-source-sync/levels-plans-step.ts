@@ -94,6 +94,13 @@ export interface LevelsPlansSummary {
 }
 
 export interface LevelsPlansStepOptions {
+  /**
+   * P2-OSS (ADR 0027): read only versions whose conversion the model-translate step found ready
+   * (`translate_result = 'ready'`). For a source whose files Nexus orders converted (the Forge buckets): an object
+   * written again keeps its id, so until the step has seen the NEW conversion finish, the manifest may still be the
+   * one of the earlier content, and reading it would show the old model as the new version. Default false (Forma).
+   */
+  onlyTranslated?: boolean;
   /** Told once per run what the step did (for a log line). Counts only. */
   onSummary?: (summary: LevelsPlansSummary) => void;
   /** Told about a read that failed. The error's text is the connector's fixed text. */
@@ -542,6 +549,7 @@ async function dueVersions(
   trx: Transaction<DB>,
   sourceSystem: string,
   at: Date,
+  onlyTranslated: boolean,
 ): Promise<DueVersion[]> {
   const triedBefore = new Date(at.getTime() - DETAIL_RETRY_MS);
   return (
@@ -551,13 +559,14 @@ async function dueVersions(
         FROM bim.source_item i
         JOIN bim.source_project p ON p.id = i.source_project_id
         JOIN LATERAL (SELECT sv.id, sv.external_id, sv.derivative_state, sv.detail_read_at, sv.detail_tried_at,
-                             sv.first_seen_at
+                             sv.first_seen_at, sv.translate_result
                         FROM bim.source_version sv
                        WHERE sv.source_item_id = i.id AND sv.retired_at IS NULL
                        ORDER BY sv.version_no DESC, sv.external_id COLLATE "C" DESC LIMIT 1) v ON true
        WHERE p.source_system = ${sourceSystem}
          AND p.retired_at IS NULL AND i.retired_at IS NULL AND i.tracked
          AND v.detail_read_at IS NULL
+         ${onlyTranslated ? sql`AND v.translate_result = 'ready'` : sql``}
          AND (v.detail_tried_at IS NULL OR v.detail_tried_at <= ${triedBefore}::timestamptz)
        ORDER BY v.detail_tried_at NULLS FIRST, i.id`.execute(trx)
   ).rows;
@@ -621,7 +630,9 @@ export function createLevelsPlansStep(
         }
       };
 
-      const due = await shortTx(db, run.signal, (trx) => dueVersions(trx, sourceSystem, startedAt));
+      const due = await shortTx(db, run.signal, (trx) =>
+        dueVersions(trx, sourceSystem, startedAt, options.onlyTranslated === true),
+      );
       summary.due = due.length;
       for (const version of due) {
         if (run.signal.aborted) {

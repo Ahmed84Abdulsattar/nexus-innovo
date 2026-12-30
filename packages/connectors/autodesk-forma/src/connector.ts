@@ -67,6 +67,7 @@ import {
   type AutodeskHub,
   type AutodeskLevelData,
   type AutodeskManifest,
+  type AutodeskStorage,
   type AutodeskSvfMetadata,
   type Triple,
 } from './mapping.js';
@@ -102,6 +103,13 @@ export interface AutodeskFormaConnectorOptions {
   now?: () => number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   random?: () => number;
+  /**
+   * P2-OSS: a request budget to share instead of one of its own (the Forge bucket connector reads manifests through
+   * this class and keeps ONE budget for its source). Its share is then set by whoever made it.
+   */
+  budget?: RequestBudget<AutodeskEndpointClass>;
+  /** P2-OSS: which token the reads carry (`AutodeskHttpOptions.grant`). Default `service_account`. */
+  grant?: 'service_account' | 'two_legged';
 }
 
 /** One file version, as `listVersions` named it. */
@@ -206,14 +214,17 @@ export class AutodeskFormaConnector
 
   constructor(options: AutodeskFormaConnectorOptions) {
     this.now = options.now ?? Date.now;
-    this.budget = new RequestBudget<AutodeskEndpointClass>({
-      classes: AUTODESK_LIMITS,
-      share: options.budgetShare ?? 0.5,
-      now: this.now,
-    });
+    this.budget =
+      options.budget ??
+      new RequestBudget<AutodeskEndpointClass>({
+        classes: AUTODESK_LIMITS,
+        share: options.budgetShare ?? 0.5,
+        now: this.now,
+      });
     this.http = new AutodeskHttp({
       signIn: options.signIn,
       budget: this.budget,
+      ...(options.grant ? { grant: options.grant } : {}),
       ...(options.fetch ? { fetch: options.fetch } : {}),
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       ...(options.maxBudgetWaitMs !== undefined
@@ -493,6 +504,38 @@ export class AutodeskFormaConnector
     version: AutodeskVersionRef,
     options: DownloadVersionOptions,
   ): Promise<NodeJS.ReadableStream> {
+    const region = version.project.region;
+    return this.streamStoredFile(options, region, async (signal) => {
+      const versionAnswer = await this.http.getJson(
+        autodeskUrls.version(version.project.externalId, version.externalId),
+        this.call('version', signal, region),
+      );
+      const storage = storageOf(resourceOf(versionAnswer.body));
+      if (!storage) throw new AutodeskRequestError('version', 'invalid_answer');
+      return storage;
+    });
+  }
+
+  /**
+   * P2-OSS: the bytes of one stored object whose bucket and key are known (a Forge bucket file), as `downloadVersion`
+   * reads them after its first read: a short-lived address, then the bytes, without the token, checked against the
+   * SHA-1 Autodesk gives. Nothing is ordered at Autodesk.
+   */
+  async downloadStoredObject(
+    object: { bucketKey: string; objectKey: string },
+    options: DownloadVersionOptions,
+  ): Promise<NodeJS.ReadableStream> {
+    return this.streamStoredFile(options, undefined, () =>
+      Promise.resolve({ bucketKey: object.bucketKey, objectKey: object.objectKey }),
+    );
+  }
+
+  /** The stream of a stored file, once `storageOfFile` has said where it is. */
+  private async streamStoredFile(
+    options: DownloadVersionOptions,
+    region: string | undefined,
+    storageOfFile: (signal: AbortSignal | undefined) => Promise<AutodeskStorage>,
+  ): Promise<NodeJS.ReadableStream> {
     const { maxBytes, deadlineMs } = options;
     options.signal?.throwIfAborted();
     if (!Number.isFinite(maxBytes) || maxBytes < 0) {
@@ -528,13 +571,7 @@ export class AutodeskFormaConnector
       );
     let streamed = false;
     try {
-      const region = version.project.region;
-      const versionAnswer = await this.http.getJson(
-        autodeskUrls.version(version.project.externalId, version.externalId),
-        this.call('version', signal, region),
-      );
-      const storage = storageOf(resourceOf(versionAnswer.body));
-      if (!storage) throw new AutodeskRequestError('version', 'invalid_answer');
+      const storage = await storageOfFile(signal);
       if (storage.sizeBytes !== undefined && storage.sizeBytes > maxBytes) {
         throw new SourceFileTooLargeError();
       }

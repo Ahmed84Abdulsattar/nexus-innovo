@@ -12,4 +12,5 @@ export * from './camera-connector.js';
 export * from './model-source-connector.js';
 export * from './model-zone-reader.js';
 export * from './model-shape-reader.js';
+export * from './model-translation.js';
 export * from './request-budget.js';

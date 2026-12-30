@@ -285,6 +285,23 @@ export const SYNC_NOT_SHOWN_REASONS = [
    * has neither a point nor a boundary to measure them from.
    */
   'no_project_point',
+  /**
+   * P2-OSS (ADR 0027, Q842): a Forge bucket object whose key names no job number (no `/`): it belongs to no project.
+   * The fix is the key: `<job number>/<building name>/<file>.rvt` or `<job number>/<file>.rvt`.
+   */
+  'object_key_no_job_number',
+  /** P2-OSS (Q842): a bucket object whose key has more parts, an empty part, `.` or `..`, or is too long. */
+  'object_key_not_in_layout',
+  /** P2-OSS (Q842): two or more model files in one building folder of a bucket: none of them is shown. */
+  'several_models_for_building',
+  /** P2-OSS: a configured bucket that answered "not found" or "not allowed": none of its objects is listed. */
+  'bucket_not_readable',
+  /**
+   * P2-OSS (Q845): the conversion that Nexus ordered for a bucket file failed, or was refused. `sourceState` is the
+   * source's own status (`failed`, `timeout`) or the HTTP status of a refusal (`http_403`). Ordered again at most
+   * once a day.
+   */
+  'translation_failed',
 ] as const;
 export const syncNotShownReasonSchema = z.enum(SYNC_NOT_SHOWN_REASONS);
 export type SyncNotShownReason = z.infer<typeof syncNotShownReasonSchema>;
@@ -309,6 +326,14 @@ export const syncNotShownItemSchema = z.object({
   reason: syncNotShownReasonSchema,
   /** How many things this line stands for, when it stands for more than a named one. */
   count: z.number().int().min(1).optional(),
+  /**
+   * P2-OSS: the source's own status word for this line (`translation_failed` only), shown as text, never read as a
+   * Nexus state (hard rule 1).
+   */
+  sourceState: z
+    .string()
+    .regex(/^[A-Za-z0-9_.-]{1,100}$/)
+    .optional(),
 });
 export type SyncNotShownItem = z.infer<typeof syncNotShownItemSchema>;
 

@@ -21,6 +21,11 @@ import {
 
 /** The scheduler's name of the job (`job.bim-source-sync.max_run_seconds`). `sync_run.job` is `bim_source_sync`. */
 export const BIM_SOURCE_SYNC_JOB_NAME = 'bim-source-sync';
+/**
+ * P2-OSS: the scheduler's name of the same job for the Forge bucket source (`OssBimSourceSyncJob`). Its own timer
+ * and leader check; its `sync_run` rows carry `autodesk_oss`. The settings (`bim.source_*`) are shared.
+ */
+export const BIM_SOURCE_SYNC_OSS_JOB_NAME = 'bim-source-sync-oss';
 const STEP_NAME = /^[a-z0-9_-]{1,64}$/;
 
 /**
@@ -42,6 +47,8 @@ const STEP_NAME = /^[a-z0-9_-]{1,64}$/;
 export class BimSourceSyncJob implements OnModuleInit {
   private readonly logger = new Logger('BimSourceSync');
   private readonly memory: BimSourceSyncMemory = { budgetRestored: false };
+  /** The scheduler's name of this instance (one instance per model source, P2-OSS). */
+  protected readonly jobName: string = BIM_SOURCE_SYNC_JOB_NAME;
 
   constructor(
     @Inject(DB) private readonly db: Database,
@@ -75,14 +82,14 @@ export class BimSourceSyncJob implements OnModuleInit {
     if (!this.enabled) {
       this.logger.log(
         this.source
-          ? 'bim-source-sync is not registered: the model source has no steps'
-          : 'bim-source-sync is not registered: no model source connector is configured',
+          ? `${this.jobName} is not registered: the model source has no steps`
+          : `${this.jobName} is not registered: no model source connector is configured`,
       );
       return;
     }
     this.scheduler.register(
       isolatedJob({
-        name: BIM_SOURCE_SYNC_JOB_NAME,
+        name: this.jobName,
         runOnStart: true,
         intervalMs: async () => (await loadBimSourceSettings(this.db)).pollMinutes * 60_000,
         maxRunMs: async () => (await loadBimSourceSettings(this.db)).maxRunSeconds * 1000,
@@ -159,4 +166,29 @@ function errorName(error: unknown): string {
   return error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(error.name)
     ? error.name
     : 'Error';
+}
+
+/** Injection token of the Forge bucket source (P2-OSS): null when `AUTODESK_OSS_BUCKETS` is not set. */
+export const OSS_MODEL_SOURCE = Symbol('OSS_MODEL_SOURCE');
+/** Injection token of the Forge bucket source's steps (with the model-translate step first). */
+export const OSS_BIM_SOURCE_SYNC_STEPS = Symbol('OSS_BIM_SOURCE_SYNC_STEPS');
+
+/**
+ * P2-OSS: `bim-source-sync` for the Forge bucket source (`autodesk_oss`, ADR 0027): the same job and rules, its own
+ * source, steps and schedule name. Not registered without `AUTODESK_OSS_BUCKETS`; skipped like Forma when
+ * `core.source_system.enabled` is false for `autodesk_oss` (the kill switch, Q717).
+ */
+@Injectable()
+export class OssBimSourceSyncJob extends BimSourceSyncJob {
+  protected override readonly jobName: string = BIM_SOURCE_SYNC_OSS_JOB_NAME;
+
+  constructor(
+    @Inject(DB) db: Database,
+    metrics: Metrics,
+    scheduler: SchedulerService,
+    @Optional() @Inject(OSS_MODEL_SOURCE) source?: ModelSource | null,
+    @Optional() @Inject(OSS_BIM_SOURCE_SYNC_STEPS) steps?: BimSourceSyncSteps | null,
+  ) {
+    super(db, metrics, scheduler, source, steps);
+  }
 }

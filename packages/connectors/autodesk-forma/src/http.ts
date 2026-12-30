@@ -1,5 +1,7 @@
 /**
- * The one way this package reads from Autodesk. Every request is a GET.
+ * The one way this package reads from Autodesk. Every request is a GET, with ONE exception: `postJson`, which only
+ * the order of a conversion of a Forge bucket file uses (`oss/translate-job.ts`, P2-OSS, ADR 0027). A POST is sent
+ * once: it is never retried after a 5xx, a timeout or a network error, so one call is at most one order.
  *
  * Before a request: the signal is checked, then the request budget of the endpoint class is asked (docs/07b
  * section 4). The request carries the service account's token (`data:read`) and the hub's region header.
@@ -39,6 +41,23 @@ export interface AutodeskHttpOptions {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   /** For tests: the jitter, 0 to 1. */
   random?: () => number;
+  /**
+   * Which token the reads carry. Default `service_account` (Forma: the service account sees the hubs it is invited
+   * to). `two_legged` for the Forge buckets (P2-OSS): their pages say "App only", a token of the application that owns
+   * the bucket.
+   */
+  grant?: 'service_account' | 'two_legged';
+}
+
+/** The body, the scopes and the headers of the one kind of POST (`postJson`). */
+export interface AutodeskPostRequest {
+  url: string;
+  /** JSON text. */
+  body: string;
+  /** The token's scopes. The sign-in client refuses any write scope it was not built to allow. */
+  scopes: readonly string[];
+  /** Extra headers (lower case names). */
+  headers?: Readonly<Record<string, string>>;
 }
 
 export interface AutodeskCall {
@@ -68,6 +87,8 @@ export interface AutodeskAnswer<T> {
   /** HTTP requests this took, retries included. */
   attempts: number;
   headers: Headers;
+  /** The HTTP status (a 2xx). Set by `postJson`, where 200 and 201 mean different things. */
+  status?: number;
 }
 
 const BACKOFF_BASE_MS = 500;
@@ -130,6 +151,7 @@ export class AutodeskHttp {
   private readonly maxAttempts: number;
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly random: () => number;
+  private readonly grant: 'service_account' | 'two_legged';
 
   constructor(options: AutodeskHttpOptions) {
     this.signIn = options.signIn;
@@ -140,6 +162,7 @@ export class AutodeskHttp {
     this.maxAttempts = Math.max(1, options.maxAttempts ?? 3);
     this.sleep = options.sleep ?? defaultSleep;
     this.random = options.random ?? Math.random;
+    this.grant = options.grant ?? 'service_account';
   }
 
   /** Changes how long a request may wait for room in the budget from now on (0: never). */
@@ -164,6 +187,51 @@ export class AutodeskHttp {
         throw new AutodeskRequestError(call.endpointClass, 'timeout', response.status);
       }
       throw error;
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * THE ONE POST OF THIS TRANSPORT (P2-OSS, ADR 0027): used only by `oss/translate-job.ts`, to order the conversion
+   * of a Forge bucket file (`test/no-write.test.ts` holds that no other file calls it). The budget, the token, the
+   * timeout, the 401 retry and the 429 rule are those of a read. It is NEVER sent again after a 5xx, a timeout or a
+   * network error: whether Autodesk took the order is then not known, and the caller tries again after its own
+   * back-off, not at once.
+   */
+  async postJson<T = unknown>(
+    request: AutodeskPostRequest,
+    call: AutodeskCall,
+  ): Promise<AutodeskAnswer<T>> {
+    if (!request.url.startsWith(`${AUTODESK_API_ORIGIN}/`)) {
+      throw new AutodeskRequestError(call.endpointClass, 'invalid_answer');
+    }
+    const { response, attempts, release, timedOut } = await this.send(
+      request.url,
+      call,
+      true,
+      undefined,
+      request,
+    );
+    try {
+      // A 201 of a job may have no body ("Response for 201 has no body"): an empty body is no body.
+      const bytes = await readCapped(response, MAX_JSON_BYTES);
+      let body: unknown;
+      if (bytes.length > 0) {
+        try {
+          body = JSON.parse(bytes.toString('utf8'));
+        } catch {
+          throw new AutodeskRequestError(call.endpointClass, 'invalid_answer', response.status);
+        }
+      }
+      return { body: body as T, attempts, headers: response.headers, status: response.status };
+    } catch (error) {
+      call.signal?.throwIfAborted();
+      if (error instanceof AutodeskRequestError && timedOut()) {
+        throw new AutodeskRequestError(call.endpointClass, 'timeout', response.status, attempts);
+      }
+      if (error instanceof AutodeskRequestError) throw error;
+      throw new AutodeskRequestError(call.endpointClass, 'invalid_answer', response.status);
     } finally {
       release();
     }
@@ -205,8 +273,11 @@ export class AutodeskHttp {
     call: AutodeskCall,
     withToken: boolean,
     cookies?: readonly string[],
+    post?: AutodeskPostRequest,
   ): Promise<AutodeskRawAnswer> {
     const { endpointClass, signal } = call;
+    // A POST is one order: never sent again when whether it arrived is not known (a 5xx, a timeout, the network).
+    const maxAttempts = post ? 1 : this.maxAttempts;
     let attempts = 0;
     let tokenRetried = false;
     let sentToken: string | undefined;
@@ -224,7 +295,8 @@ export class AutodeskHttp {
       const headers: Record<string, string> = { accept: 'application/json' };
       if (withToken) {
         const token = await this.signIn.getToken({
-          scopes: [SCOPE_DATA_READ],
+          scopes: post ? post.scopes : [SCOPE_DATA_READ],
+          grant: this.grant,
           // After a 401: a new token only if nobody has replaced the refused one yet.
           ...(rejectedToken !== undefined ? { rejectedToken } : {}),
           ...(signal ? { signal } : {}),
@@ -232,6 +304,8 @@ export class AutodeskHttp {
         sentToken = token.accessToken;
         headers.authorization = `Bearer ${token.accessToken}`;
         Object.assign(headers, region);
+        if (post)
+          Object.assign(headers, post.headers ?? {}, { 'content-type': 'application/json' });
       } else {
         headers.accept = '*/*';
         if (cookies && cookies.length > 0) headers.cookie = cookies.join('; ');
@@ -246,8 +320,17 @@ export class AutodeskHttp {
       let failure: AutodeskErrorCode | undefined;
       let retryAfterMs: number | undefined;
       try {
+        // The one POST is `postJson`'s, with its body; every other request is a GET with none.
+        const verb = post
+          ? {
+              method: 'POST',
+              body: post.body,
+            }
+          : {
+              method: 'GET',
+            };
         response = await this.fetchFn(url, {
-          method: 'GET',
+          ...verb,
           headers,
           // A redirect could carry the token, or the signed cookies, to another host.
           redirect: 'error',
@@ -292,7 +375,7 @@ export class AutodeskHttp {
       }
       const retryable = failure === 'server' || failure === 'timeout' || failure === 'unreachable';
       failures += 1;
-      if (!retryable || failures >= this.maxAttempts) {
+      if (!retryable || failures >= maxAttempts) {
         throw new AutodeskRequestError(endpointClass, failure ?? 'unreachable', status, attempts);
       }
       const backoff = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (failures - 1));

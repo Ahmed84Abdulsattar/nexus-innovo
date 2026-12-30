@@ -102,6 +102,17 @@ export type BimSourceVersionWorkerUpdate = Pick<
   | 'detail_tried_at'
 >;
 
+/**
+ * P2-OSS (migration 0041, ADR 0027): what the model-translate step writes of a version, the bookkeeping of the
+ * conversion order of a Forge bucket file. Fixed words only (`translate_result`); the source's own status word as text.
+ */
+export type BimSourceVersionTranslateUpdate = Pick<
+  Updateable<BimSourceVersion>,
+  'translate_requested_at' | 'translate_checked_at' | 'translate_source_state'
+> & {
+  translate_result?: 'requested' | 'waiting' | 'ready' | 'failed' | 'refused' | null;
+};
+
 /** A sheet or a view. `kind` is null when the source does not say which: it is never guessed from a name. */
 export type BimSourceViewWorkerInsert = Pick<
   Insertable<BimSourceView>,

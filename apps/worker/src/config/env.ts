@@ -6,7 +6,12 @@ import {
   resolveDatabaseUrl,
   type DatabaseAuth,
 } from '@nexus/db';
-import { AUTODESK_ENV } from '@nexus/connectors-autodesk-forma';
+import {
+  AUTODESK_ENV,
+  AUTODESK_OSS_ENV,
+  AUTODESK_REGIONS,
+  readOssBuckets,
+} from '@nexus/connectors-autodesk-forma';
 import { hideSecretValues, logLevelEnvSchema, REDACTED, type LogLevel } from '@nexus/shared';
 import { z } from 'zod';
 
@@ -54,6 +59,27 @@ const envSchema = z.object({
   AUTODESK_SHAPE_READER_ENABLED: z.preprocess(
     blankToUndefined,
     z.enum(['true', 'false']).default('false'),
+  ),
+  // P2-OSS (ADR 0027): the Forge buckets to read, a comma list of bucket keys (3 to 128 of a-z, 0-9, -, _ and .),
+  // at most 20. Blank: no bucket source. Needs the five AUTODESK_* variables (the same APS application).
+  AUTODESK_OSS_BUCKETS: z.preprocess(
+    blankToUndefined,
+    z
+      .string()
+      .max(3000)
+      .transform((value) => readOssBuckets(value))
+      .refine((buckets) => buckets.length <= 20, 'at most 20 buckets')
+      .refine(
+        (buckets) => buckets.every((b) => /^[-_.a-z0-9]{3,128}$/.test(b)),
+        'a bucket key is 3 to 128 characters of a-z, 0-9, -, _ and .',
+      )
+      .optional(),
+  ),
+  // P2-OSS: the region of the buckets' converted copies (Model Derivative's region header): one of AUTODESK_REGIONS.
+  // Blank: US, Autodesk's default.
+  AUTODESK_OSS_REGION: z.preprocess(
+    (value) => (typeof value === 'string' ? blankToUndefined(value.trim().toUpperCase()) : value),
+    z.enum(AUTODESK_REGIONS).optional(),
   ),
 });
 
@@ -106,6 +132,12 @@ export interface WorkerConfig {
    * Autodesk source. Optional only for configs built by hand in tests (absent = false).
    */
   autodeskShapeReaderEnabled?: boolean;
+  /**
+   * P2-OSS (ADR 0027): the Forge bucket source, from `AUTODESK_OSS_BUCKETS` and `AUTODESK_OSS_REGION`. Absent when no
+   * bucket is set: then the bucket source is not built and its job is not registered. Buckets without the five
+   * `AUTODESK_*` variables fail the start-up.
+   */
+  autodeskOss?: { buckets: readonly string[]; region?: string };
 }
 
 export class WorkerConfigError extends Error {}
@@ -186,6 +218,21 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
     throw error;
   }
   const autodesk = readAutodeskEnv(env);
+  const buckets = parsed.data.AUTODESK_OSS_BUCKETS ?? [];
+  if (buckets.length > 0 && !autodesk) {
+    throw new WorkerConfigError(
+      `Invalid environment:\n  ${AUTODESK_OSS_ENV.buckets}: set, but the Autodesk service account is not. The bucket source needs ${AUTODESK_ENV_NAMES.join(', ')} too`,
+    );
+  }
+  const autodeskOss =
+    buckets.length > 0
+      ? {
+          buckets,
+          ...(parsed.data.AUTODESK_OSS_REGION !== undefined
+            ? { region: parsed.data.AUTODESK_OSS_REGION }
+            : {}),
+        }
+      : undefined;
   // Fixtures must never be written as current data in prod (L4): prod only runs against the real DATOMS API.
   if (parsed.data.APP_ENV === 'prod' && env['DATOMS_LIVE'] !== 'true') {
     throw new WorkerConfigError(
@@ -207,6 +254,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
       fellBack: database.fellBack,
     },
     ...(autodesk ? { autodesk } : {}),
+    ...(autodeskOss ? { autodeskOss } : {}),
   };
 }
 

@@ -23,3 +23,15 @@ export {
   encodeVersionUrn,
   type AutodeskEndpointClass,
 } from './endpoints.js';
+export * from './oss/connector.js';
+export * from './oss/factory.js';
+export {
+  OSS_KEY_MAX,
+  OSS_OBJECT_ID_PREFIX,
+  ossBuildingNameOf,
+  ossObjectIdOfVersion,
+  parseOssKey,
+  type OssKey,
+  type OssKeyNotShownReason,
+} from './oss/keys.js';
+export { AutodeskOssTranslator } from './oss/translate-job.js';

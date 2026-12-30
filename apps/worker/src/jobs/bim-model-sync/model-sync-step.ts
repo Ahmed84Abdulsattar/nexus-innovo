@@ -109,6 +109,12 @@ export interface ModelSyncSummary extends ModelSyncCounts {
 }
 
 export interface ModelSyncOptions {
+  /**
+   * P2-OSS: the building's name of a file, by the source's own rule (the Forge bucket source: the folder below the
+   * job number, else the file name without its extension; `ossBuildingNameOf`). Undefined, or not given: the
+   * file's name, as for Forma (P2-50). The model keeps the file's name either way.
+   */
+  buildingName?: (file: { name: string; path: string }) => string | undefined;
   onSummary?: (summary: ModelSyncSummary) => void;
   onError?: (error: unknown) => void;
 }
@@ -117,6 +123,7 @@ interface FileRow {
   item_id: string;
   external_id: string;
   name: string;
+  path: string;
   project_id: string;
   project_external_id: string;
   hub_external_id: string;
@@ -200,7 +207,7 @@ export const modelLevelKey = (fileExternalId: string, levelGuid: string): string
 async function filesToShow(trx: Transaction<DB>, sourceSystem: string): Promise<FileRow[]> {
   return (
     await sql<FileRow>`
-      SELECT i.id AS item_id, i.external_id, i.name, sp.project_id,
+      SELECT i.id AS item_id, i.external_id, i.name, i.path, sp.project_id,
              sp.external_id AS project_external_id, sp.hub_external_id, sp.region,
              i.model_sync_failed_at AS failed_at
         FROM bim.source_item i
@@ -219,6 +226,7 @@ async function syncFile(
   sourceSystem: string,
   refs: ModelViewableRefSource,
   at: Date,
+  buildingNameOf?: ModelSyncOptions['buildingName'],
 ): Promise<FileResult> {
   const c = emptyCounts();
   const reasons = new Map<SyncNotShownReason, SyncNotShownItem>();
@@ -230,6 +238,10 @@ async function syncFile(
   let written = 0;
   const done = (): FileResult => ({ written, counts: c, notShown: [...reasons.values()] });
   const name = file.name.slice(0, MAX_MODEL_NAME);
+  const buildingName = (buildingNameOf?.({ name: file.name, path: file.path }) ?? file.name).slice(
+    0,
+    MAX_MODEL_NAME,
+  );
 
   // A good sync of a file that failed before ends its back-off (L4).
   if (file.failed_at !== null) {
@@ -461,7 +473,7 @@ async function syncFile(
       .values({
         id: buildingId,
         project_id: file.project_id,
-        name,
+        name: buildingName,
         source_system: BIM,
         external_id: file.external_id,
       })
@@ -469,10 +481,10 @@ async function syncFile(
     written += 1;
   } else {
     buildingId = building.id;
-    if (building.retired_at !== null || building.name !== name) {
+    if (building.retired_at !== null || building.name !== buildingName) {
       await trx
         .updateTable('core.building')
-        .set({ name, retired_at: null })
+        .set({ name: buildingName, retired_at: null })
         .where('id', '=', buildingId)
         .execute();
       if (building.retired_at !== null) c.buildingsRevived += 1;
@@ -800,7 +812,7 @@ export function createModelSyncStep(
         }
         try {
           const result = await shortTx(db, run.signal, (trx) =>
-            syncFile(trx, file, sourceSystem, refs, startedAt),
+            syncFile(trx, file, sourceSystem, refs, startedAt, options.buildingName),
           );
           // Committed: only now do its counts and lines count (M3).
           addCounts(summary, result.counts);

@@ -34,6 +34,7 @@ import {
 } from './endpoints.js';
 import { AutodeskConfigError, AutodeskRequestError, AutodeskScopeError } from './errors.js';
 import { readCapped } from './body.js';
+import { ossObjectIdOfVersion } from './oss/keys.js';
 
 /** The environment variables of the service account, by name. Values come from `.env` or Key Vault (hard rule 10). */
 export const AUTODESK_ENV = {
@@ -106,11 +107,14 @@ export function viewerTokenRequest(
   /** The file version's id as Autodesk lists it (not base64). */
   versionUrn: string,
 ): { grant: 'service_account' | 'two_legged'; scopes: string[] } {
+  // A Forge bucket version (P2-OSS) is the object and its sha1: the one-file scope names the object itself, the
+  // raw object URN (the scopes page: "a raw URN and not a Base64 encoded URN").
+  const resource = ossObjectIdOfVersion(versionUrn) ?? versionUrn;
   switch (choice) {
     case 'service_account_one_file':
-      return { grant: 'service_account', scopes: [oneFileScope(versionUrn)] };
+      return { grant: 'service_account', scopes: [oneFileScope(resource)] };
     case 'two_legged_one_file':
-      return { grant: 'two_legged', scopes: [oneFileScope(versionUrn)] };
+      return { grant: 'two_legged', scopes: [oneFileScope(resource)] };
     case 'service_account_viewables':
       return { grant: 'service_account', scopes: [SCOPE_VIEWABLES_READ] };
   }
@@ -166,6 +170,13 @@ export interface AutodeskSignInClientOptions {
    * most 1. Default 0.5: the worker and the API are two processes with one application, so each takes half (Q430).
    */
   budgetShare?: number;
+  /**
+   * P2-OSS (ADR 0027): the ONE set of scopes beyond the read scopes that this client may ask for, with the two-legged
+   * grant only: the scopes of the order of a conversion (`TRANSLATE_JOB_SCOPES` of `oss/translate-job.ts`). Only the
+   * worker's client is built with it, and only when Forge buckets are configured; the API's never is. Absent: read
+   * scopes only, as before.
+   */
+  jobScopes?: readonly string[];
 }
 
 const DEFAULT_REFRESH_MARGIN_MS = 5 * 60_000;
@@ -213,6 +224,8 @@ export class AutodeskSignInClient {
   readonly #pending = new Map<string, Promise<CachedToken>>();
   /** The token address has its own limit (10 exchanges a minute). */
   readonly #budget: RequestBudget<'token'>;
+  /** P2-OSS: the one write-like scope set, sorted, as `cacheKey` sorts; absent on every client but the worker's. */
+  readonly #jobScopes: readonly string[] | undefined;
 
   constructor(options: AutodeskSignInClientOptions) {
     const account = options.serviceAccount;
@@ -249,6 +262,20 @@ export class AutodeskSignInClient {
     );
     this.#timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     this.#maxCachedTokens = Math.max(1, options.maxCachedTokens ?? 500);
+    if (options.jobScopes !== undefined) {
+      const scopes = [...new Set(options.jobScopes)].sort();
+      // Plain scope words only, and the read scope among them: never a one-file form, never a space.
+      if (
+        scopes.length < 2 ||
+        !scopes.includes(SCOPE_DATA_READ) ||
+        scopes.some((scope) => !/^[a-z]+:[a-z]+$/.test(scope))
+      ) {
+        throw new AutodeskScopeError();
+      }
+      this.#jobScopes = scopes;
+    } else {
+      this.#jobScopes = undefined;
+    }
     this.#budget = new RequestBudget({
       classes: { token: AUTODESK_LIMITS.token },
       share: options.budgetShare ?? 0.5,
@@ -268,10 +295,16 @@ export class AutodeskSignInClient {
     const { signal } = options;
     signal?.throwIfAborted();
     const scopes = [...new Set(options.scopes ?? [SCOPE_DATA_READ])].sort();
-    if (scopes.length === 0 || scopes.some((scope) => !READ_SCOPE.test(scope))) {
+    const grant = options.grant ?? 'service_account';
+    // The one set beyond reading (P2-OSS): exactly the job scopes this client was built with, two-legged only.
+    const jobSet =
+      this.#jobScopes !== undefined &&
+      grant === 'two_legged' &&
+      scopes.length === this.#jobScopes.length &&
+      scopes.every((scope, i) => scope === this.#jobScopes![i]);
+    if (scopes.length === 0 || (!jobSet && scopes.some((scope) => !READ_SCOPE.test(scope)))) {
       throw new AutodeskScopeError();
     }
-    const grant = options.grant ?? 'service_account';
     const cacheKey = `${grant} ${scopes.join(' ')}`;
     const need = Math.max(this.#refreshMarginMs, options.minValidMs ?? 0);
     const hand = (token: CachedToken): AutodeskToken => {

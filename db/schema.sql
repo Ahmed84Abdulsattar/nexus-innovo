@@ -2362,6 +2362,15 @@ CREATE TABLE bim.source_version (
   detail_read_at     timestamptz,
   -- When the worker last tried that read and it did not end complete: tried again a day later (review L1).
   detail_tried_at    timestamptz,
+  -- Migration 0041 (P2-OSS, ADR 0027): the model-translate step's bookkeeping of the conversion Nexus orders for a
+  -- Forge bucket file (the one write-like call of phase 2). NULL on every Forma version. `ready` is set only from a
+  -- manifest read in a later run than the order; `translate_source_state` is Autodesk's own word, shown as text.
+  translate_requested_at timestamptz,
+  translate_checked_at   timestamptz,
+  translate_result       text CONSTRAINT source_version_translate_result_chk
+                         CHECK (translate_result IN ('requested', 'waiting', 'ready', 'failed', 'refused')),
+  translate_source_state text CONSTRAINT source_version_translate_source_state_chk
+                         CHECK (translate_source_state ~ '^[A-Za-z0-9_.-]{1,100}$'),
   CONSTRAINT source_version_item_external_key UNIQUE (source_item_id, external_id),
   CONSTRAINT source_version_id_item_key UNIQUE (id, source_item_id)   -- target of the view and level foreign keys
 );
@@ -2613,6 +2622,9 @@ INSERT INTO core.source_system (code, name) VALUES ('bim', 'BIM model registry')
 -- The model source of the BIM team (migration 0032). Enabled since migration 0038 (Q717): the worker's five AUTODESK_*
 -- variables are the real gate, and enabled = false is a deploy kill switch (bim-source-sync skips its runs).
 INSERT INTO core.source_system (code, name, enabled) VALUES ('autodesk_forma', 'Autodesk Forma', true);
+-- The second model source (migration 0041, P2-OSS, ADR 0027): Revit models uploaded to Forge (OSS) buckets. The
+-- worker's AUTODESK_OSS_BUCKETS is the real gate; enabled = false is the deploy kill switch, as for autodesk_forma.
+INSERT INTO core.source_system (code, name, enabled) VALUES ('autodesk_oss', 'Autodesk Forge buckets', true);
 
 INSERT INTO core.setting (key, value, description) VALUES
   ('poll.interval_seconds',       '60',  'Default live poll interval. Budget tracker may slow it, never speed it beyond limits. Per-type override: asset_type.poll_interval_seconds (ADR 0006).'),

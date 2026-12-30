@@ -24,6 +24,13 @@ export interface ModelSource {
    * left. Without it the connector never waits, and a refused request cuts that part of the run.
    */
   setBudgetWait?: (maxWaitMs: number) => void;
+  /**
+   * P2-OSS: the project list and the walks of the linked projects are due at EVERY run, not daily and every
+   * `bim.source_linked_walk_hours`. For a source whose listing is cheap and whose uploads must show soon (the Forge
+   * buckets: one list request per 100 objects of a bucket), so a model uploaded under a job number is found within
+   * one run. Default false (Forma: its folder walks are the expensive part).
+   */
+  readEveryRun?: boolean;
 }
 
 /** Injection token of the model source. Not provided (or null), or no steps: `bim-source-sync` does not start. */

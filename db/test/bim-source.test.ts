@@ -94,7 +94,8 @@ const EXPECTED_GRANTS = [
     who: 'nexus_worker bim.source_version', sel: true, whole_table: false, del: false,
     insert_cols: 'id source_item_id external_id version_no source_created_at size_bytes authoring_version has_derivative derivative_state',
     // detail_read_at and plan_view_id (below): migration 0033_bim_source_detail (P2-39), tested below.
-    update_cols: 'version_no source_created_at size_bytes authoring_version has_derivative derivative_state missed_reads retired_at detail_read_at detail_tried_at',
+    // translate_*: migration 0041_autodesk_oss_source (P2-OSS), tested in autodesk-oss-source.test.ts.
+    update_cols: 'version_no source_created_at size_bytes authoring_version has_derivative derivative_state missed_reads retired_at detail_read_at detail_tried_at translate_requested_at translate_checked_at translate_result translate_source_state',
   },
   {
     who: 'nexus_worker bim.source_view', sel: true, whole_table: false, del: false,

@@ -232,6 +232,10 @@ export interface BimSourceVersion {
   size_bytes: Int8 | null;
   source_created_at: Timestamp | null;
   source_item_id: string;
+  translate_checked_at: Timestamp | null;
+  translate_requested_at: Timestamp | null;
+  translate_result: string | null;
+  translate_source_state: string | null;
   updated_at: Generated<Timestamp>;
   version_no: number;
 }

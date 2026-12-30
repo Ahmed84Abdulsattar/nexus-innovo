@@ -10,6 +10,7 @@ import {
   INTEGRATION_SOURCE_CODE_MAX,
   INTEGRATION_SOURCE_NAME_MAX,
   LINK_TODO_KINDS,
+  PER_SOURCE_JOBS,
   RUN_DETAILS_MAX_CHARS,
   integrationHealthJobsOf,
   livePollDetailsSchema,
@@ -37,7 +38,8 @@ export const SOURCE_SYSTEM = INTEGRATION_HEALTH_DEFAULT_SOURCE;
 /**
  * The `source_system` of each job's `sync_run` rows. The maintenance and rollup jobs are not tied to one source: the
  * worker writes their rows with `source_system = 'nexus'` (run-maintenance.ts writeMaintenanceRun, jobs/rollup.job.ts).
- * `bim_source_sync` writes the model source's own code (`connector.sourceSystem`, `autodesk_forma`). Every other job
+ * `bim_source_sync` writes the model source's own code (`connector.sourceSystem`: `autodesk_forma`, or `autodesk_oss`
+ * for the Forge buckets, P2-OSS; see `sourceOf`). Every other job
  * belongs to DATOMS.
  */
 const JOB_SOURCE: Partial<Record<SyncRunJob, string>> = {
@@ -45,7 +47,17 @@ const JOB_SOURCE: Partial<Record<SyncRunJob, string>> = {
   rollup: 'nexus',
   bim_source_sync: AUTODESK_SOURCE_SYSTEM,
 };
-export const sourceOf = (job: SyncRunJob): string => JOB_SOURCE[job] ?? SOURCE_SYSTEM;
+/**
+ * The `source_system` of a job's rows. A job that runs once per model source (`PER_SOURCE_JOBS`, P2-OSS) writes the
+ * code of the source it ran for: asked for a source that lists it, the rows are that source's. Otherwise the job's
+ * fixed source (`bim_source_sync` with no source named: `autodesk_forma`, as before).
+ */
+export const sourceOf = (job: SyncRunJob, owner?: string): string =>
+  owner !== undefined &&
+  PER_SOURCE_JOBS.includes(job) &&
+  integrationHealthJobsOf(owner).includes(job)
+    ? owner
+    : (JOB_SOURCE[job] ?? SOURCE_SYSTEM);
 
 /** Health answers are shared for this long (single flight). */
 export const HEALTH_TTL_MS = 20_000;
@@ -61,6 +73,8 @@ export interface RunKeyset {
 
 export interface RunFilters {
   job: SyncRunJob;
+  /** P2-OSS: the model source whose `bim_source_sync` runs are listed (`sourceOf`). */
+  sourceSystem?: string | undefined;
   status?: SyncRunStatus | undefined;
   from: Date;
   to: Date;
@@ -348,10 +362,10 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
         for (const { code } of systems.rows) {
           for (const job of integrationHealthJobsOf(code)) {
             // Only the source's own runs (review N1): a Nexus job listed with DATOMS never hides a DATOMS failure.
-            if (sourceOf(job) !== code) continue;
+            if (sourceOf(job, code) !== code) continue;
             owners.push(code);
             jobs.push(job);
-            srcs.push(sourceOf(job));
+            srcs.push(sourceOf(job, code));
           }
         }
         const newest =
@@ -399,7 +413,7 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
         const source = known.rows[0];
         if (source === undefined) return null;
         const jobs = [...integrationHealthJobsOf(sourceSystem)];
-        const sources = jobs.map(sourceOf);
+        const sources = jobs.map((job) => sourceOf(job, sourceSystem));
         const jobSources = sql`unnest(${jobs}::text[], ${sources}::text[]) AS j(job, src)`;
 
         // One statement for the per-job reads: newest run, newest ok, newest ok or partial, and the database clock.
@@ -446,7 +460,7 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
           : (
               await sql<RunRow>`
                 SELECT ${RUN_COLUMNS} FROM integration.sync_run r
-                 WHERE r.source_system = ${sourceOf('bim_source_sync')} AND r.job = 'bim_source_sync'
+                 WHERE r.source_system = ${sourceOf('bim_source_sync', sourceSystem)} AND r.job = 'bim_source_sync'
                    AND r.details ? 'notShown' AND r.started_at >= now() - interval '92 days'
                  ORDER BY r.started_at DESC, r.id DESC LIMIT 1`.execute(trx)
             ).rows[0];
@@ -621,7 +635,7 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
         SELECT ${RUN_COLUMNS},
                to_char(r.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS started_key
         FROM integration.sync_run r
-        WHERE r.source_system = ${sourceOf(filters.job)} AND r.job = ${filters.job}
+        WHERE r.source_system = ${sourceOf(filters.job, filters.sourceSystem)} AND r.job = ${filters.job}
           AND r.started_at >= ${filters.from} AND r.started_at < ${filters.to}
           ${filters.status ? sql`AND r.status = ${filters.status}` : sql``}
           ${after ? sql`AND (r.started_at, r.id) < (${after.at}::timestamptz, ${after.id}::bigint)` : sql``}

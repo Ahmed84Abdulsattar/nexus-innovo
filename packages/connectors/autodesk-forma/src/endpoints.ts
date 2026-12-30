@@ -122,7 +122,32 @@ export const autodeskUrls = {
    */
   derivativeAddress: (encodedUrn: string, derivativeUrn: string): string =>
     `${AUTODESK_API_ORIGIN}/modelderivative/v2/designdata/${seg(encodedUrn)}/manifest/${seg(derivativeUrn)}/signedcookies`,
+  /**
+   * P2-OSS: the objects of one Forge (OSS) bucket, a page of at most 100, from the key after `startAt`, only the keys
+   * that begin with `beginsWith`. "App only": a two-legged token of the application that owns the bucket, `data:read`.
+   * https://aps.autodesk.com/en/docs/data/v2/reference/http/buckets-:bucketKey-objects-GET/ (read 2026-12-30)
+   */
+  bucketObjects: (
+    bucketKey: string,
+    limit: number,
+    options: { startAt?: string; beginsWith?: string } = {},
+  ): string => {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (options.beginsWith !== undefined) query.set('beginsWith', options.beginsWith);
+    if (options.startAt !== undefined) query.set('startAt', options.startAt);
+    return `${AUTODESK_API_ORIGIN}/oss/v2/buckets/${seg(bucketKey)}/objects?${query.toString()}`;
+  },
+  /**
+   * P2-OSS: one object's sha1, size and last change. "App only", `data:read`; the dates only with `with=`. The key
+   * holds `/` (`<job number>/<building>/<file>.rvt`): `seg` encodes it, so it stays ONE path segment.
+   * https://aps.autodesk.com/en/docs/data/v2/reference/http/buckets-:bucketKey-objects-:objectKey-details-GET/
+   */
+  objectDetails: (bucketKey: string, objectKey: string): string =>
+    `${AUTODESK_API_ORIGIN}/oss/v2/buckets/${seg(bucketKey)}/objects/${seg(objectKey)}/details?with=lastModifiedDate`,
 } as const;
+
+/** The most objects one page of a bucket list gives (the reference: 1 to 100, default 10). */
+export const OSS_PAGE_LIMIT_MAX = 100;
 
 /**
  * The `urn` of the Model Derivative addresses: the file version's id, URL-safe Base64, without padding.
@@ -142,7 +167,13 @@ export type AutodeskEndpointClass =
   | 'version'
   | 'storage'
   | 'manifest'
-  | 'derivative';
+  | 'derivative'
+  /** P2-OSS: a page of a bucket's objects. */
+  | 'oss_objects'
+  /** P2-OSS: one object's details (its version). */
+  | 'oss_object'
+  /** P2-OSS: the one write-like call, the order of a conversion (`src/oss/translate-job.ts`). */
+  | 'translate_job';
 
 /**
  * AUTODESK'S limits per endpoint class, in requests per minute. Nexus uses only a share of each
@@ -164,6 +195,12 @@ export const AUTODESK_LIMITS: Readonly<Record<AutodeskEndpointClass, { perMinute
   storage: { perMinute: 60 },
   manifest: { perMinute: 60 },
   derivative: { perMinute: 60 },
+  // P2-OSS. No OSS read limit was found on a page that could be read on 2026-12-30: NEXUS'S OWN CAP (Q843).
+  oss_objects: { perMinute: 60 },
+  oss_object: { perMinute: 300 },
+  // The conversion order: 500 requests per minute, per client id and endpoint (the POST row of the table):
+  // https://aps.autodesk.com/en/docs/model-derivative/v2/developers_guide/rate-limiting/md-rate-limits/
+  translate_job: { perMinute: 500 },
 };
 
 /**
@@ -177,6 +214,8 @@ export const PER_ENDPOINT_CLASSES: ReadonlySet<AutodeskEndpointClass> = new Set(
   'folder_contents',
   'item_versions',
   'version',
+  // Model Derivative counts "for each client ID and each API endpoint" (its rate limit page, P2-OSS).
+  'translate_job',
 ]);
 
 /** Which region header a class takes; none for the token and for the hub list (no hub is known yet). */
@@ -189,6 +228,8 @@ export const REGION_HEADER_OF: Readonly<Partial<Record<AutodeskEndpointClass, st
   storage: REGION_HEADER_DATA_MANAGEMENT,
   manifest: REGION_HEADER_MODEL_DERIVATIVE,
   derivative: REGION_HEADER_MODEL_DERIVATIVE,
+  translate_job: REGION_HEADER_MODEL_DERIVATIVE,
+  // `oss_objects`, `oss_object`: the bucket pages document no region header, and a bucket is named globally.
 };
 
 /**
