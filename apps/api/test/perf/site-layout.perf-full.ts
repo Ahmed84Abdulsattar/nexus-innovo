@@ -70,6 +70,10 @@ interface Run {
   preflights: number;
   /** Answers whose bytes on the wire are more than a 304's: a body travelled. */
   bodies: number;
+  /**
+   * The status of each API answer as it came over the wire (`Network.responseReceivedExtraInfo`). Chromium reports
+   * a revalidated answer to the page, and in `responseReceived`, as its cached 200; the wire has the 304.
+   */
   statuses: number[];
 }
 
@@ -84,10 +88,9 @@ async function watch(context: BrowserContext, page: Page, profile: NetworkProfil
     uploadThroughput: (profile.uploadKbps * 1000) / 8,
   });
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: profile.cpuSlowdown });
-  const seen = new Map<
-    string,
-    { method: string; preflight: boolean; status?: number; bytes?: number }
-  >();
+  const seen = new Map<string, { method: string; preflight: boolean; bytes?: number }>();
+  // Kept apart: the extra info of an answer may arrive before or after its request is seen.
+  const wireStatus = new Map<string, number>();
   cdp.on('Network.requestWillBeSent', (e) => {
     if (!e.request.url.startsWith(api)) return;
     seen.set(e.requestId, {
@@ -95,18 +98,20 @@ async function watch(context: BrowserContext, page: Page, profile: NetworkProfil
       preflight: e.request.method === 'OPTIONS' || e.type === 'Preflight',
     });
   });
-  cdp.on('Network.responseReceived', (e) => {
-    const entry = seen.get(e.requestId);
-    if (entry) entry.status = e.response.status;
+  cdp.on('Network.responseReceivedExtraInfo', (e) => {
+    wireStatus.set(e.requestId, e.statusCode);
   });
   cdp.on('Network.loadingFinished', (e) => {
     const entry = seen.get(e.requestId);
     if (entry) entry.bytes = e.encodedDataLength;
   });
   return {
-    reset: () => seen.clear(),
+    reset: () => {
+      seen.clear();
+      wireStatus.clear();
+    },
     take: (ms: number): Run => {
-      const entries = [...seen.values()];
+      const entries = [...seen.entries()].map(([id, e]) => ({ ...e, status: wireStatus.get(id) }));
       const gets = entries.filter((e) => !e.preflight);
       return {
         ms,
@@ -240,7 +245,10 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
         ? run.bytes > FIRST_VIEW_MAX_BYTES ||
           run.apiRequests > FIRST_VIEW_MAX_API_REQUESTS ||
           run.preflights > FIRST_VIEW_MAX_PREFLIGHTS
-        : run.bodies > 0 || run.apiRequests > FIRST_VIEW_MAX_API_REQUESTS || run.preflights > 0;
+        : run.bodies > 0 ||
+          run.apiRequests > FIRST_VIEW_MAX_API_REQUESTS ||
+          run.preflights > 0 ||
+          run.statuses.some((status) => status !== 304);
 
     // A run that throws (a refused fetch) keeps its trace too.
     if (cache === 'cold') {
@@ -312,6 +320,11 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
               0,
             ),
             gated(
+              { ...base, measure: 'answers other than 304 on the wire, on a repeat (worst run)' },
+              worst((r) => r.statuses.filter((status) => status !== 304).length),
+              0,
+            ),
+            gated(
               { ...base, measure: 'preflights on a repeat (worst run)' },
               worst((r) => r.preflights),
               0,
@@ -319,7 +332,7 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
             reported({
               ...base,
               measure: 'bytes on the wire on a repeat (worst run)',
-              got: `${n(worst((r) => r.bytes))} B; statuses ${[...new Set(runs.flatMap((r) => r.statuses))].join(', ')}`,
+              got: `${n(worst((r) => r.bytes))} B; wire statuses ${[...new Set(runs.flatMap((r) => r.statuses))].join(', ')}`,
             }),
           );
         }
@@ -336,8 +349,10 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
           expect(worst((r) => r.bytes)).toBeLessThanOrEqual(FIRST_VIEW_MAX_BYTES);
           expect(worst((r) => r.apiRequests)).toBe(FIRST_VIEW_MAX_API_REQUESTS);
           expect(worst((r) => r.preflights)).toBeLessThanOrEqual(FIRST_VIEW_MAX_PREFLIGHTS);
+          expect(runs.flatMap((r) => r.statuses).every((status) => status === 200)).toBe(true);
         } else {
           expect(worst((r) => r.bodies)).toBe(0);
+          expect(runs.flatMap((r) => r.statuses).every((status) => status === 304)).toBe(true);
           expect(worst((r) => r.apiRequests)).toBe(FIRST_VIEW_MAX_API_REQUESTS);
           expect(worst((r) => r.preflights)).toBe(0);
         }
