@@ -772,7 +772,8 @@ const EVERY_REF_LOG = '--log-opts "--full-history --text --all"';
 
 /**
  * The two jobs `secrets`, as parsed: ci.yml reads the whole history of the commit under test, then the files of
- * its tree, then both again with the lockfile config (P2-SEC-b); weekly-scan.yml reads every branch and tag. Each call prints file, line and rule and never the value
+ * its tree, then both again with the lockfile config (P2-SEC-b); weekly-scan.yml reads every branch and tag, with
+ * each of the two configs (Q788). Each call prints file, line and rule and never the value
  * (--verbose --redact), is deaf to `gitleaks:allow` in a file (--ignore-gitleaks-allow) and fails on a finding.
  * Every step runs in bash (-eo pipefail). No `if`, no `continue-on-error`, no `env`, no `defaults`, no other
  * timeout. The two pins that Renovate moves (the checkout commit and the gitleaks image) are read from the files
@@ -931,6 +932,7 @@ function secretJobs(checkout, image) {
       steps: [
         checkoutStep,
         scan('Secret scan of every branch and tag (gitleaks)', DOCKER, SAFE_DIRECTORY, image, `git ${GITLEAKS_FLAGS}`, `${EVERY_REF_LOG} /repo`),
+        scan('Lockfile secret scan of every branch and tag (gitleaks)', DOCKER, SAFE_DIRECTORY, image, `git ${LOCKFILE_FLAGS}`, `${EVERY_REF_LOG} /repo`),
       ],
     },
   };
@@ -1032,8 +1034,8 @@ function checkSecretScans([ciText, weeklyText]) {
       const pinned = run.split(GITLEAKS_FLAGS).length - 1 + run.split(LOCKFILE_FLAGS).length - 1;
       assert.ok(calls > 0 && pinned === calls, `${file}: a scan without the pinned flags`);
     }
-    // One scan of the history with each config in ci.yml (P2-SEC-b: the lockfiles), one in weekly-scan.yml.
-    const configs = file === 'ci.yml' ? [GITLEAKS_FLAGS, LOCKFILE_FLAGS] : [GITLEAKS_FLAGS];
+    // One scan of the history with each config, in both files (P2-SEC-b, Q788: the lockfiles).
+    const configs = [GITLEAKS_FLAGS, LOCKFILE_FLAGS];
     for (const flags of configs) {
       const history = runs.filter((run) => run.includes(` git ${flags} `));
       assert.equal(history.length, 1, `${file}: one scan of the history with ${flags.split(' ')[1]}`);
@@ -1052,7 +1054,7 @@ function checkSecretScans([ciText, weeklyText]) {
   // Outside its job `secrets` a file runs no gitleaks and sets no log options.
   for (const [file, text, calls, logs] of [
     ['ci.yml', ciText, 7, 2],
-    ['weekly-scan.yml', weeklyText, 1, 1],
+    ['weekly-scan.yml', weeklyText, 2, 2],
   ]) {
     assert.equal(text.split('gitleaks:v').length - 1, calls, `${file}: gitleaks outside the job secrets`);
     assert.equal(text.split('--log-opts').length - 1, logs, `${file}: --log-opts outside the job secrets`);
@@ -1399,12 +1401,14 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
   const scans = ([a, b]) => checkSecretScans([a, b]);
   const inCi = (from, to, times) => () => [change(ci, from, to, times), weekly];
   const inWeekly = (from, to, times) => () => [ci, change(weekly, from, to, times)];
-  /** One change at the first or the last place of a text that ci.yml has more than once (P2-SEC-b). */
-  const atInCi = (from, to, last = false) => () => {
-    const at = last ? ci.lastIndexOf(from) : ci.indexOf(from);
-    assert.ok(at >= 0 && ci.indexOf(from) !== ci.lastIndexOf(from), `not more than once in ci.yml: ${from}`);
-    return [ci.slice(0, at) + to + ci.slice(at + from.length), weekly];
+  /** One change at the first or the last place of a text that a file has more than once (P2-SEC-b, Q788). */
+  const atIn = (text, file, from, to, last) => {
+    const at = last ? text.lastIndexOf(from) : text.indexOf(from);
+    assert.ok(at >= 0 && text.indexOf(from) !== text.lastIndexOf(from), `not more than once in ${file}: ${from}`);
+    return text.slice(0, at) + to + text.slice(at + from.length);
   };
+  const atInCi = (from, to, last = false) => () => [atIn(ci, 'ci.yml', from, to, last), weekly];
+  const atInWeekly = (from, to, last = false) => () => [ci, atIn(weekly, 'weekly-scan.yml', from, to, last)];
   const image = / (\S+gitleaks\S*) git /.exec(parseYaml(ci).jobs.secrets.steps[1].run)[1];
   const checkout = checkoutsOf(parseYaml(ci))[0].uses;
   const ciJob = `  secrets:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - uses: ${checkout}`;
@@ -1423,7 +1427,7 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'a comment line, then if: false, in ci.yml': [/ci\.yml: the job secrets has if/, inCi(canaryEnd, `${canaryEnd}  # the next job\n    if: false\n`)],
     'a comment line, then if: false, in weekly-scan.yml': [
       /weekly-scan\.yml: the job secrets has if/,
-      inWeekly(everyRef, `${everyRef}  # the next job\n    if: false\n`),
+      atInWeekly(everyRef, `${everyRef}  # the next job\n    if: false\n`, true),
     ],
     'BASH_ENV for the whole file': [/ci\.yml: a workflow-level env/, inCi(jobsKey, `\nenv:\n  BASH_ENV: ./run-first.sh\n${jobsKey}`)],
     'PATH for the whole file': [/weekly-scan\.yml: a workflow-level env/, inWeekly(jobsKey, `\nenv:\n  PATH: /tmp/bin\n${jobsKey}`)],
@@ -1435,7 +1439,8 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'timeout-minutes: 0 on a step': [/ci\.yml: a step of the job secrets has timeout-minutes/, inCi(historyStep, `${historyStep}        timeout-minutes: 0\n`)],
     'no --text in ci.yml': [/ci\.yml: the history scan without --text/, atInCi('--full-history --text HEAD', '--full-history HEAD')],
     'no --text in the lockfile scan of the history': [/ci\.yml: the history scan without --text/, atInCi('--full-history --text HEAD', '--full-history HEAD', true)],
-    'no --text in weekly-scan.yml': [/weekly-scan\.yml: the history scan without --text/, inWeekly('--full-history --text --all', '--full-history --all')],
+    'no --text in weekly-scan.yml': [/weekly-scan\.yml: the history scan without --text/, atInWeekly('--full-history --text --all', '--full-history --all')],
+    'no --text in the weekly lockfile scan': [/weekly-scan\.yml: the history scan without --text/, atInWeekly('--full-history --text --all', '--full-history --all', true)],
     'another checkout commit': [/a checkout with another SHA/, inCi(ciJob, ciJob.replace(checkout, `actions/checkout@${'d'.repeat(40)}`))],
     'the token kept by the checkout': [/persist-credentials is not false/, inWeekly('          persist-credentials: false\n      - name: Secret scan', '          persist-credentials: true\n      - name: Secret scan')],
   });
@@ -1456,7 +1461,7 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
   // A CRLF file is refused too (the repository is LF, .gitattributes `eol=lf`).
   refuses(scans, { 'ci.yml with CRLF': [/^ci\.yml: a control character or line separator$/, () => [ci.replaceAll('\n', '\r\n'), weekly]] });
   // N1: the image may move up, never below v8.30.1. N2: the concurrency of ci.yml is pinned.
-  const version = (to) => () => [change(ci, image, image.replace(/:v[\d.]+@/, `:${to}@`), 7), change(weekly, image, image.replace(/:v[\d.]+@/, `:${to}@`))];
+  const version = (to) => () => [change(ci, image, image.replace(/:v[\d.]+@/, `:${to}@`), 7), change(weekly, image, image.replace(/:v[\d.]+@/, `:${to}@`), 2)];
   for (const newer of ['v8.30.2', 'v8.31.0', 'v9.0.0']) checkSecretScans(version(newer)());
   refuses(scans, {
     'an older gitleaks': [/^ci\.yml: the gitleaks image is older than v8\.30\.1$/, version('v8.30.0')],
@@ -1471,12 +1476,14 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'ci.yml, the history, hears gitleaks:allow': [/ci\.yml: a scan without --ignore-gitleaks-allow/, inCi('git --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow', 'git --config /repo/.gitleaks.toml --verbose --redact')],
     'ci.yml, the files, hear gitleaks:allow': [/ci\.yml: a scan without --ignore-gitleaks-allow/, inCi('\n          dir --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow', '\n          dir --config /repo/.gitleaks.toml --verbose --redact')],
     'the canary hears gitleaks:allow': [/ci\.yml: a scan without --ignore-gitleaks-allow/, inCi('\n            dir --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow', '\n            dir --config /repo/.gitleaks.toml --verbose --redact')],
-    'weekly-scan.yml hears gitleaks:allow': [/weekly-scan\.yml: a scan without --ignore-gitleaks-allow/, inWeekly(' --ignore-gitleaks-allow', '')],
+    'weekly-scan.yml hears gitleaks:allow': [/weekly-scan\.yml: a scan without --ignore-gitleaks-allow/, atInWeekly(' --ignore-gitleaks-allow', '')],
+    'the weekly lockfile scan hears gitleaks:allow': [/weekly-scan\.yml: a scan without --ignore-gitleaks-allow/, atInWeekly(' --ignore-gitleaks-allow', '', true)],
     // In a folded block `#` is text, so bash would read the rest of the command as a comment.
     'the flag only in a comment': [/ci\.yml: the job secrets is not its copy/, inCi(filesEnd, filesHead + ' --exit-code 1 . # --ignore-gitleaks-allow\n')],
     'the value in the log': [/ci\.yml: a scan without --verbose --redact/, inCi('--verbose --redact ', '--verbose ', 7)],
     'the value in the log of the lockfile scan': [/ci\.yml: a scan without --verbose --redact/, atInCi('lockfiles.toml --verbose --redact ', 'lockfiles.toml --verbose ')],
-    'every branch becomes one': [/weekly-scan\.yml: the log options of the history scan/, inWeekly('--full-history --text --all', '--full-history --text HEAD')],
+    'every branch becomes one': [/weekly-scan\.yml: the log options of the history scan/, atInWeekly('--full-history --text --all', '--full-history --text HEAD')],
+    'every branch becomes one for the lockfiles': [/weekly-scan\.yml: the log options of the history scan/, atInWeekly('--full-history --text --all', '--full-history --text HEAD', true)],
     'a finding that does not fail': [/ci\.yml: a scan without the pinned flags/, inCi(filesEnd, filesHead + ' --exit-code 0 .\n')],
     'a third call outside the job': [
       /weekly-scan\.yml: gitleaks outside the job secrets/,
@@ -1494,7 +1501,8 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
       atInCi('--workdir /repo\n          zricethezav', '--workdir /repo --volume "$HOME:/home:ro"\n          zricethezav'),
     ],
     'a pipe behind the call': [/ci\.yml: the job secrets is not its copy/, inCi(filesEnd, filesHead + ' --exit-code 1 . | cat\n')],
-    'a pipe behind the weekly call': [/weekly-scan\.yml: the job secrets is not its copy/, inWeekly(everyRef, `${EVERY_REF_LOG} /repo | cat\n`)],
+    'a pipe behind the weekly call': [/weekly-scan\.yml: the job secrets is not its copy/, atInWeekly(everyRef, `${EVERY_REF_LOG} /repo | cat\n`)],
+    'a pipe behind the weekly lockfile call': [/weekly-scan\.yml: the job secrets is not its copy/, atInWeekly(everyRef, `${EVERY_REF_LOG} /repo | cat\n`, true)],
     'a step that is skipped': [/ci\.yml: a step of the job secrets has if/, inCi(historyStep, `${historyStep}        if: ${'$'}{{ github.event_name == 'push' }}\n`)],
     'the weekly step is skipped': [/weekly-scan\.yml: a step of the job secrets has if/, inWeekly(weeklyStep, `${weeklyStep}        if: false\n`)],
     'the job of ci.yml is skipped': [/ci\.yml: the job secrets has if/, inCi(ciJob, ciJob.replace('    runs-on:', "    if: github.event_name == 'push'\n    runs-on:"))],
@@ -1509,13 +1517,15 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'a step before the scan': [/ci\.yml: the job secrets is not its copy/, inCi(historyStep, `      - run: rm -f .gitleaks.toml\n${historyStep}`)],
     'a shallow checkout': [/weekly-scan\.yml: the job secrets is not its copy/, inWeekly('          fetch-depth: 0\n', '          fetch-depth: 1\n')],
     'another image': [/ci\.yml: no pinned gitleaks image/, inCi(image, image.replace('zricethezav', 'someone'), 7)],
-    'another image in one call': [/weekly-scan\.yml: the job secrets is not its copy/, inWeekly(image, image.replace(/@sha256:\w+/, `@sha256:${'e'.repeat(64)}`))],
+    'another image in one call': [/weekly-scan\.yml: the job secrets is not its copy/, atInWeekly(image, image.replace(/@sha256:\w+/, `@sha256:${'e'.repeat(64)}`))],
+    'another image in the weekly lockfile call': [/weekly-scan\.yml: the job secrets is not its copy/, atInWeekly(image, image.replace(/@sha256:\w+/, `@sha256:${'e'.repeat(64)}`), true)],
     'a merge key in the job': [/ci\.yml: the job secrets is not its copy/, inCi(ciJob, ciJob.replace('    steps:', '    <<: { if: false }\n    steps:'))],
     'a key twice': [/ci\.yml does not parse/, inCi(ciJob, ciJob.replace('    steps:', '    timeout-minutes: 0\n    steps:'))],
     'another trigger': [/ci\.yml: the top-level on/, inCi('  pull_request:\n', "  pull_request:\n    paths-ignore: ['docs/**']\n")],
     // Review M2: what lets a file, an old list or a size decide what is read.
     'an ignore file by its path': [/ci\.yml: a refused flag/, inCi(filesEnd, filesHead + ' --exit-code 1 --gitleaks-ignore-path /repo/docs .\n')],
-    'an ignore file, short form': [/weekly-scan\.yml: a refused flag/, inWeekly(`--exit-code 1\n          ${everyRef}`, `--exit-code 1 -i /repo/docs\n          ${everyRef}`)],
+    'an ignore file, short form': [/weekly-scan\.yml: a refused flag/, atInWeekly(`--exit-code 1\n          ${everyRef}`, `--exit-code 1 -i /repo/docs\n          ${everyRef}`)],
+    'an ignore file for the weekly lockfile scan': [/weekly-scan\.yml: a refused flag/, atInWeekly(`--exit-code 1\n          ${everyRef}`, `--exit-code 1 -i /repo/docs\n          ${everyRef}`, true)],
     'a baseline': [/ci\.yml: a refused flag/, inCi(filesEnd, filesHead + ' --exit-code 1 --baseline-path /repo/known.json .\n')],
     'a baseline, short form': [/ci\.yml: a refused flag/, inCi(filesEnd, filesHead + ' --exit-code 1 -b /repo/known.json .\n')],
   });
@@ -1565,7 +1575,7 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'the canary skipped': [/ci\.yml: a step of the job secrets has if/, inCi(`      - name: ${CANARY_STEP}\n`, `      - name: ${CANARY_STEP}\n        if: false\n`)],
     'a planted value written out': [/ci\.yml: the job secrets is not its copy/, inCi('"$n" "$(made_up)"\n          done > "$canary/apps/api/test/config.test.ts"', '"$n" "made-up-value"\n          done > "$canary/apps/api/test/config.test.ts"')],
     'a checksum with its slashes, so that it is no finding without the allow-list': [/ci\.yml: the job secrets is not its copy/, inCi("| tr '/' 'A'; }", '; }')],
-    'large files skipped': [/weekly-scan\.yml: a refused flag/, inWeekly(`--exit-code 1\n          ${everyRef}`, `--exit-code 1 --max-target-megabytes 1\n          ${everyRef}`)],
+    'large files skipped': [/weekly-scan\.yml: a refused flag/, atInWeekly(`--exit-code 1\n          ${everyRef}`, `--exit-code 1 --max-target-megabytes 1\n          ${everyRef}`)],
   });
 
   // P2-SEC-b (Q790): the lockfile scans of ci.yml. Each case changes one thing of the real file.
@@ -1591,6 +1601,34 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'a baseline for the lockfiles': [/ci\.yml: a refused flag/, inCi(lockFilesEnd, lockFilesEnd.replace(' .\n', ' --baseline-path /repo/known.json .\n'))],
     'the lockfile scan with network': [/ci\.yml: the job secrets is not its copy/, () => [change(ci, stepOf(lockFilesStep), stepOf(lockFilesStep).replace('--network none ', '')), weekly]],
   });
+
+  // Q788: the lockfile scan of every branch and tag in weekly-scan.yml, the last step of its job secrets.
+  const weeklyLockStep = '      - name: Lockfile secret scan of every branch and tag (gitleaks)\n';
+  const weeklyLockComment = "      # P2-SEC-b (Q788, Q790): the lockfiles of every branch and tag, which the step above never reads (gitleaks'\n";
+  const weeklyLock = weekly.slice(weekly.indexOf(weeklyLockStep), weekly.indexOf('\n\n', weekly.indexOf(weeklyLockStep)) + 1);
+  assert.ok(weeklyLock.startsWith(weeklyLockStep) && weeklyLock.endsWith(everyRef), 'the lockfile step of weekly-scan.yml');
+  const inWeeklyLock = (from, to) => () => [ci, change(weekly, weeklyLock, change(weeklyLock, from, to))];
+  refuses(scans, {
+    'no weekly lockfile scan': [/weekly-scan\.yml: one scan of the history with \/repo\/\.gitleaks-lockfiles\.toml/, inWeekly(weeklyLock, '')],
+    'the weekly lockfile scan with the main config': [
+      /weekly-scan\.yml: one scan of the history with/,
+      inWeeklyLock(`git --config /repo/${LOCKFILE_CONFIG_FILE} `, 'git --config /repo/.gitleaks.toml '),
+    ],
+    'the weekly lockfile scan before the other': [
+      /weekly-scan\.yml: the job secrets is not its copy/,
+      () => [ci, change(change(weekly, weeklyLock, ''), weeklyStep, weeklyLock + weeklyStep)],
+    ],
+    'the weekly lockfile scan skipped': [/weekly-scan\.yml: a step of the job secrets has if/, inWeeklyLock(weeklyLockStep, `${weeklyLockStep}        if: false\n`)],
+    'the weekly lockfile scan on the daily schedule only': [
+      /weekly-scan\.yml: a step of the job secrets has if/,
+      inWeeklyLock(weeklyLockStep, `${weeklyLockStep}        if: \${{ github.event.schedule == '47 2 * * *' }}\n`),
+    ],
+    'the weekly lockfile scan may fail': [/weekly-scan\.yml: a step of the job secrets has continue-on-error/, inWeeklyLock(weeklyLockStep, `${weeklyLockStep}        continue-on-error: true\n`)],
+    'the weekly lockfile scan with network': [/weekly-scan\.yml: the job secrets is not its copy/, inWeeklyLock('--network none ', '')],
+    'the weekly lockfile scan without its value hidden': [/weekly-scan\.yml: a scan without --verbose --redact/, inWeeklyLock('--verbose --redact ', '--verbose ')],
+    'a weekly lockfile finding that does not fail': [/weekly-scan\.yml: a scan without the pinned flags/, inWeeklyLock('--exit-code 1', '--exit-code 0')],
+  });
+  assert.ok(weekly.includes(weeklyLockComment), 'the comment of the weekly lockfile step');
 
   // .gitleaksignore and .gitattributes.
   checkNoIgnoreFile(['.gitleaks.toml', 'docs/.gitleaks.md', 'apps/web/gitleaksignore.ts']);

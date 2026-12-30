@@ -1,6 +1,7 @@
 # Secret scan of the lockfiles (P2-SEC-b, Q790, Q792), with the same pinned gitleaks image as .gitleaks.toml:
-# the job `secrets` of .github/workflows/ci.yml reads, with this file, the history of the commit under test and
-# the files of its tree, after the scans with .gitleaks.toml.
+#   - the job `secrets` of .github/workflows/ci.yml reads, with this file, the history of the commit under test
+#     and the files of its tree, after the scans with .gitleaks.toml;
+#   - the job `secrets` of .github/workflows/weekly-scan.yml reads every branch and tag with it (Q788).
 #
 # Why a file of its own: .gitleaks.toml takes in gitleaks' own default config (`useDefault = true`), and that
 # config's global allow-list skips every pnpm-lock.yaml. So no rule ever reads a lockfile there, and its lockfile
