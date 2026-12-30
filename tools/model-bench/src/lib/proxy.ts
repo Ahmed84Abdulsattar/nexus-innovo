@@ -1,5 +1,5 @@
 import { createServer, request as httpRequest, type Server } from 'node:http';
-import { connect, type Socket } from 'node:net';
+import { connect, isIP, type Socket } from 'node:net';
 import { Transform, type TransformCallback } from 'node:stream';
 
 /**
@@ -46,10 +46,13 @@ export interface ProxyOptions {
   originRttMs?: number;
 }
 
-/** A host of this machine: the bench's own server, which stands in for Nexus. */
+/**
+ * A host of this machine: the bench's own server, which stands in for Nexus. Only `localhost`, `::1`, or an IPv4
+ * literal in 127/8: a NAME that starts with `127.` (`127.attacker.example`) is somebody else's host (P2-SEC).
+ */
 export function isLocalHost(host: string): boolean {
   const name = host.replace(/^\[|\]$/g, '').toLowerCase();
-  return name === 'localhost' || name === '::1' || /^127\./.test(name);
+  return name === 'localhost' || name === '::1' || (isIP(name) === 4 && name.startsWith('127.'));
 }
 
 /**

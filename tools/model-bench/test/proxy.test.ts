@@ -158,6 +158,11 @@ describe('the proxy every measurement run goes through', () => {
       'cdn.derivative.autodesk.com',
       '10.0.0.1',
       'localhost.example',
+      // A name, not an address: it only starts like one (P2-SEC re-check).
+      '127.attacker.example',
+      '127.0.0.1.attacker.example',
+      '127.0.0',
+      '127',
     ])
       expect(isLocalHost(host), host).toBe(false);
   });
@@ -242,6 +247,8 @@ describe('where the proxy may connect (P2-SEC item 9)', () => {
       ['10.0.0.1', 443],
       ['169.254.169.254', 443],
       ['[fe80::1]', 443],
+      ['127.attacker.example', 443],
+      ['127.attacker.example', 8080],
       ['localhost', 0],
       ['localhost', 70_000],
     ];
