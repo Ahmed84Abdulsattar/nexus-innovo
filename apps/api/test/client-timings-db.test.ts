@@ -7,7 +7,7 @@ import {
 } from '@nexus/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CLIENT_TIMING_METRIC } from '../src/modules/client-timings/client-timings.sink.js';
-import { parseAlerts, readAlertsBicep } from './helpers/alert-texts.js';
+import { alertHits, parseAlerts, readAlertsBicep } from './helpers/alert-texts.js';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
 
 /**
@@ -23,7 +23,8 @@ const URL = '/v1/client-timings';
  * parser, its refusal of any form it does not handle, and the checks that need no database (no free field can hold
  * a text, the widest line holds none) are in `client-timings-unit.test.ts` (P2-26). Here: a mark carrying one is a 422.
  */
-const ALERT_TEXTS = parseAlerts(readAlertsBicep()).texts;
+const ALERTS = parseAlerts(readAlertsBicep());
+const ALERT_TEXTS = ALERTS.texts;
 
 const mark = (
   over: Partial<Record<keyof ClientTimingMark, unknown>> = {},
@@ -134,7 +135,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('POST /v1/client-timings (P2
     expect(text).not.toContain('c0ffee00-1111-4222-8333-444455556666');
     // And no metric line written holds a text an alert searches for.
     for (const line of written.filter((l) => l.includes(CLIENT_TIMING_METRIC))) {
-      expect(alertHits(line), line).toEqual([]);
+      expect(alertHits(ALERTS, line), line).toEqual([]);
     }
   });
 
