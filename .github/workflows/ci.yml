@@ -125,6 +125,12 @@ jobs:
           pg_dump --version
           pnpm db:check
       - run: pnpm build
+      # P2-KEYS-CHECK (Q775, Q810): `pnpm keys:check` against a mocked fetch on every path (a key that works, a wrong
+      # key, a missing scope or variable, a network error, the call caps, no value in the output). It runs the code
+      # of the two source packages, so it comes after the build (its own build step is then a turbo cache hit).
+      # No secret, no network, no database. A few seconds.
+      - name: Key checks (unit tests)
+        run: pnpm keys:test
       # S1-03: the committed OpenAPI spec and the web client types must match the code.
       - name: OpenAPI and generated client are up to date
         run: |

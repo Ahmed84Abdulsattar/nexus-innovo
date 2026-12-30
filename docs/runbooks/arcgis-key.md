@@ -71,6 +71,7 @@ The deploy job must build the web app with `pnpm --filter @nexus/web build`. Tha
 
 ## 8. Check it works
 
+- **Run `pnpm keys:check arcgis` first**, with the key in your git-ignored `.env` (`runbook.md` section 12b): its format, then one style read of the 2D basemap with the Referer of the web app. A developer key restricted to `http://localhost:5173/*` passes it; an environment key passes it only with that environment's origin first in `CORS_ALLOWED_ORIGINS`.
 - `GET /v1/config` as a signed-in user returns a non-empty `arcgis.apiKey` (do not paste the value anywhere).
 - The Portfolio and project maps draw basemap tiles. In 3D, the elevation and buildings load.
 - With `arcgisKeyConfigured = false` (no `ARCGIS_API_KEY`), the map shows "Map key not configured" and the project list still works. Do not delete the secret itself: the deployment needs it for the role assignment.
