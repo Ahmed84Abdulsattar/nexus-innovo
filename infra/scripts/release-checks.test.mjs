@@ -523,6 +523,12 @@ const JWT = ['^eyJhbGciOiJSUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', '(?:c2lnbmF
 const exact = (path) => `^${path.replaceAll('.', String.raw`\.`)}$`;
 /** The login of the throw-away CI database, as the whole line `NAME: address` and nothing else on it. */
 const CI_DATABASE_LINE = String.raw`^\s+[A-Z_]+: postgres://postgres:p{1}ostgres@localhost:5432/\w+\s*$`;
+/** The two lockfiles: the product's and the model bench's (its checksums are allowed by line, P2-SEC). */
+const LOCKFILES = ['pnpm-lock.yaml', 'tools/model-bench/pnpm-lock.yaml'];
+/** A lockfile line that is a package checksum and nothing else (P2-SEC). */
+const INTEGRITY_LINE = String.raw`^\s+resolution: \{integrity: sha512-[A-Za-z0-9+/]{86}==\}\s*$`;
+/** Every made-up password of the 13 database-address test files, now and in their history (P2-SEC). */
+const DATABASE_TEST_PASSWORDS = ['hunter2', 'secret', 'made-up-value', 'pw2', 'plain-key', '5432'];
 /** An allow-list by value: one rule, its exact files AND its exact made-up values. */
 const valueList = (description, rule, paths, regexes) => ({
   description,
@@ -600,7 +606,14 @@ const GITLEAKS_CONFIG = {
       secretGroup: 1,
       entropy: 3.5,
       keywords: ['bearer'],
-      allowlists: [{ description: 'A made-up token in one API test', paths: [exact('apps/api/test/qa-di-03-create.test.ts')] }],
+      allowlists: [
+        {
+          description: 'A made-up token in one API test',
+          condition: 'AND',
+          paths: [exact('apps/api/test/qa-di-03-create.test.ts')],
+          regexes: [String.raw`^eyJhbGciOiJub25lIn0\.eyJzdWIiOiJ4In0\.$`],
+        },
+      ],
     },
     {
       id: 'nexus-high-entropy-key',
@@ -610,12 +623,17 @@ const GITLEAKS_CONFIG = {
       entropy: 4.5,
       allowlists: [
         {
-          description: 'Package checksums of the two lockfiles (the product and the model bench), and a made-up id in one API test',
-          paths: [
-            exact('pnpm-lock.yaml'),
-            exact('tools/model-bench/pnpm-lock.yaml'),
-            exact('apps/api/test/qa-di-02-data-issue-db.test.ts'),
-          ],
+          description: 'Package checksums of the two lockfiles (the product and the model bench): the whole integrity line',
+          condition: 'AND',
+          paths: LOCKFILES.map(exact),
+          regexTarget: 'line',
+          regexes: [INTEGRITY_LINE],
+        },
+        {
+          description: 'A made-up character set in one API test',
+          condition: 'AND',
+          paths: [exact('apps/api/test/qa-di-02-data-issue-db.test.ts')],
+          regexes: ['^abcdefghijklmnopqrstuvwxyz(?:)0123456789$'],
         },
       ],
     },
@@ -628,6 +646,7 @@ const GITLEAKS_CONFIG = {
       allowlists: [
         {
           description: 'Made-up passwords in these test files, which check that a password is never logged',
+          condition: 'AND',
           paths: [
             'apps/api/test/audit-db.test.ts',
             'apps/api/test/audit-sanitize.test.ts',
@@ -643,6 +662,7 @@ const GITLEAKS_CONFIG = {
             'db/test/urls.test.ts',
             'infra/scripts/release.test.mjs',
           ].map(exact),
+          regexes: DATABASE_TEST_PASSWORDS.map((password) => `^${password}$`),
         },
         {
           description: 'A made-up test password in one commit of db/test/entra-url-cases.json, since replaced by <password>',
@@ -1143,10 +1163,15 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'a quoted setting': [TEXT, edit(bearer, `${bearer}"path" = '''^docs/'''\n`)],
     'a dotted setting': [TEXT, edit(bearer, `${bearer}allow.path = '''^docs/'''\n`)],
     'a setting of a rule lost': [DATA, edit('secretGroup = 1\nentropy = 3.5\n', 'entropy = 3.5\n')],
-    'a list of a rule with texts too': [
+    'a list of a rule with any text': [
       DATA,
-      edit('  description = "A made-up token in one API test"\n', "  description = \"A made-up token in one API test\"\n  regexes = ['''.''']\n"),
+      edit("  regexes = ['''^eyJhbGciOiJub25lIn0\\.eyJzdWIiOiJ4In0\\.$''']\n", "  regexes = ['''.''']\n"),
     ],
+    'a list of a rule without its texts': [DATA, edit("  regexes = ['''^eyJhbGciOiJub25lIn0\\.eyJzdWIiOiJ4In0\\.$''']\n", '')],
+    // P2-SEC: the lockfiles by their integrity line only, the database tests by their passwords only.
+    'the lockfiles whole again': [DATA, edit('  regexTarget = "line"\n  regexes = [\'\'\'^\\s+resolution:', '  regexes = [\'\'\'^\\s+resolution:')],
+    'any integrity line': [DATA, edit('sha512-[A-Za-z0-9+/]{86}==', 'sha512-.*')],
+    'a database password more': [DATA, edit("    '''^5432$''',\n", "    '''^5432$''',\n    '''^.*$''',\n")],
     'a title that is a table': [DATA, edit('title = "Nexus secret scan"\n', 'title = "Nexus secret scan"\nallow = 1\n')],
   });
   // Review L2: the login of the CI database is allowed as a whole line of ci.yml, and of no other file.
@@ -1383,7 +1408,7 @@ test('L5, M1: the Nexus secret rules pass on every tracked file, and the allow-l
     ['TEST_DATABASE_ADMIN_URL', 'DATABASE_ADMIN_URL', 'TEST_DATABASE_ADMIN_URL'],
   );
   const stand = rules.find((r) => r.id === 'nexus-database-url-password');
-  assert.equal(stand.allow.find((a) => a.regexes.length > 0).target, 'line');
+  assert.equal(stand.allow.find((a) => a.paths.some((path) => path.test('.github/workflows/ci.yml'))).target, 'line');
   for (const line of login) {
     assert.match(line, stand.regex);
     assert.deepEqual(findings('.github/workflows/ci.yml', line), []);
@@ -1473,4 +1498,128 @@ test('P2-36a review L4: perf.yml runs by hand or by the label perf-full only, re
   same(checkoutsOf(perf).map((s) => s.uses), [checkoutsOf(ci)[0].uses], 'perf.yml: one checkout, the pinned one');
   // perf:full is no longer a job of ci.yml, so a perf run does not run the whole suite again.
   assert.equal(ci.jobs['perf-full'], undefined, 'ci.yml: no perf-full job');
+});
+
+test('P2-SEC: the narrowed allow-lists allow their made-up values only, not their whole files', () => {
+  const { findings } = nexusSecretRules();
+  // Put together here, so that this file holds no long text and no address with a password itself.
+  const token = ['aB3dE5fG7hJ9kL1m', 'N2pQ4rS6tU8vW0xYz'].join('');
+  // A checksum as a lockfile writes it: base64 of 64 bytes, 88 characters with `==`.
+  const sum = createHash('sha512').update('nexus').digest('base64');
+  assert.match(sum, /^[A-Za-z0-9+/]{86}==$/);
+  // The lockfiles: the integrity line, and only it.
+  for (const lock of LOCKFILES) {
+    assert.deepEqual(findings(lock, `    resolution: {integrity: sha512-${sum}}`), [], lock);
+    assert.deepEqual(findings(lock, `    resolution: {tarball: https://registry.example/x.tgz?token=${token}}`), ['nexus-high-entropy-key'], lock);
+    assert.deepEqual(findings(lock, `    resolution: {integrity: sha512-${sum}} ${token}`), ['nexus-high-entropy-key'], lock);
+    assert.deepEqual(findings(lock, `    resolution: {integrity: sha512-${token}}`), ['nexus-high-entropy-key'], lock);
+  }
+  // One API test: the character set, not another long text.
+  const charset = ['abcdefghijklmnopqrstuvwxyz', '0123456789'].join('');
+  assert.deepEqual(findings('apps/api/test/qa-di-02-data-issue-db.test.ts', `  ...'${charset} .,-',`), []);
+  assert.deepEqual(findings('apps/api/test/qa-di-02-data-issue-db.test.ts', `const key = '${token}';`), ['nexus-high-entropy-key']);
+  // The bearer test: its one made-up token (a JWT with no signature), not another.
+  const jwt = ['eyJhbGciOiJub25lIn0', 'eyJzdWIiOiJ4In0', ''].join('.');
+  const bearer = (value) => `        headers: { authorization: 'Bearer ${value}' },`;
+  assert.deepEqual(findings('apps/api/test/qa-di-03-create.test.ts', bearer(jwt)), []);
+  // A long token is also a long random text: both rules find it.
+  assert.deepEqual(findings('apps/api/test/qa-di-03-create.test.ts', bearer(token)).sort(), ['nexus-bearer-token', 'nexus-high-entropy-key']);
+  assert.deepEqual(findings('apps/api/test/qa-di-04.test.ts', bearer(jwt)), ['nexus-bearer-token']);
+  // The database tests: their made-up passwords, not another one.
+  const address = (password) => `const url = '${['postgres://nexus', password].join(':')}@localhost:5432/nexus';`;
+  for (const password of DATABASE_TEST_PASSWORDS) {
+    assert.deepEqual(findings('apps/api/test/config.test.ts', address(password)), [], password);
+    assert.deepEqual(findings('apps/api/src/config/env.ts', address(password)), ['nexus-database-url-password'], password);
+  }
+  for (const password of ['hunter3', 'secret-2', 'made-up-value2', 'pw3']) {
+    assert.deepEqual(findings('apps/api/test/config.test.ts', address(password)), ['nexus-database-url-password'], password);
+  }
+});
+
+/*
+ * P2-SEC: a workflow that a pull request starts never names a secret. A pull request runs the code of its branch,
+ * so a secret within its reach could be read by that code. GitHub gives no secret to a pull request from a fork,
+ * but a branch of this repository gets them all; this test keeps them out of every such workflow, and of every
+ * workflow of this repository that one of them calls. None names `secrets.GITHUB_TOKEN` today, so none is allowed:
+ * a job that needs the token uses `github.token` and its `permissions`.
+ */
+const PULL_REQUEST_EVENTS = new Set(['pull_request', 'pull_request_target']);
+/** The workflows that a pull request starts today. A new one is checked as well; this list says which they are. */
+const PULL_REQUEST_WORKFLOWS = ['ci.yml', 'e2e.yml', 'model-bench.yml', 'perf.yml'];
+const eventsOf = (on) => (typeof on === 'string' ? [on] : Array.isArray(on) ? on : Object.keys(on ?? {}));
+/** Every key and every text of parsed data (comments are gone, so a comment that says `secrets.` is no use). */
+function textsOf(value) {
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.flatMap(textsOf);
+  if (value !== null && typeof value === 'object') return Object.entries(value).flatMap(([key, inner]) => [key, ...textsOf(inner)]);
+  return [];
+}
+// `secrets.X`, `secrets['X']`, `toJSON(secrets)` or `secrets` anywhere in a `${{ }}`; not `needs.secrets.result`
+// (the job `secrets` of ci.yml) and not the word in a script.
+const SECRET_USE = /(?<![\w.-])secrets\s*[.[]|\(\s*secrets\s*\)|\$\{\{[^}]*(?<![\w.-])secrets(?![\w-])/i;
+const LOCAL_WORKFLOW = /^\.\/\.github\/workflows\/([^/@]+)$/;
+
+/** `workflows`: the file name of each workflow and its text. */
+function checkPullRequestSecrets(workflows) {
+  const parsed = Object.fromEntries(Object.entries(workflows).map(([file, text]) => [file, parseWorkflow(text, file)]));
+  const reached = Object.keys(parsed).filter((file) => eventsOf(parsed[file].on).some((event) => PULL_REQUEST_EVENTS.has(event)));
+  assert.ok(reached.length > 0, 'no workflow that a pull request starts');
+  for (let i = 0; i < reached.length; i += 1) {
+    const file = reached[i];
+    for (const [name, job] of Object.entries(parsed[file].jobs ?? {})) {
+      // `secrets: inherit` or a list of secrets handed to a called workflow.
+      assert.equal(job?.secrets, undefined, `${file}: a pull request starts it, and its job ${name} hands secrets on`);
+      const called = typeof job?.uses === 'string' ? LOCAL_WORKFLOW.exec(job.uses)?.[1] : undefined;
+      if (called !== undefined && !reached.includes(called)) {
+        assert.ok(parsed[called], `${file}: its job ${name} calls ${called}, which is not read`);
+        reached.push(called);
+      }
+    }
+    const named = textsOf(parsed[file]).filter((text) => SECRET_USE.test(text));
+    assert.equal(named.length, 0, `${file}: a pull request starts it, and it names a secret`);
+  }
+  return reached;
+}
+
+test('P2-SEC: no workflow that a pull request starts names a secret', () => {
+  const folder = new URL('../../.github/workflows/', import.meta.url);
+  const workflows = Object.fromEntries(
+    readdirSync(folder)
+      .filter((file) => /\.ya?ml$/.test(file))
+      .map((file) => [file, readFileSync(new URL(file, folder), 'utf8')]),
+  );
+  same(checkPullRequestSecrets(workflows).sort(), PULL_REQUEST_WORKFLOWS, 'the pull request workflows');
+
+  const e2e = workflows['e2e.yml'];
+  const step = '      - name: x\n        run: echo';
+  const withStep = (text) => ({ ...workflows, 'e2e.yml': change(e2e, '\njobs:\n', `\njobs:\n  extra:\n    runs-on: ubuntu-latest\n    steps:\n${step}\n${text}`) });
+  const SECRET = /^e2e\.yml: a pull request starts it, and it names a secret/;
+  refuses(checkPullRequestSecrets, {
+    'a secret in an env': [SECRET, () => withStep('        env:\n          KEY: ${{ secrets.DATOMS_TOKEN }}\n')],
+    'a secret by index': [SECRET, () => withStep("        env:\n          KEY: ${{ secrets['DATOMS_TOKEN'] }}\n")],
+    'every secret as JSON': [SECRET, () => withStep('        env:\n          ALL: ${{ toJSON(secrets) }}\n')],
+    'the GitHub token as a secret': [SECRET, () => withStep('        env:\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n')],
+    'a secret in a condition': [SECRET, () => withStep("        if: secrets.DATOMS_TOKEN != ''\n")],
+    'a secret in a script': [SECRET, () => withStep('      - run: echo "${{ secrets.X }}"\n')],
+    'secrets handed on': [
+      /^e2e\.yml: a pull request starts it, and its job call hands secrets on/,
+      () => ({ ...workflows, 'e2e.yml': change(e2e, '\njobs:\n', '\njobs:\n  call:\n    uses: ./.github/workflows/build-web.yml\n    secrets: inherit\n') }),
+    ],
+    'a secret in a called workflow': [
+      /^build-web\.yml: a pull request starts it, and it names a secret/,
+      () => ({
+        ...workflows,
+        'e2e.yml': change(e2e, '\njobs:\n', '\njobs:\n  call:\n    uses: ./.github/workflows/build-web.yml\n'),
+        'build-web.yml': change(workflows['build-web.yml'], '\njobs:\n', '\njobs:\n  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${{ secrets.X }}\n'),
+      }),
+    ],
+  });
+  // Started by a pull request in any of the three forms of `on`.
+  for (const on of ['on: pull_request_target', 'on: [push, pull_request]', 'on:\n  pull_request_target:\n    types: [opened]']) {
+    const text = `name: x\n${on}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \${{ secrets.X }}\n`;
+    assert.throws(() => checkPullRequestSecrets({ 'x.yml': text }), /x\.yml: a pull request starts it, and it names a secret/, on);
+  }
+  // The job `secrets` of ci.yml, the word in a script and `github.token` are not secrets.
+  const fine = 'name: x\non: pull_request\njobs:\n  secrets:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo "no secrets here"\n        env:\n          GH_TOKEN: ${{ github.token }}\n  next:\n    needs: secrets\n    if: needs.secrets.result == \'success\'\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${{ needs.secrets.outputs.x }}\n';
+  same(checkPullRequestSecrets({ 'x.yml': fine }), ['x.yml'], 'a workflow with no secret');
 });
