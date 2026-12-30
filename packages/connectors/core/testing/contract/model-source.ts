@@ -121,28 +121,41 @@ function pageViolations(
 
 export function modelProjectPagesViolations(pages: readonly SourceModelProjectPage[]): string[] {
   const out = pageViolations(pages, MODEL_PROJECT_PAGE_KEYS);
-  // The hubs that were not read (P2-50c): on the last page only, each with an id and a fixed reason, never empty, and
-  // a list with one is not complete.
+  // The hubs that were not read (P2-50c): on the last page only, an array that is never empty, each entry an object
+  // with an id and a fixed reason, each id once; a list with one is not complete, and lists no project of that hub.
+  // A malformed value is a violation, never a TypeError (review N4).
+  const unreadHubs = new Set<string>();
   pages.forEach((page, index) => {
-    const hubs = page.hubsNotRead;
+    const hubs: unknown = page.hubsNotRead;
     if (hubs === undefined) return;
     if (index !== pages.length - 1) out.push(`page ${index}: hubsNotRead before the last page`);
-    if (!Array.isArray(hubs) || hubs.length === 0) {
+    if (!Array.isArray(hubs)) {
+      out.push(`page ${index}: hubsNotRead is not an array`);
+      return;
+    }
+    if (hubs.length === 0) {
       out.push(`page ${index}: hubsNotRead is empty (leave it out)`);
       return;
     }
     if (page.complete) out.push(`page ${index}: complete although a hub was not read`);
-    const hubIds = new Set<string>();
-    for (const hub of hubs) {
+    (hubs as unknown[]).forEach((entry, at) => {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        out.push(`page ${index}: hubsNotRead[${at}] is not an object`);
+        return;
+      }
+      const hub = entry as Partial<Record<keyof SourceModelHubNotRead, unknown>>;
       const where = `hub not read ${String(hub.externalId)}`;
       const extra = extraKeys(hub, MODEL_HUB_NOT_READ_KEYS);
       if (extra.length > 0) out.push(`${where}: unknown keys ${extra.join(', ')}`);
-      if (!isText(hub.externalId)) out.push(`${where}: externalId is empty`);
-      if (hubIds.has(hub.externalId)) out.push(`${where}: listed twice`);
-      hubIds.add(hub.externalId);
+      if (!isText(hub.externalId)) {
+        out.push(`${where}: externalId is empty`);
+      } else {
+        if (unreadHubs.has(hub.externalId)) out.push(`${where}: listed twice`);
+        unreadHubs.add(hub.externalId);
+      }
       if (hub.name !== undefined && !isText(hub.name)) out.push(`${where}: name is empty`);
       if (hub.reason !== 'region_unknown') out.push(`${where}: reason ${String(hub.reason)}`);
-    }
+    });
   });
   const seen = new Set<string>();
   for (const project of pages.flatMap((p) => p.projects)) {
@@ -153,6 +166,8 @@ export function modelProjectPagesViolations(pages: readonly SourceModelProjectPa
     if (seen.has(project.externalId)) out.push(`${where}: listed twice`);
     seen.add(project.externalId);
     if (!isText(project.hubExternalId)) out.push(`${where}: hubExternalId is empty`);
+    else if (unreadHubs.has(project.hubExternalId))
+      out.push(`${where}: listed, although its hub ${project.hubExternalId} was not read`);
     if (!isText(project.name)) out.push(`${where}: name is empty`);
     for (const key of ['hubName', 'region'] as const) {
       if (project[key] !== undefined && !isText(project[key]))

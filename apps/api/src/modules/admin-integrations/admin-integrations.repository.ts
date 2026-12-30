@@ -6,6 +6,7 @@ import {
   BUDGET_WINDOWS,
   HEALTH_NOT_SHOWN_DETAILS_MAX_CHARS,
   INTEGRATION_HEALTH_DEFAULT_SOURCE,
+  INTEGRATION_SOURCE_CODE_MAX,
   INTEGRATION_SOURCE_NAME_MAX,
   LINK_TODO_KINDS,
   RUN_DETAILS_MAX_CHARS,
@@ -304,7 +305,8 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
 
   /**
    * The source list (P2-50c, Q691): two statements in one read-only transaction. The sources table holds a handful
-   * of rows; the newest run is one index probe per (source, job) pair of `INTEGRATION_HEALTH_JOBS`
+   * of rows (codes of at most 60 characters, as health takes them: review N2); the newest run is one index probe per
+   * (source, own job) pair of `INTEGRATION_HEALTH_JOBS`
    * (`sync_run_job_time_idx`), the same probe as the health answer's `lastRun`. Not cached: it is that small.
    */
   async sources(): Promise<IntegrationSource[]> {
@@ -314,14 +316,16 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
       .execute(async (trx) => {
         await sql`SET LOCAL statement_timeout = '5s'`.execute(trx);
         const systems = await sql<{ code: string; name: string; enabled: boolean }>`
-          SELECT code, name, enabled FROM core.source_system ORDER BY code COLLATE "C"`.execute(
-          trx,
-        );
+          SELECT code, name, enabled FROM core.source_system
+           WHERE length(code) <= ${INTEGRATION_SOURCE_CODE_MAX}
+           ORDER BY code COLLATE "C"`.execute(trx);
         const owners: string[] = [];
         const jobs: string[] = [];
         const srcs: string[] = [];
         for (const { code } of systems.rows) {
           for (const job of integrationHealthJobsOf(code)) {
+            // Only the source's own runs (review N1): a Nexus job listed with DATOMS never hides a DATOMS failure.
+            if (sourceOf(job) !== code) continue;
             owners.push(code);
             jobs.push(job);
             srcs.push(sourceOf(job));

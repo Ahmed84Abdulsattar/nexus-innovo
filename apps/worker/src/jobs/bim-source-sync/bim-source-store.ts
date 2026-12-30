@@ -93,7 +93,6 @@ export interface TrackedSourceFile {
   region: string | null;
 }
 
-/** What the job remembers between runs (`integration.cursor`, job `bim_source_sync`). Bookkeeping only. */
 /** A hub the connector did not read, as the last project list named it (P2-50c, Q692). */
 export interface BimSourceHubNotRead {
   /** The source's own hub id. */
@@ -107,6 +106,7 @@ export const HUBS_NOT_READ_MAX = 200;
 const HUB_ID_MAX = 500;
 const HUB_NAME_MAX = 500;
 
+/** What the job remembers between runs (`integration.cursor`, job `bim_source_sync`). Bookkeeping only. */
 export interface BimSourceCursor {
   /** The start (ISO) of the last run that read the project list to its last page. */
   projectsListedAt?: string;
@@ -120,15 +120,22 @@ export interface BimSourceCursor {
   hubsNotRead?: BimSourceHubNotRead[];
 }
 
-/** The stored hubs not read, or undefined: anything that is not the expected shape is dropped. */
-function storedHubsNotRead(value: unknown): BimSourceHubNotRead[] | undefined {
+/**
+ * The stored hubs not read, or undefined when none is left (stored data, not trusted input; review L3). Not an array:
+ * none. An entry that is not an object, or whose id is not text of 1 to 500 characters, or whose name is neither null
+ * nor text of at most 500, is dropped. Each id once (the first wins). At most `HUBS_NOT_READ_MAX` kept.
+ */
+export function storedHubsNotRead(value: unknown): BimSourceHubNotRead[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const out: BimSourceHubNotRead[] = [];
-  for (const hub of value.slice(0, HUBS_NOT_READ_MAX)) {
-    if (typeof hub !== 'object' || hub === null) continue;
+  const seen = new Set<string>();
+  for (const hub of value as unknown[]) {
+    if (out.length >= HUBS_NOT_READ_MAX) break;
+    if (typeof hub !== 'object' || hub === null || Array.isArray(hub)) continue;
     const { id, name } = hub as Record<string, unknown>;
-    if (typeof id !== 'string' || id === '' || id.length > HUB_ID_MAX) continue;
+    if (typeof id !== 'string' || id === '' || id.length > HUB_ID_MAX || seen.has(id)) continue;
     if (name !== null && (typeof name !== 'string' || name.length > HUB_NAME_MAX)) continue;
+    seen.add(id);
     out.push({ id, name });
   }
   return out.length > 0 ? out : undefined;

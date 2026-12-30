@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import {
+  INTEGRATION_SOURCE_CODE_MAX,
   INTEGRATION_SOURCE_NAME_MAX,
   integrationSourceListSchema,
   integrationSourceSchema,
@@ -61,6 +62,10 @@ describe('the source list schema', () => {
   };
 
   it('carries the stored status, never a yes or no, and no job that is not a run job', () => {
+    expect(INTEGRATION_SOURCE_CODE_MAX).toBe(60);
+    expect(
+      integrationSourceSchema.safeParse({ ...item, sourceSystem: 'x'.repeat(60) }).success,
+    ).toBe(true);
     expect(integrationSourceSchema.parse(item)).toEqual(item);
     expect(integrationSourceSchema.parse({ ...item, jobs: [], lastRun: null })).toMatchObject({
       jobs: [],
@@ -70,6 +75,8 @@ describe('the source list schema', () => {
       { ...item, lastRun: { ...item.lastRun, status: 'good' } },
       { ...item, jobs: ['bim_check'] },
       { ...item, sourceName: 'x'.repeat(INTEGRATION_SOURCE_NAME_MAX + 1) },
+      // The code limit is the health query's 60 (review N2).
+      { ...item, sourceSystem: 'x'.repeat(INTEGRATION_SOURCE_CODE_MAX + 1) },
       { sourceSystem: 'datoms', sourceName: 'A source', enabled: true },
     ]) {
       expect(integrationSourceSchema.safeParse(bad).success).toBe(false);

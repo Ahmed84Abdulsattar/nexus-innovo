@@ -113,15 +113,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       }
     });
 
-    it('the newest run over the source jobs, with its job and status as stored', async () => {
+    it('the newest run of the source own jobs, with its job and status as stored', async () => {
       await addRun('datoms', 'live_poll', '1 hour', 'ok');
-      await addRun('datoms', 'catalogue_sync', '30 minutes', 'partial');
-      // Nexus's own jobs are listed with DATOMS, as in the health answer: their rows carry `nexus`.
-      await addRun('nexus', 'maintenance', '2 minutes', 'failed');
+      await addRun('datoms', 'catalogue_sync', '30 minutes', 'failed');
+      // Nexus's own jobs are listed with DATOMS (`jobs`), but their rows carry `nexus`: a newer Nexus run never
+      // hides the failing DATOMS run (review N1).
+      await addRun('nexus', 'maintenance', '2 minutes', 'ok');
+      await addRun('nexus', 'rollup', '1 minute', 'ok');
       await addRun('autodesk_forma', 'bim_source_sync', '3 hours', 'running');
       const datoms = await one('datoms');
+      expect(datoms!.jobs).toContain('maintenance');
       expect(datoms!.lastRun).toEqual({
-        job: 'maintenance',
+        job: 'catalogue_sync',
         status: 'failed',
         startedAt: expect.any(String),
       });
@@ -131,9 +134,32 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       // A newer run of a job the source does not list, or of another source, does not count.
       await addRun('autodesk_forma', 'live_poll', '1 minute', 'ok');
       await addRun('datoms', 'bim_source_sync', '1 minute', 'ok');
-      expect((await one('datoms'))!.lastRun).toMatchObject({ job: 'maintenance' });
+      expect((await one('datoms'))!.lastRun).toMatchObject({ job: 'catalogue_sync' });
       expect((await one('autodesk_forma'))!.lastRun).toMatchObject({ job: 'bim_source_sync' });
       expect((await one('bim'))!.lastRun).toBeNull();
+    });
+
+    it('a code longer than the 60 characters health takes is not listed (review N2)', async () => {
+      const long = 'p2_50c_' + 'x'.repeat(54);
+      const max = 'p2_50c_' + 'y'.repeat(53);
+      expect([long.length, max.length]).toEqual([61, 60]);
+      await admin.query(
+        `INSERT INTO core.source_system (code, name, enabled) VALUES ($1, 'Too long', true), ($2, 'At the limit', true)`,
+        [long, max],
+      );
+      try {
+        const codes = (await sources()).map((s) => s.sourceSystem);
+        expect(codes).toContain(max);
+        expect(codes).not.toContain(long);
+        expect((await t.get(`/v1/admin/integrations/health?sourceSystem=${max}`)).statusCode).toBe(
+          200,
+        );
+        expect((await t.get(`/v1/admin/integrations/health?sourceSystem=${long}`)).statusCode).toBe(
+          422,
+        );
+      } finally {
+        await admin.query(`DELETE FROM core.source_system WHERE code IN ($1, $2)`, [long, max]);
+      }
     });
 
     it('two runs with one start time: the higher id is the newest, as in the health answer', async () => {

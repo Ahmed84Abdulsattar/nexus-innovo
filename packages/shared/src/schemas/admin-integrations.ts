@@ -298,11 +298,17 @@ export type IntegrationHealth = z.infer<typeof integrationHealthSchema>;
 
 /** Most characters of `core.source_system.name` in the source list (the rows come from migrations; all are short). */
 export const INTEGRATION_SOURCE_NAME_MAX = 200;
+/**
+ * Most characters of a code in the source list: the same 60 as `?sourceSystem=` of the health route
+ * (`sourceSystemQuerySchema`), so every listed code can be asked for (review N2). A longer code is not listed.
+ */
+export const INTEGRATION_SOURCE_CODE_MAX = 60;
 
 /**
- * The newest run of the jobs the health answer lists for one source (`INTEGRATION_HEALTH_JOBS`), by `started_at`,
- * whatever its status. The status is the stored one, never a yes or no worked out from it (Q691). For `datoms` the
- * jobs include Nexus's own `rollup` and `maintenance`, as in the health answer, so `job` says which one it was.
+ * The newest run of the source's OWN jobs (`INTEGRATION_HEALTH_JOBS` whose rows carry the source's code), by
+ * `started_at`, whatever its status. The status is the stored one, never a yes or no worked out from it (Q691). For
+ * `datoms`, Nexus's own `rollup` and `maintenance` (rows of `nexus`) are listed in `jobs` but never taken here, so a
+ * Nexus job never hides a failing DATOMS poll (review N1).
  */
 export const integrationSourceLastRunSchema = z.object({
   job: syncRunJobSchema,
@@ -317,7 +323,7 @@ export type IntegrationSourceLastRun = z.infer<typeof integrationSourceLastRunSc
  * `INTEGRATION_HEALTH_JOBS`) and its newest run (null when none of those jobs ever ran).
  */
 export const integrationSourceSchema = z.object({
-  sourceSystem: z.string().max(100),
+  sourceSystem: z.string().max(INTEGRATION_SOURCE_CODE_MAX),
   sourceName: z.string().max(INTEGRATION_SOURCE_NAME_MAX),
   enabled: z.boolean(),
   jobs: z.array(syncRunJobSchema),

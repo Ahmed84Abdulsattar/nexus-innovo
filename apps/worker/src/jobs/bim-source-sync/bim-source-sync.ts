@@ -451,11 +451,15 @@ export async function runBimSourceSync(
       return;
     }
     cursor.projectsListedAt = startedAt.toISOString();
-    // The list is read once a day: what it says of the hubs it could not read is kept for the runs in between.
+    // The list is read once a day: what it says of the hubs it could not read is kept for the runs in between
+    // (P2-50c, Q692). A list that names hubs replaces the stored ones; only a complete list clears them. A list that
+    // names none and is not complete (a page failed, a row was invalid) says nothing of the hubs: they stay.
     if (hubsNotRead.length > 0) cursor.hubsNotRead = hubsNotRead;
-    else delete cursor.hubsNotRead;
+    else if (complete && invalid === 0) delete cursor.hubsNotRead;
     details.projects.listed = true;
-    details.projects.complete = complete && invalid === 0;
+    // A hub that was not read means its projects were not listed: never a complete list, so nothing is retired
+    // (review L2; the connector says the same with `complete: false`).
+    details.projects.complete = complete && invalid === 0 && hubsNotRead.length === 0;
     if (!details.projects.complete) {
       warnings.push({ code: 'projects_incomplete' });
     } else if (seen.size === 0) {

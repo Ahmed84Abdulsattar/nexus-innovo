@@ -696,6 +696,26 @@ describe('the synthetic, Autodesk-shaped model source', () => {
     expect(check({ ...last, hubsNotRead: [{ ...hub, reason: 'other' }] })).toContain(
       `hub not read ${hub.externalId}: reason other`,
     );
+    // A malformed value is a violation, not a TypeError (review N4).
+    expect(check({ ...last, hubsNotRead: 'b.hub' })).toContain(
+      `page ${pages.length - 1}: hubsNotRead is not an array`,
+    );
+    expect(check({ ...last, hubsNotRead: [null, 3, hub] })).toEqual([
+      `page ${pages.length - 1}: hubsNotRead[0] is not an object`,
+      `page ${pages.length - 1}: hubsNotRead[1] is not an object`,
+    ]);
+    expect(check({ ...last, hubsNotRead: [{ reason: 'region_unknown' }] })).toContain(
+      'hub not read undefined: externalId is empty',
+    );
+    // A project of a hub that was not read cannot be listed.
+    const listed = {
+      externalId: 'b.project-of-unread-hub',
+      hubExternalId: hub.externalId,
+      name: 'Listed anyway',
+    };
+    expect(check({ ...last, projects: [listed] })).toContain(
+      `project ${listed.externalId}: listed, although its hub ${hub.externalId} was not read`,
+    );
     expect(
       modelProjectPagesViolations([
         { ...last, last: false, complete: false },
