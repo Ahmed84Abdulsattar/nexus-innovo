@@ -347,10 +347,14 @@ export class BimSourceStore {
   }
 
   /**
-   * The live projects whose folder walk is due: one was asked for (`walk_requested_at`), none ran to its end yet,
-   * one is in progress (an earlier run was cut), the last one FINISHED before the current daily slot, or, for a
-   * project that feeds a Nexus project, before `linkedBefore` (Q524). The rhythm counts from the finish
+   * The live projects that FEED A NEXUS PROJECT (`project_id` set) and whose folder walk is due: one was asked for
+   * (`walk_requested_at`), none ran to its end yet, one is in progress (an earlier run was cut), or the last one
+   * FINISHED before `linkedBefore` (Q524) or before the current daily slot. The rhythm counts from the finish
    * (`last_walk_at`), so a walk that took several runs is not due again the moment it ends.
+   *
+   * A project that feeds no Nexus project is never walked (Q701): its link is made from the project list alone (its
+   * project code, Q490), and no screen shows its files. Its rows stay as the last walk left them, and no miss is
+   * counted for them; once it is linked, it is due at once (or goes on with the walk it had in progress).
    *
    * ORDER (fairness, H1): the project a run worked on longest ago comes first, one never worked on before all.
    * A walk that was cut has just been worked on, so it goes behind every other project that is due: one large
@@ -370,13 +374,14 @@ export class BimSourceStore {
         ])
         .where('source_system', '=', this.sourceSystem)
         .where('retired_at', 'is', null)
+        .where('project_id', 'is not', null)
         .where((eb) =>
           eb.or([
             eb('walk_requested_at', 'is not', null),
             eb('walk_started_at', 'is not', null),
             eb('last_walk_at', 'is', null),
             eb('last_walk_at', '<', slot),
-            eb.and([eb('project_id', 'is not', null), eb('last_walk_at', '<', linkedBefore)]),
+            eb('last_walk_at', '<', linkedBefore),
           ]),
         )
         .orderBy(sql`last_walk_attempt_at ASC NULLS FIRST`)

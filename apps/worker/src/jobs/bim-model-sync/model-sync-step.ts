@@ -702,12 +702,29 @@ async function readNotShown(
      WHERE sp.source_system = ${sourceSystem} AND sp.retired_at IS NULL AND sp.project_id IS NULL`.execute(
     trx,
   );
+  // A code that names two (a mistake an admin can fix) is one line each. A project whose code matches no Nexus
+  // project is most of the hub (every project the service account sees that is not on Nexus): ONE counted line for
+  // all of them, so they never push the lines of linked projects out of the list (Q703).
+  let noMatch = 0;
   for (const row of projects.rows) {
+    if (!row.several) {
+      noMatch += 1;
+      continue;
+    }
     out.push({
       kind: 'source_project',
       projectId: null,
       name: row.name,
-      reason: row.several ? 'several_project_code_matches' : 'no_project_code_match',
+      reason: 'several_project_code_matches',
+    });
+  }
+  if (noMatch > 0) {
+    out.push({
+      kind: 'source_project',
+      projectId: null,
+      name: null,
+      reason: 'no_project_code_match',
+      count: noMatch,
     });
   }
   // 2. The lines of each file (a version that waits, a region the connector does not know, two versions with one

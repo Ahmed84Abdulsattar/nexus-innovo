@@ -97,6 +97,26 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
       return { read: 0, written: Number(result.numUpdatedRows) };
     },
   };
+  /**
+   * P2-50's `link` step: here, each live source project that feeds nothing gets a Nexus project of its own (or only
+   * the projects named). Only a linked project is walked (Q701).
+   */
+  const linkSome = (externalIds?: string[]): BimSourceSyncStep => ({
+    name: 'link-test',
+    run: async () => {
+      const result = await admin.query(
+        `WITH due AS (SELECT id FROM bim.source_project
+                       WHERE project_id IS NULL AND retired_at IS NULL
+                         AND ($1::text[] IS NULL OR external_id = ANY($1::text[]))),
+              made AS (INSERT INTO core.project (name, code)
+                       SELECT 'Linked ' || due.id, 'LINK-' || due.id FROM due RETURNING id, code)
+         UPDATE bim.source_project sp SET project_id = made.id FROM made WHERE made.code = 'LINK-' || sp.id`,
+        [externalIds ?? null],
+      );
+      return { read: 0, written: result.rowCount ?? 0 };
+    },
+  });
+  const linkAll = linkSome();
 
   const run = (
     options: { steps?: BimSourceSyncSteps; ctx?: JobRunContext; database?: Database } = {},
@@ -109,7 +129,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
           ...(connector.budget ? { budget: connector.budget } : {}),
           ...(waits ? { setBudgetWait: (ms: number) => connector.setMaxBudgetWaitMs(ms) } : {}),
         },
-        steps: options.steps ?? { markTracked: trackRvt },
+        steps: options.steps ?? { link: linkAll, markTracked: trackRvt },
         memory,
         now: () => new Date(clock),
       },
@@ -237,6 +257,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
     expect(details.walks).toMatchObject({ due: 2, done: 2, complete: 2, left: 0, inserted: 6 });
     expect(details.versions).toMatchObject({ files: 1, read: 1, inserted: 2, left: 0 });
     expect(details.steps).toEqual([
+      { name: 'link-test', status: 'ok', read: 0, written: 2 },
       { name: 'mark-tracked-test', status: 'ok', read: 0, written: 1 },
     ]);
     expect(await counts()).toEqual({ projects: 2, items: 6, versions: 2, retired: 0, missed: 0 });
@@ -251,7 +272,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
     expect((await item(t.notes))!.tracked).toBe(false);
     expect(
       await rows(
-        `SELECT hub_name, region, name, last_walk_complete, project_id FROM bim.source_project ORDER BY name`,
+        `SELECT hub_name, region, name, last_walk_complete, project_id IS NOT NULL AS linked
+           FROM bim.source_project ORDER BY name`,
       ),
     ).toEqual([
       {
@@ -259,14 +281,14 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
         region: 'EMEA',
         name: 'Second project',
         last_walk_complete: true,
-        project_id: null,
+        linked: true,
       },
       {
         hub_name: 'Synthetic tree hub',
         region: 'EMEA',
         name: 'Synthetic project',
         last_walk_complete: true,
-        project_id: null,
+        linked: true,
       },
     ]);
     // The source sends who saved what; none of it reaches the database.
@@ -289,7 +311,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
       status: 'ok',
       // The synthetic source counts its hub list in no page's `attempts`, so the run counts one call fewer.
       api_calls: connector.calls.length - 1,
-      items_written: 11,
+      // 6 items, 2 versions and the tracked mark; 2 projects inserted and 2 linked by the test's link step.
+      items_written: 13,
     });
     expect(syncRunDetailsSchema.parse(runs[0]!.details)).toEqual(details);
     // The job never makes a model or a model version, and downloads nothing.
@@ -716,6 +739,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
       order.push(`${name}: tracked ${row!.tracked}, versions ${row!.versions}`);
     };
     const steps: BimSourceSyncSteps = {
+      link: linkAll,
       markTracked: {
         name: 'mark-tracked-test',
         run: async (step) => {
@@ -734,18 +758,47 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
             return { read: 2, written: 0 };
           },
         },
+        // A step that stops early by itself (the source's budget refused a read): it is recorded as cut (Q705).
+        { name: 'cut-test', run: () => Promise.resolve({ read: 1, written: 0, cut: true }) },
       ],
     };
     const { status, details } = await run({ steps });
-    // The walk came first (the file exists), the mark before the version lists, the last step after them.
+    // The link first, then the walk (the file exists), the mark before the version lists, the last step after them.
     expect(order).toEqual(['before: tracked 0, versions 0', 'after: tracked 1, versions 2']);
     expect(details.steps).toEqual([
+      { name: 'link-test', status: 'ok', read: 0, written: 1 },
       { name: 'mark-tracked-test', status: 'ok', read: 0, written: 1 },
       { name: 'broken', status: 'failed', read: 0, written: 0 },
       { name: 'levels-views-test', status: 'ok', read: 2, written: 0 },
+      { name: 'cut-test', status: 'cut', read: 1, written: 0 },
     ]);
     expect(status).toBe('partial');
     expect(details.warnings).toContainEqual({ code: 'step_failed', step: 'broken' });
+    expect(details.warnings).toContainEqual({
+      code: 'step_cut',
+      step: 'cut-test',
+      reason: 'budget',
+    });
+    expect(syncRunDetailsSchema.safeParse(details).success).toBe(true);
+
+    // A cut step alone makes the run partial: one that is cut at every run shows on integration health (Q705).
+    nextTick();
+    const cutOnly = await run({
+      steps: {
+        link: linkAll,
+        markTracked: trackRvt,
+        afterVersions: [
+          {
+            name: 'cut-test',
+            run: () => Promise.resolve({ read: 0, written: 0, cut: true, cutReason: 'time_limit' }),
+          },
+        ],
+      },
+    });
+    expect(cutOnly.status).toBe('partial');
+    expect(cutOnly.details.warnings).toEqual([
+      { code: 'step_cut', step: 'cut-test', reason: 'time_limit' },
+    ]);
 
     // With no step at all nothing is tracked, so no version is asked for.
     await admin.query(`UPDATE bim.source_item SET tracked = false`);
@@ -1254,44 +1307,126 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
     expect(await item(t.tower)).toMatchObject({ missed_reads: 0, retired: false });
   });
 
-  it('Q524: a project that feeds a Nexus project is walked every bim.source_linked_walk_hours, the others once a day', async () => {
+  it('Q524, Q701: only a project that feeds a Nexus project is walked, every bim.source_linked_walk_hours and at least daily; one that is not linked is never walked', async () => {
     const linked = smallTree();
     const unlinked = tree.addProject('Not linked');
-    await run();
-    const nexusProject = (
-      await rows<{ id: string }>(
-        `INSERT INTO core.project (name) VALUES ('Q524 project') RETURNING id`,
-      )
-    )[0]!.id;
-    await admin.query(`UPDATE bim.source_project SET project_id = $1 WHERE external_id = $2`, [
-      nexusProject,
-      linked.projectId,
-    ]);
+    const elsewhere = tree.addFile(unlinked.topFolderId, 'Other.rvt');
+    const steps: BimSourceSyncSteps = { link: linkSome([linked.projectId]), markTracked: trackRvt };
+    const unlinkedCalls = (from: number) =>
+      connector.calls.slice(from).filter((c) => c.id === unlinked.projectId);
+    const first = await run({ steps });
+    // Both are listed; only the linked one is walked, and the run is complete.
+    expect(first.status).toBe('ok');
+    expect(first.details.projects).toMatchObject({ listed: true, seen: 2, inserted: 2 });
+    expect(first.details.walks).toMatchObject({ due: 1, done: 1, complete: 1, left: 0 });
+    expect(unlinkedCalls(0)).toEqual([]);
+    expect(await item(elsewhere)).toBeUndefined();
+    expect(first.details.versions).toMatchObject({ files: 1, read: 1 });
     const added = tree.addFile(linked.models, 'Annex.pdf');
-    const elsewhere = tree.addFile(unlinked.topFolderId, 'Other.pdf');
 
     // An hour later nothing is due.
     clock += 60 * MINUTE;
-    expect((await run()).details.walks.due).toBe(0);
-    // Two hours after the walk: the linked project only. The project list is still daily.
+    expect((await run({ steps })).details.walks.due).toBe(0);
+    // Two hours after the walk: the linked project. The project list is still daily.
     clock += 61 * MINUTE;
-    const from = connector.calls.length;
-    const second = await run();
+    const second = await run({ steps });
     expect(second.details.projects.listed).toBe(false);
     expect(second.details.walks).toMatchObject({ due: 1, done: 1, complete: 1, inserted: 1 });
-    expect(connector.calls.slice(from).some((c) => c.id === unlinked.projectId)).toBe(false);
     expect(await item(added)).toMatchObject({ retired: false });
-    expect(await item(elsewhere)).toBeUndefined();
     // With the setting at 6 hours, two more hours are not enough.
     await setting('bim.source_linked_walk_hours', 6);
     clock += 121 * MINUTE;
-    expect((await run()).details.walks.due).toBe(0);
+    expect((await run({ steps })).details.walks.due).toBe(0);
     await setting('bim.source_linked_walk_hours', 2);
-    // The next day both are walked.
+    // The next day: the project list again, and still only the linked project is walked. Even a walk asked for
+    // does not walk a project that is not linked.
+    await admin.query(
+      `UPDATE bim.source_project SET walk_requested_at = $1 WHERE external_id = $2`,
+      [new Date(clock), unlinked.projectId],
+    );
     nextDay();
-    const daily = await run();
-    expect(daily.details.walks).toMatchObject({ due: 2, done: 2, complete: 2 });
-    expect(await item(elsewhere)).toMatchObject({ retired: false });
+    const from = connector.calls.length;
+    const daily = await run({ steps });
+    expect(daily.details.projects.listed).toBe(true);
+    expect(daily.details.walks).toMatchObject({ due: 1, done: 1, complete: 1 });
+    expect(unlinkedCalls(from)).toEqual([]);
+    expect(await item(elsewhere)).toBeUndefined();
+
+    // Once it is linked, it is walked in the same run.
+    nextTick();
+    const now = await run({ steps: { link: linkAll, markTracked: trackRvt } });
+    expect(now.details.walks).toMatchObject({ due: 1, done: 1, complete: 1 });
+    expect(await item(elsewhere)).toMatchObject({ retired: false, tracked: true });
+    expect(now.details.versions).toMatchObject({ files: 2, read: 2 });
+  });
+
+  it('Q700: the walks get half of the run; a walk longer than that goes on at the next run, and the version lists and the steps still run', async () => {
+    // Run 1: a small linked project with a tracked file.
+    const t = smallTree();
+    await run();
+    // Then a project of 80 folders: 82 folder requests, at 10 a minute (20 at a share of 0.5), with the connector
+    // waiting for room. That is about 8 minutes; the run has 10, so its walks get 5.
+    const big = wideProject('Big project', 80);
+    let slept = 0;
+    connector = tightBudget(20, (ms) => {
+      slept += ms;
+      clock += ms;
+    });
+    memory = { budgetRestored: false };
+    waits = true;
+    tree.addVersion(t.tower);
+    nextDay();
+    const runOf = (runMs: number): JobRunContext => {
+      const controller = new AbortController();
+      const end = clock + runMs;
+      return {
+        signal: controller.signal,
+        deadlineAt: end,
+        remainingMs: () => Math.max(0, end - clock),
+        timedOut: false,
+        call: async (fn) => fn(controller.signal),
+      };
+    };
+    const order: string[] = [];
+    const after: BimSourceSyncStep = {
+      name: 'after-test',
+      run: async () => {
+        order.push('after');
+        return { read: 0, written: 0 };
+      },
+    };
+    const started = clock;
+    const first = await run({
+      steps: { link: linkAll, markTracked: trackRvt, afterVersions: [after] },
+      ctx: runOf(10 * MINUTE),
+    });
+    // The walks stopped at about half of the run (the budget gives 10 requests a minute, so the last wait may be
+    // refused a minute early), with time left: not cut by the run's time.
+    expect(slept).toBeGreaterThan(0);
+    expect(clock - started).toBeGreaterThanOrEqual(4 * MINUTE);
+    expect(clock - started).toBeLessThan(6 * MINUTE);
+    expect(codes(first.details)).not.toContain('time_limit');
+    expect(first.details.walks.done).toBe(0);
+    expect(first.details.walks.left).toBeGreaterThanOrEqual(1);
+    expect(await walkState(big.projectId)).toEqual([{ in_progress: true, complete: null }]);
+    // The version list of the tracked file was read, and the steps ran, in the same run.
+    expect(first.details.versions).toMatchObject({ files: 1, read: 1, inserted: 1, left: 0 });
+    expect(order).toEqual(['after']);
+    expect(first.details.steps.map((step) => [step.name, step.status])).toEqual([
+      ['link-test', 'ok'],
+      ['mark-tracked-test', 'ok'],
+      ['after-test', 'ok'],
+    ]);
+
+    // The next run goes on with the folders that are left and finishes the walk.
+    nextTick();
+    const second = await run({
+      steps: { link: linkAll, markTracked: trackRvt, afterVersions: [after] },
+      ctx: runOf(10 * MINUTE),
+    });
+    expect(second.details.walks.complete).toBeGreaterThanOrEqual(1);
+    expect(await walkState(big.projectId)).toEqual([{ in_progress: false, complete: true }]);
+    expect(order).toEqual(['after', 'after']);
   });
 
   it('grants: the API role cannot run the sync or write a catalogue row', async () => {
@@ -1315,7 +1450,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
     });
   });
 
-  it('the job registers only when a model source is configured', () => {
+  it('the job registers only when a model source and its steps are configured', () => {
     const registered: string[] = [];
     const scheduler = {
       register: (job: { name: string }) => void registered.push(job.name),
@@ -1325,6 +1460,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
     const without = new BimSourceSyncJob(db, metrics, scheduler, null);
     without.onModuleInit();
     expect(without.enabled).toBe(false);
+    expect(registered).toEqual([]);
+    // A model source with no steps is not registered either (Q706).
+    const noSteps = new BimSourceSyncJob(db, metrics, scheduler, { connector }, null);
+    noSteps.onModuleInit();
+    expect(noSteps.enabled).toBe(false);
     expect(registered).toEqual([]);
 
     const withSource = new BimSourceSyncJob(
@@ -1346,6 +1486,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
           scheduler,
           { connector },
           { markTracked: { ...trackRvt, name: 'Not A Code' } },
+        ),
+    ).toThrow(/step name/);
+    expect(
+      () =>
+        new BimSourceSyncJob(
+          db,
+          metrics,
+          scheduler,
+          { connector },
+          { link: { ...linkAll, name: 'Not A Code' } },
         ),
     ).toThrow(/step name/);
   });

@@ -26,7 +26,7 @@ export interface ModelSource {
   setBudgetWait?: (maxWaitMs: number) => void;
 }
 
-/** Injection token of the model source. Not provided (or null): `bim-source-sync` does not start. */
+/** Injection token of the model source. Not provided (or null), or no steps: `bim-source-sync` does not start. */
 export const MODEL_SOURCE = Symbol('MODEL_SOURCE');
 
 /**
@@ -34,14 +34,19 @@ export const MODEL_SOURCE = Symbol('MODEL_SOURCE');
  * source lists (projects, folders, files, versions). The order of one run is fixed:
  *
  *   1. the project list            (daily)                         this job
- *   2. the folder walks            (daily; every few hours for a linked project; when asked)   this job
- *   3. `markTracked`               (every run)                     P2-50: links projects by their key (Q490) and
- *                                                                  marks the files to show (the rule of Q491)
- *   4. the version lists           (every run, tracked files)      this job
- *   5. `afterVersions`, in order   (every run)                     P2-39: manifest state, sheets, views and levels;
- *                                                                  then P2-50: models, versions, buildings, levels
+ *   2. `link`                      (every run)                     P2-50: links projects by their key (Q490), and
+ *                                                                  marks the files it knows (the rule of Q491)
+ *   3. the folder walks            (LINKED projects only, Q701: every `bim.source_linked_walk_hours`, daily, when
+ *                                   asked; at most `WALK_RUN_SHARE` of the run, Q700)            this job
+ *   4. `markTracked`               (every run)                     P2-50: marks the files the walks found
+ *   5. the version lists           (every run, tracked files)      this job
+ *   6. `afterVersions`, in order   (every run)                     P2-39: manifest state, sheets, views and levels;
+ *                                                                  then P2-50: models, versions, buildings, levels;
+ *                                                                  P2-51's zones last
  *
- * So a file that step 3 marks is polled by step 4 of the same run, and step 5 sees its new versions at once.
+ * So a project that step 2 links is walked by step 3 of the same run, a file that step 4 marks is polled by step 5,
+ * and step 6 sees its new versions at once. The production list, in this order, is `createBimSourceSyncSteps`
+ * (`bim-source-sync-steps.factory.ts`).
  *
  * A step:
  * - writes with the worker's column grants (`@nexus/db`: `BimSourceItemWorkerUpdate` for `tracked`,
@@ -91,8 +96,16 @@ export interface BimSourceStepResult {
   written: number;
   /** HTTP requests the step made, when it knows. */
   calls?: number;
-  /** True when the step stopped early (budget, time) and has more to do at the next run. */
+  /**
+   * True when the step stopped early (budget, time) and has more to do at the next run. The run records a
+   * `step_cut` warning, so it is `partial` (Q705).
+   */
   cut?: boolean;
+  /**
+   * Why it was cut, when the step knows. Left out: `time_limit` when the run's time is up, `budget` otherwise (a
+   * step stops early by itself only when the source's budget refused a read).
+   */
+  cutReason?: 'budget' | 'time_limit';
   /**
    * What this step could not show, and why (ADR 0026): its FULL current list, not only what changed in this run.
    * The job puts the lists of all steps together, in a fixed order, cuts them to `SYNC_NOT_SHOWN_MAX` lines and
@@ -107,11 +120,19 @@ export interface BimSourceStepResult {
 }
 
 export interface BimSourceSyncSteps {
+  /**
+   * P2-50. Runs after the project list and before the folder walks: only a project linked to a Nexus project is
+   * walked (Q701), so a project linked here is walked in the same run.
+   */
+  link?: BimSourceSyncStep;
   /** P2-50. Runs after the folder walks and before the version lists. */
   markTracked?: BimSourceSyncStep;
   /** P2-39 and later. Run after the version lists, in this order. */
   afterVersions?: readonly BimSourceSyncStep[];
 }
 
-/** Injection token of the steps. Not provided: the job runs with none. */
+/**
+ * Injection token of the steps (`createBimSourceSyncSteps`). Not provided: the job is not registered, as without a
+ * model source.
+ */
 export const BIM_SOURCE_SYNC_STEPS = Symbol('BIM_SOURCE_SYNC_STEPS');

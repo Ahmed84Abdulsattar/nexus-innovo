@@ -27,9 +27,10 @@ const STEP_NAME = /^[a-z0-9_-]{1,64}$/;
  * The model source catalogue sync (P2-28). It only wires things: the model source, the steps of other tasks, the
  * settings and the schedule. The rules are in `runBimSourceSync`.
  *
- * - **No connector, no job.** The job registers only when a model source is provided (`MODEL_SOURCE`). Until the
- *   real connector is wired (P2-29) none is, so nothing runs and nothing calls outside. No setting and no
- *   environment variable can put a synthetic source here (ADR 0020 decision 15).
+ * - **No connector, no job.** The job registers only when a model source (`MODEL_SOURCE`) AND its steps
+ *   (`BIM_SOURCE_SYNC_STEPS`, `createBimSourceSyncSteps`) are provided (Q706). `jobs.module.ts` gives both only when
+ *   the five `AUTODESK_*` variables are set; without them nothing runs and nothing calls outside. No setting and
+ *   no environment variable can put a synthetic source here (ADR 0020 decision 15).
  * - **Isolated** (`isolatedJob`, docs/07b section 5): its own timer, no overlap, a timeout on every call, a maximum
  *   run time, and the scheduler's leader check before every run. It never delays the 60-second DATOMS poll.
  * - It runs once at start, then every `bim.source_poll_minutes`.
@@ -46,21 +47,34 @@ export class BimSourceSyncJob implements OnModuleInit {
     @Optional() @Inject(MODEL_SOURCE) private readonly source?: ModelSource | null,
     @Optional() @Inject(BIM_SOURCE_SYNC_STEPS) private readonly steps?: BimSourceSyncSteps | null,
   ) {
-    for (const step of [this.steps?.markTracked, ...(this.steps?.afterVersions ?? [])]) {
+    for (const step of [
+      this.steps?.link,
+      this.steps?.markTracked,
+      ...(this.steps?.afterVersions ?? []),
+    ]) {
       if (step && !STEP_NAME.test(step.name)) {
         throw new Error('bim-source-sync: a step name is lower case letters, digits, _ or -');
       }
     }
   }
 
-  /** True when a model source is configured, so the job is on the schedule. */
+  /** True when a model source and its steps are configured, so the job is on the schedule. */
   get enabled(): boolean {
-    return this.source !== undefined && this.source !== null;
+    return (
+      this.source !== undefined &&
+      this.source !== null &&
+      this.steps !== undefined &&
+      this.steps !== null
+    );
   }
 
   onModuleInit(): void {
     if (!this.enabled) {
-      this.logger.log('bim-source-sync is not registered: no model source connector is configured');
+      this.logger.log(
+        this.source
+          ? 'bim-source-sync is not registered: the model source has no steps'
+          : 'bim-source-sync is not registered: no model source connector is configured',
+      );
       return;
     }
     this.scheduler.register(

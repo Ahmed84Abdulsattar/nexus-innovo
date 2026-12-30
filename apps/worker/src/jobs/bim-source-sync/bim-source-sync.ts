@@ -53,11 +53,17 @@ import {
  * `ModelSourceConnector` interface.
  *
  * TWO RHYTHMS in one job. The job runs every `bim.source_poll_minutes`; each run does what is due:
- *   - once a day, from `bim.source_walk_hour_local` (Asia/Dubai): the project list, then the folder walk of every
- *     live project. A project that feeds a Nexus project is walked again every `bim.source_linked_walk_hours`
- *     (Q524). A walk is also due at once when `walk_requested_at` is set, and for a project never walked;
+ *   - once a day, from `bim.source_walk_hour_local` (Asia/Dubai): the project list;
+ *   - the folder walk of every live project that FEEDS A NEXUS PROJECT (Q701: a project that is not linked is never
+ *     walked, its link needs only the project list), every `bim.source_linked_walk_hours` (Q524, Q702) and at least
+ *     once a day. A walk is also due at once when `walk_requested_at` is set, and for a project never walked;
  *   - every run: the version list of every tracked file.
  * Between them run the steps of other tasks (`bim-source-steps.ts`).
+ *
+ * THE WALKS GET A SLICE OF THE RUN (Q700): no walk read starts once `WALK_RUN_SHARE` of the run's time is used. A
+ * walk stopped there keeps its progress and goes on at the next run, as a cut walk does, and the run goes on with
+ * `markTracked`, the version lists and the steps in the time left. So at 500 linked projects, when the folder
+ * budget cannot walk them all in one run, the version polls and the model sync still run at every run.
  *
  * WHAT IS KEPT AND WHAT IS RETIRED
  *   - Every page is written as it arrives, so a run that is cut keeps what it read.
@@ -116,11 +122,23 @@ export interface BimSourceSyncOutcome {
 const BUDGET_WAIT_MS = 60_000;
 /** Kept back from the run's time for the last writes of a run. */
 const RUN_RESERVE_MS = 5_000;
+/**
+ * The part of the run's time the folder walks may use (Q700). No walk read starts after it; the rest of the run is
+ * for `markTracked`, the version lists and the steps. A read that started before it ends normally, so the walks can
+ * overrun it by one read (`CALL_TIMEOUT_MS`); its wait for budget room never reaches past it.
+ */
+export const WALK_RUN_SHARE = 0.5;
 /** One read of the source without the wait for budget room (a page with its retries). */
 const CALL_TIMEOUT_MS = 30_000;
 
 type Part = 'projects' | 'walks' | 'versions' | 'steps';
-type Stop = 'budget' | 'time_limit' | 'cancelled';
+/** `walk_share`: the walks used their part of the run (Q700). The walks stop; nothing else does, and it is no warning. */
+type Stop = 'budget' | 'time_limit' | 'cancelled' | 'walk_share';
+
+/** Thrown inside a walk when the walks' part of the run is used (Q700). Never leaves the job. */
+class WalkShareUsedError extends Error {
+  override readonly name = 'WalkShareUsedError';
+}
 
 /** The limits of the catalogue columns (migration 0032): a row beyond them is dropped and counted, never cut. */
 const MAX_ID = 500;
@@ -162,10 +180,21 @@ export function isTransientSourceError(error: unknown): boolean {
 }
 
 /**
- * The fixed order of `notShown[]`: by kind and reason (the order of the shared lists), then project, then name. The
- * same state gives the same list at every run, and a name longer than the contract allows is cut to it.
+ * A counted line with no Nexus project (Q703): it stands for many things no admin can act on one by one (the source
+ * projects that match no Nexus project). It goes last, and it is always kept when the list is cut.
+ */
+export const isNotShownSummary = (item: SyncNotShownItem): boolean =>
+  item.projectId === null && item.count !== undefined;
+
+/**
+ * The fixed order of `notShown[]` (Q703): first the lines of linked projects (what an admin of a project can act
+ * on), then the other named lines, then the counted lines with no project; in each, by kind and reason (the order of
+ * the shared lists), then project, then name. The same state gives the same list at every run, and a name longer
+ * than the contract allows is cut to it.
  */
 export function sortNotShown(items: readonly SyncNotShownItem[]): SyncNotShownItem[] {
+  const group = (i: SyncNotShownItem): number =>
+    i.projectId !== null ? 0 : isNotShownSummary(i) ? 2 : 1;
   const kind = (i: SyncNotShownItem): number => SYNC_NOT_SHOWN_KINDS.indexOf(i.kind);
   const reason = (i: SyncNotShownItem): number => SYNC_NOT_SHOWN_REASONS.indexOf(i.reason);
   const text = (a: string | null, b: string | null): number =>
@@ -174,15 +203,31 @@ export function sortNotShown(items: readonly SyncNotShownItem[]): SyncNotShownIt
     .map((i) => ({ ...i, name: i.name === null ? null : i.name.slice(0, SYNC_NOT_SHOWN_NAME_MAX) }))
     .sort(
       (a, b) =>
+        group(a) - group(b) ||
         kind(a) - kind(b) ||
         reason(a) - reason(b) ||
         text(a.projectId, b.projectId) ||
-        text(a.name, b.name),
+        text(a.name, b.name) ||
+        (a.count ?? 0) - (b.count ?? 0),
     );
+}
+
+/**
+ * The list a run stores: the sorted list cut to `SYNC_NOT_SHOWN_MAX` lines, the counted lines with no project always
+ * kept (Q703). They are few (one per reason), so they never push a project's line out on their own.
+ */
+export function cutNotShown(sorted: readonly SyncNotShownItem[]): SyncNotShownItem[] {
+  const summaries = sorted.filter(isNotShownSummary);
+  const lines = sorted.filter((i) => !isNotShownSummary(i));
+  return [
+    ...lines.slice(0, Math.max(0, SYNC_NOT_SHOWN_MAX - summaries.length)),
+    ...summaries.slice(0, SYNC_NOT_SHOWN_MAX),
+  ];
 }
 
 function stopOf(error: unknown, ctx: JobRunContext): Stop | undefined {
   if (ctx.signal.aborted) return ctx.timedOut ? 'time_limit' : 'cancelled';
+  if (error instanceof WalkShareUsedError) return 'walk_share';
   if (error instanceof Error && error.name === 'RequestBudgetExceededError') return 'budget';
   return undefined;
 }
@@ -233,6 +278,12 @@ export async function runBimSourceSync(
   const { connector, budget } = deps.source;
   const now = deps.now ?? ((): Date => new Date());
   const startedAt = now();
+  /**
+   * The walks stop when the run has this much time left (Q700): `WALK_RUN_SHARE` of the run's time is theirs. Read
+   * from the run's own clock (`remainingMs`), as every other limit of the run.
+   */
+  const walkReserveMs = ctx.remainingMs() * (1 - WALK_RUN_SHARE);
+  const walkTimeLeft = (): number => ctx.remainingMs() - walkReserveMs;
   /** Bound to the run's signal: no write starts after the leader lock is lost or the time is up. */
   const store = new BimSourceStore(deps.db, connector.sourceSystem, ctx.signal);
   /** For the last bookkeeping of a run whose time is up (its signal has aborted). */
@@ -252,15 +303,26 @@ export async function runBimSourceSync(
    * Before every read of the source: the connector may wait for budget room for about a minute, bounded by what
    * the run has left; the call's own timeout is that wait plus one read.
    */
-  const callOptions = (
-    baseTimeoutMs: number = CALL_TIMEOUT_MS,
+  const callOptionsWithin = (
+    baseTimeoutMs: number,
+    leftMs: number,
   ): { timeoutMs: number; budgetWaitMs: number } => {
     const setWait = deps.source.setBudgetWait;
     if (!setWait) return { timeoutMs: baseTimeoutMs, budgetWaitMs: 0 };
-    const wait = Math.max(0, Math.min(BUDGET_WAIT_MS, ctx.remainingMs() - RUN_RESERVE_MS));
+    const wait = Math.max(0, Math.min(BUDGET_WAIT_MS, leftMs));
     setWait(wait);
     return { timeoutMs: baseTimeoutMs + wait, budgetWaitMs: wait };
   };
+  const callOptions = (
+    baseTimeoutMs: number = CALL_TIMEOUT_MS,
+  ): { timeoutMs: number; budgetWaitMs: number } =>
+    callOptionsWithin(baseTimeoutMs, ctx.remainingMs() - RUN_RESERVE_MS);
+  /** A walk read: its wait for budget room never reaches past the walks' part of the run (Q700). */
+  const walkCallOptions = (): { timeoutMs: number; budgetWaitMs: number } =>
+    callOptionsWithin(
+      CALL_TIMEOUT_MS,
+      Math.min(ctx.remainingMs() - RUN_RESERVE_MS, walkTimeLeft()),
+    );
   const cursorBefore = await store.loadCursor();
   const cursor: BimSourceCursor = { ...cursorBefore };
 
@@ -282,6 +344,8 @@ export async function runBimSourceSync(
   /** Records why a part stopped. A cancelled run throws: it writes nothing more. */
   const stopped = (stop: Stop, part: Part, error: unknown): void => {
     if (stop === 'cancelled') throw error;
+    // The walks' part of the run is used (Q700): planned, not a fault. `walks.left` says what waits.
+    if (stop === 'walk_share') return;
     if (stop === 'time_limit') timeUp = true;
     warnings.push({ code: stop, part });
   };
@@ -441,7 +505,61 @@ export async function runBimSourceSync(
     }
   }
 
-  // ---- 2. the folder walks (daily; linked projects every few hours; when asked; a cut walk goes on) ----------
+  // ---- the steps of other tasks (2, 4 and 6) ---------------------------------------------------------------
+
+  const stepContext: BimSourceStepContext = {
+    db: deps.db,
+    connector,
+    sourceSystem: connector.sourceSystem,
+    run: ctx,
+    settings,
+    startedAt,
+    callOptions,
+  };
+  /** What the steps could not show (ADR 0026). Undefined: no step of this run made such a list. */
+  let notShown: SyncNotShownItem[] | undefined;
+  const runStep = async (step: BimSourceSyncStep): Promise<void> => {
+    if (mustStop('steps')) {
+      details.steps.push({ name: step.name, status: 'skipped', read: 0, written: 0 });
+      return;
+    }
+    try {
+      const result = await step.run(stepContext);
+      details.calls += result.calls ?? 0;
+      if (result.notShown) notShown = [...(notShown ?? []), ...result.notShown];
+      if (result.warnings) warnings.push(...result.warnings);
+      // A step that is cut makes the run partial (Q705): one that is cut at every run must show on health.
+      if (result.cut) {
+        warnings.push({
+          code: 'step_cut',
+          step: step.name,
+          reason: result.cutReason ?? (ctx.timedOut ? 'time_limit' : 'budget'),
+        });
+      }
+      details.steps.push({
+        name: step.name,
+        status: result.cut ? 'cut' : 'ok',
+        read: result.read,
+        written: result.written,
+      });
+    } catch (error) {
+      const stop = stopOf(error, ctx);
+      if (stop) {
+        stopped(stop, 'steps', error);
+        details.steps.push({ name: step.name, status: 'cut', read: 0, written: 0 });
+        return;
+      }
+      deps.onError?.('step', error);
+      warnings.push({ code: 'step_failed', step: step.name });
+      details.steps.push({ name: step.name, status: 'failed', read: 0, written: 0 });
+    }
+  };
+
+  // ---- 2. the link step: a project linked here is walked in this run (Q701) --------------------------------
+
+  if (deps.steps?.link) await runStep(deps.steps.link);
+
+  // ---- 3. the folder walks (linked projects only; a slice of the run; when asked; a cut walk goes on) -------
 
   /**
    * One project's walk, or the next part of it. The walk is made of small walks of the connector: first the list of
@@ -585,7 +703,7 @@ export async function runBimSourceSync(
           await onPage(page);
           if (page.last) last = page;
         },
-        callOptions,
+        walkCallOptions,
       );
       return last;
     };
@@ -631,6 +749,8 @@ export async function runBimSourceSync(
           continue;
         }
         if (ctx.signal.aborted) throw ctx.signal.reason;
+        // The walks' part of the run is used: this walk goes on at the next run, from here (Q700).
+        if (walkTimeLeft() <= 0) throw new WalkShareUsedError();
         const last = await read(folder, settings.maxDepth - depth);
         if (last?.complete !== true) incomplete = true;
       }
@@ -695,6 +815,8 @@ export async function runBimSourceSync(
     let ended = 0;
     for (const project of due) {
       if (mustStop('walks')) break;
+      // The walks' part of the run is used (Q700): the projects left are walked first at the next run.
+      if (walkTimeLeft() <= 0) break;
       try {
         const result = await walkProject(project);
         ended += 1;
@@ -704,7 +826,8 @@ export async function runBimSourceSync(
       } catch (error) {
         const stop = stopOf(error, ctx);
         if (!stop) throw error;
-        // Cut: the walk's progress is kept, and this project goes behind the others that are due.
+        // Cut (the budget, the run's time, or the walks' part of it): the walk's progress is kept, and this
+        // project goes behind the others that are due.
         stopped(stop, 'walks', error);
         break;
       }
@@ -712,51 +835,11 @@ export async function runBimSourceSync(
     details.walks.left = due.length - ended;
   }
 
-  // ---- 3 and 5. the steps of other tasks -------------------------------------------------------------------
-
-  const stepContext: BimSourceStepContext = {
-    db: deps.db,
-    connector,
-    sourceSystem: connector.sourceSystem,
-    run: ctx,
-    settings,
-    startedAt,
-    callOptions,
-  };
-  /** What the steps could not show (ADR 0026). Undefined: no step of this run made such a list. */
-  let notShown: SyncNotShownItem[] | undefined;
-  const runStep = async (step: BimSourceSyncStep): Promise<void> => {
-    if (mustStop('steps')) {
-      details.steps.push({ name: step.name, status: 'skipped', read: 0, written: 0 });
-      return;
-    }
-    try {
-      const result = await step.run(stepContext);
-      details.calls += result.calls ?? 0;
-      if (result.notShown) notShown = [...(notShown ?? []), ...result.notShown];
-      if (result.warnings) warnings.push(...result.warnings);
-      details.steps.push({
-        name: step.name,
-        status: result.cut ? 'cut' : 'ok',
-        read: result.read,
-        written: result.written,
-      });
-    } catch (error) {
-      const stop = stopOf(error, ctx);
-      if (stop) {
-        stopped(stop, 'steps', error);
-        details.steps.push({ name: step.name, status: 'cut', read: 0, written: 0 });
-        return;
-      }
-      deps.onError?.('step', error);
-      warnings.push({ code: 'step_failed', step: step.name });
-      details.steps.push({ name: step.name, status: 'failed', read: 0, written: 0 });
-    }
-  };
+  // ---- 4. markTracked: the files the walks found ------------------------------------------------------------
 
   if (deps.steps?.markTracked) await runStep(deps.steps.markTracked);
 
-  // ---- 4. the version lists of the tracked files (every run) -----------------------------------------------
+  // ---- 5. the version lists of the tracked files (every run) -----------------------------------------------
 
   const applyVersions = async (
     file: TrackedSourceFile,
@@ -911,6 +994,8 @@ export async function runBimSourceSync(
     else if (lastDone !== undefined) cursor.versionsAfter = lastDone;
   }
 
+  // ---- 6. the steps after the version lists ----------------------------------------------------------------
+
   for (const step of deps.steps?.afterVersions ?? []) await runStep(step);
 
   // ---- the run's own record --------------------------------------------------------------------------------
@@ -936,7 +1021,7 @@ export async function runBimSourceSync(
   ].slice(0, 30);
   if (notShown) {
     const sorted = sortNotShown(notShown);
-    details.notShown = sorted.slice(0, SYNC_NOT_SHOWN_MAX);
+    details.notShown = cutNotShown(sorted);
     details.notShownCount = sorted.length;
     details.notShownTruncated = sorted.length > SYNC_NOT_SHOWN_MAX;
   }

@@ -11,6 +11,13 @@ import { SYNC_NOT_SHOWN_MAX, syncNotShownItemSchema } from './modules.js';
 
 const orNull = <T extends z.ZodType>(schema: T) => z.union([schema, z.null()]);
 
+/**
+ * `core.source_system.code` of the model source (Autodesk Platform Services / Forma, P2-28). One constant for the
+ * health jobs below, the API's job-to-source map and the connector (`AUTODESK_FORMA_SOURCE_SYSTEM`, checked equal in
+ * `apps/worker/test/p2-integ-w-autodesk-config.test.ts`: the connector does not depend on this package).
+ */
+export const AUTODESK_SOURCE_SYSTEM = 'autodesk_forma';
+
 /** The jobs that write `integration.sync_run` rows (the `job` column; `syncRunDetailsSchema` has one member each). */
 export const SYNC_RUN_JOBS = [
   'catalogue_sync',
@@ -34,7 +41,7 @@ export const syncRunJobSchema = z.enum(SYNC_RUN_JOBS);
  */
 export const INTEGRATION_HEALTH_JOBS: Readonly<Record<string, readonly SyncRunJob[]>> = {
   datoms: ['catalogue_sync', 'asset_state', 'live_poll', 'rollup', 'maintenance', 'events_sync'],
-  autodesk_forma: ['bim_source_sync'],
+  [AUTODESK_SOURCE_SYSTEM]: ['bim_source_sync'],
 };
 
 /**

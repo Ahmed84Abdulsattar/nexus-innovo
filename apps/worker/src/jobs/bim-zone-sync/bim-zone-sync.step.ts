@@ -17,7 +17,14 @@ import {
   ZONES_PER_MODEL_MAX,
   type ZonePlan,
 } from './bim-zone-plan.js';
-import { BimZoneStore, type ZoneSyncCursor, type ZoneSyncDone } from './bim-zone-store.js';
+import type { SyncNotShownItem } from '@nexus/shared';
+import {
+  BimZoneStore,
+  type ZoneNotShownCounts,
+  type ZoneNotShownReason,
+  type ZoneSyncCursor,
+  type ZoneSyncDone,
+} from './bim-zone-store.js';
 
 /**
  * The zone sync (P2-51, ADR 0026): the model's own rooms and areas become the zones of the site layout. Nobody
@@ -36,6 +43,13 @@ import { BimZoneStore, type ZoneSyncCursor, type ZoneSyncDone } from './bim-zone
  *
  * NOT WIRED: no reader exists (the Autodesk connector cannot list rooms, Q506) and the keys are not there (Q527).
  * `jobs.module.ts` gives the step to `BIM_SOURCE_SYNC_STEPS` when a reader is provided, with `withZoneStep`.
+ *
+ * WHAT IS NOT SHOWN (Q704): the step returns `notShown[]` lines of kind `zone`, one per Nexus project and reason,
+ * with a count and no name: rooms on no known level (`unknown_level`), outlines the shape check refused
+ * (`geometry_invalid`), far from the project (`too_far_from_project`), or with no project point to measure from
+ * (`no_project_point`). They are the counts of the read that stored each model's current zones (`done.n` in the
+ * cursor), so the list is the whole current picture at every run, also when nothing was read. The other reasons
+ * (a failed read, no room list, too many rooms) stay in the log lines.
  *
  * A read that fails, says "no room list" (`found: false`), or has too many rooms or outline positions changes
  * nothing and retires nothing, and that version is not read again for `ZONE_RETRY_MS` (a new version is read at
@@ -256,7 +270,8 @@ export class BimZoneSyncStep implements BimSourceSyncStep {
         this.report(model.modelId, plan, read.invalidRows, log);
         tooFar += plan.counts.boundaryRefused.too_far_from_project ?? 0;
         noPoint += plan.counts.boundaryRefused.no_project_point ?? 0;
-        cursor.done[model.modelId] = mark;
+        const n = notShownCounts(plan);
+        cursor.done[model.modelId] = { ...mark, ...(n ? { n } : {}) };
         delete cursor.tried[model.modelId];
       }
       finished = true;
@@ -288,7 +303,8 @@ export class BimZoneSyncStep implements BimSourceSyncStep {
       }
     }
     if (saveFailed) throw saveFailed.error;
-    return result;
+    const notShown = notShownLines(models, cursor);
+    return notShown.length > 0 ? { ...result, notShown } : result;
   }
 
   /** One line per reason: why a room of this model is not a zone, or has no outline. Counts only. */
@@ -314,4 +330,44 @@ export class BimZoneSyncStep implements BimSourceSyncStep {
     }
     if (counts.retireSkipped) line('retire_skipped', 1);
   }
+}
+
+/** What one read could not make a zone, or an outline of, by the reason of integration health (Q704). */
+function notShownCounts(plan: ZonePlan): ZoneNotShownCounts | undefined {
+  const counts: ZoneNotShownCounts = {};
+  const add = (reason: ZoneNotShownReason, count: number): void => {
+    if (count > 0) counts[reason] = (counts[reason] ?? 0) + count;
+  };
+  add('unknown_level', plan.counts.unknownLevel + plan.counts.noLevel);
+  for (const [refusal, count] of Object.entries(plan.counts.boundaryRefused)) {
+    add(
+      refusal === 'too_far_from_project' || refusal === 'no_project_point'
+        ? refusal
+        : 'geometry_invalid',
+      count ?? 0,
+    );
+  }
+  return Object.keys(counts).length > 0 ? counts : undefined;
+}
+
+/**
+ * The step's `notShown[]` (Q704): for every live model whose CURRENT version's zones are stored, the counts of that
+ * read, added up per Nexus project and reason. One line each, with a count and no name.
+ */
+function notShownLines(
+  models: readonly { modelId: string; projectId: string; sourceVersionId: string }[],
+  cursor: ZoneSyncCursor,
+): SyncNotShownItem[] {
+  const lines = new Map<string, SyncNotShownItem & { count: number }>();
+  for (const model of models) {
+    const done = cursor.done[model.modelId];
+    if (done?.n === undefined || done.v !== model.sourceVersionId) continue;
+    for (const [reason, count] of Object.entries(done.n) as [ZoneNotShownReason, number][]) {
+      const key = `${model.projectId} ${reason}`;
+      const line = lines.get(key);
+      if (line) line.count += count;
+      else lines.set(key, { kind: 'zone', projectId: model.projectId, name: null, reason, count });
+    }
+  }
+  return [...lines.values()];
 }

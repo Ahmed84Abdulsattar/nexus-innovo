@@ -3,6 +3,7 @@ import type { DB, Database } from '@nexus/db';
 import {
   API_CALL_ENDPOINTS,
   API_CALL_SOURCES,
+  AUTODESK_SOURCE_SYSTEM,
   BUDGET_WINDOWS,
   HEALTH_NOT_SHOWN_DETAILS_MAX_CHARS,
   INTEGRATION_HEALTH_DEFAULT_SOURCE,
@@ -39,7 +40,7 @@ export const SOURCE_SYSTEM = INTEGRATION_HEALTH_DEFAULT_SOURCE;
 const JOB_SOURCE: Partial<Record<SyncRunJob, string>> = {
   maintenance: 'nexus',
   rollup: 'nexus',
-  bim_source_sync: 'autodesk_forma',
+  bim_source_sync: AUTODESK_SOURCE_SYSTEM,
 };
 export const sourceOf = (job: SyncRunJob): string => JOB_SOURCE[job] ?? SOURCE_SYSTEM;
 

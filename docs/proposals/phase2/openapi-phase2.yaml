@@ -2214,7 +2214,10 @@ components:
       type: object
       description: |
         One thing an Autodesk job could not show, and why (ADR 0026). Written by the worker into its run's
-        details. Fixed words only; `name` is the source's own name, shown as text.
+        details. Fixed words only; `name` is the source's own name, shown as text. A COUNTED line (`count` set,
+        P2-INTEG-W) stands for several things of one kind and reason, with no name: all the source projects that
+        match no Nexus project (one line, `projectId` null), or the rooms of one project that are not zones or have
+        no outline (one line per project and reason).
       required: [kind, projectId, name, reason]
       additionalProperties: false
       properties:
@@ -2241,6 +2244,9 @@ components:
             - no_boundary
             - no_view_for_level
             - several_views_for_level
+            - unknown_level
+            - no_project_point
+        count: { type: integer, minimum: 1, description: 'How many things this line stands for, when it stands for more than a named one.' }
     ClientConfig:
       type: object
       description: |
