@@ -28,7 +28,7 @@ Everything is in one resource group per environment, in **UAE North**, except th
 | Key Vault | `kv-nexus-dev` | `keyVault.bicep` | Every secret (section 5). RBAC mode, soft delete, **no public endpoint** |
 | Container Registry | `crnexusdev` | `acr.bicep` | Images; no admin user, pulls by managed identity. Public endpoint (Entra only) |
 | PostgreSQL Flexible Server 16 | `psql-nexus-dev`, database `nexus` | `postgres.bicep` | **No public endpoint, no firewall rule.** `PG_TRGM` allowed, TLS 1.2+, connection throttling, Entra auth on. Its Entra administrators: the `migrate` identity, plus the `ops` identity only while the set-up window is open (after it is closed, `ad-admin list` shows `migrate` and, if one is set, the break-glass group), no TimescaleDB |
-| Web PubSub | `wps-nexus-dev`, hub `nexus` | `webPubSub.bicep` | Live push. **Unused for now:** push is deferred in phase 1 (ADR 0017, on another branch); kept so the push work needs no infra change. Access keys off |
+| Web PubSub | `wps-nexus-dev`, hub `nexus` | `webPubSub.bicep` | Live push. **Unused for now:** push is deferred in phase 1 (ADR 0017); kept so the push work needs no infra change. Access keys off |
 | Storage account | `stnexusdev` | `storage.bicep` | Hook for later (files, phase 2). No containers, no shared keys, **no public endpoint** |
 | Static Web App | `stapp-nexus-dev` | `staticWebApp.bicep` | `apps/web` (deployed by S0-07) |
 | Container Apps environment | `cae-nexus-dev` | `containerAppsEnvironment.bicep` | VNet-integrated (`snet-aca`), external ingress for the api only |
@@ -282,7 +282,7 @@ Check prices for UAE North in the Azure pricing calculator before the first depl
 | Web PubSub | `Free_F1` (20 connections, no SLA) | `Standard_S1`, 1 unit (1,000 connections) | units (unused until push is built, ADR 0017) |
 | Static Web Apps | Free | Standard | flat per app |
 | Container Registry | Basic | Standard | SKU, storage |
-| Alert rules | off | 8 log rules, 7 metric rules | per rule a month, more for the rules that run every 5 minutes. Metric rules cost very little |
+| Alert rules | off | 10 log rules, 7 metric rules (`infra/modules/alerts.bicep`) | per rule a month, more for the rules that run every 5 minutes. Metric rules cost very little |
 | Ops container | only while 4.1 steps 3 to 6 run | the same | per second; delete it after use |
 | VNet, Key Vault, Storage, managed identities | free / standard / LRS | free / standard / ZRS | almost nothing at Nexus volumes |
 
