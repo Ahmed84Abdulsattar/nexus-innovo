@@ -66,6 +66,8 @@ tags:
     description: Long-lead materials, read from a system that is not named yet (ADR 0026, P2-49). Paused; the shapes are revised with P2-49.
   - name: cctv
     description: Cameras and stream tickets (ADR 0019).
+  - name: client-timings
+    description: Timing marks of the model and sheet viewer, for the loading budgets (P2-36a). No user data.
   - name: internal
     description: Routes for the media gateway, on a private listener, with a shared secret. Never reachable from the internet.
 
@@ -319,6 +321,69 @@ paths:
                     - { key: unknown, label: Unknown }
                 featureFlags:
                   project.bim: true
+
+  /v1/client-timings:
+    post:
+      tags: [client-timings]
+      operationId: sendClientTimings
+      summary: Timing marks of the model and sheet viewer (no user data).
+      x-permission: any-signed-in
+      x-scope: none
+      description: |
+        **Built in P2-36a** (`06-model-loading-performance.md` section 8.5). The viewer sends the timing marks it
+        set while a model or a sheet loaded, at most 20 a call, so production shows how long users wait. The API
+        writes each mark as one metric line (`nexus.client.timing`) and stores nothing.
+
+        The body is strict: any field the schema does not name is a 422, and so is a number outside its bound.
+        A mark says how long a step took and on what kind of device and network, never who: there is no user,
+        name, email, address, project or free text in it, and the API records none of those beside it, also not in
+        a log line of the request or of its limit. `@AnySignedIn`, because a mark belongs to no project.
+
+        Rate-limited per user in its own bucket: 10 calls a minute, then a 429 `client_timings_rate_limited`
+        with `Retry-After`; the marks of a refused call are not written. A client that is refused drops its marks:
+        they are never retried in a loop.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClientTimingsBody'
+            example:
+              marks:
+                - { mark: model.open, ms: 0, delivery: aps_viewable, cache: cold, network: 4g, device: tablet, app: 1.4.0+3f999ed }
+                - mark: model.first_visible
+                  ms: 4180
+                  delivery: aps_viewable
+                  cache: cold
+                  network: 4g
+                  device: tablet
+                  bytes: 2900000
+                  resourceId: 0193a7c2-0000-7000-8000-0000000000e7
+                  resourceVersion: 3
+                  app: 1.4.0+3f999ed
+      responses:
+        '204':
+          description: The marks were written as metrics.
+        '429':
+          description: |
+            `client_timings_rate_limited`: this user sent more than 10 calls in a minute. The marks of this call
+            were not written. Drop them; do not retry in a loop.
+          headers:
+            Retry-After:
+              description: Seconds to wait before the next call.
+              schema: { type: integer, format: int32, minimum: 1, maximum: 60 }
+              example: 30
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Too Many Requests
+                status: 429
+                detail: Too many timing calls. Try again later.
+                code: client_timings_rate_limited
+                correlationId: 5b0f6c1e-7d2a-4c53-9a44-0d1f2e3a4b5f
 
   /v1/projects/{projectId}/buildings:
     get:
@@ -1832,6 +1897,7 @@ components:
         - cctv_session_limit
         - cctv_ticket_rate_limited
         - cctv_gateway_unavailable
+        - client_timings_rate_limited
 
     ProjectListItemPhase1:
       type: object
@@ -2419,6 +2485,50 @@ components:
             heightM: { type: number, minimum: -100000, maximum: 100000 }
         headingDeg: { type: number, minimum: 0, exclusiveMaximum: 360 }
         scale: { type: number, exclusiveMinimum: 0, maximum: 1000000 }
+    ClientTimingsBody:
+      type: object
+      additionalProperties: false
+      required: [marks]
+      properties:
+        marks:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/ClientTimingMark'
+    ClientTimingMark:
+      type: object
+      additionalProperties: false
+      description: One timing mark (`06` section 8.5). `ms` is the time since the matching `*.open`, 0 for the `open` itself. The ids are ids only, never a name.
+      required: [mark, ms, delivery, cache, network, device, app]
+      properties:
+        mark:
+          type: string
+          enum: [model.open, model.access, model.first_visible, model.full_detail, model.level, plan.open, plan.first_view, plan.zoom]
+        ms: { type: integer, minimum: 0, maximum: 600000 }
+        delivery:
+          $ref: '#/components/schemas/ModelDelivery'
+        cache:
+          type: string
+          enum: [cold, warm, first_3d_use]
+          description: '`warm`: the resource timing shows fewer bytes on the wire than the body holds (a 304).'
+        network:
+          type: string
+          enum: [slow-2g, 2g, 3g, 4g, unknown]
+          description: '`navigator.connection.effectiveType`, or `unknown` when the browser gives none.'
+        device:
+          type: string
+          enum: [phone, tablet, desktop]
+        bytes: { type: integer, minimum: 0, maximum: 2147483647 }
+        fps: { type: number, minimum: 0, maximum: 240, description: Once per model session. }
+        usedMemoryMb: { type: integer, minimum: 0, maximum: 16384, description: Once per model session. }
+        quality: { type: number, minimum: 0, maximum: 1, description: Once per model session. }
+        resourceId: { type: string, format: uuid, description: The model version id (or a sheet's id). }
+        resourceVersion: { type: integer, minimum: 1, maximum: 1000000 }
+        app:
+          type: string
+          pattern: '^\d{1,5}\.\d{1,5}\.\d{1,5}(?:\+[0-9a-f]{7,40})?$'
+          description: "The web app's build stamp: its package version, and optionally `+` and the commit (7 to 40 lower-case hex digits), for example `0.0.0+3f999ed`. No underscore and no free letters (Q718, Q719)."
     ModelDelivery:
       type: string
       enum: [aps_viewable, arcgis_scene_layer]

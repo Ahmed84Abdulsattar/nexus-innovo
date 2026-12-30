@@ -16,6 +16,8 @@ export const PHASE2_PROBLEM_CODES = [
   'cctv_session_limit', // 429
   'cctv_ticket_rate_limited', // 429
   'cctv_gateway_unavailable', // 503
+  // client timings (P2-36a): more than CLIENT_TIMINGS_MAX_PER_USER_PER_MINUTE calls; carries Retry-After
+  'client_timings_rate_limited', // 429
 ] as const;
 export const phase2ProblemCodeSchema = z.enum(PHASE2_PROBLEM_CODES);
 export type Phase2ProblemCode = z.infer<typeof phase2ProblemCodeSchema>;
