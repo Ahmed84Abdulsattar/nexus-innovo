@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { deletableTables } from '../hard-rules/roles-grants.js';
+import { deletableTables, deleteGrants } from '../hard-rules/roles-grants.js';
 
 /**
  * P2-26, the phase 2 QA pass: hard rules 2, 3 and 8 of CLAUDE.md, read from the text of every code file git knows (or
@@ -136,11 +136,18 @@ const isSearchable = (name: string): boolean =>
     .filter(Boolean)
     .every((word) => GENERIC_WORDS.has(word) || /^\d+$/.test(word));
 
-/** Where a name must never be written: the source of the apps and packages, the migrations and the scripts. */
+/**
+ * Where a name must never be written: the source of the apps and packages, the database package's own source
+ * (`db/src`), the migrations and the scripts.
+ */
 const NAME_FREE =
-  /^(apps\/[^/]+\/src|packages\/[^/]+\/src|packages\/connectors\/[^/]+\/src|db\/migrations|scripts)\//;
+  /^(apps\/[^/]+\/src|packages\/[^/]+\/src|packages\/connectors\/[^/]+\/src|db\/src|db\/migrations|scripts)\//;
 
-/** The name in any case, and also with its spaces and dashes left out (`Ghaf Woods` is `GHAFWOODS` too). */
+/**
+ * The name in any case, and also with its spaces, `_` and `-` left out on both sides (`Ghaf Woods`, `ghaf_woods` and
+ * `GHAFWOODS` are one name). The squeezed match can also join the end of one word to the start of the next in the
+ * text; that only ever finds more, never less, and a name of at least 4 letters makes a chance match rare (none today).
+ */
 function namesIn(text: string, names: string[]): string[] {
   const lower = text.toLowerCase();
   const squeezed = lower.replace(/[\s_-]+/g, '');
@@ -333,6 +340,21 @@ describe('hard rules 2, 3 and 8 in the text of the repository (P2-26)', { timeou
     expect(rule8Problems('apps/worker/test/x.test.ts', 'DELETE FROM core.asset')).toEqual([]);
   });
 
+  it('the reader of db/roles.sql fails closed (review M2, re-check nit)', () => {
+    expect(
+      deleteGrants('GRANT SELECT, DELETE ON a.b, c.d TO nexus_api, nexus_worker;'),
+    ).toHaveLength(4);
+    expect(deleteGrants('GRANT UPDATE (x, y) ON a.b TO nexus_api;')).toEqual([]);
+    for (const sql of [
+      "DO $$ BEGIN EXECUTE 'GRANT DELETE ON core.asset TO nexus_api'; END $$;",
+      "DO $x$ BEGIN EXECUTE 'GRANT DELETE ON core.asset TO nexus_api'; END $x$;",
+      'GRANT ALL ON core.asset TO nexus_api;',
+      'GRANT DELETE ON ALL TABLES IN SCHEMA core TO nexus_api;',
+    ]) {
+      expect(() => deleteGrants(sql), sql).toThrow(/db\/roles\.sql/);
+    }
+  });
+
   it('rule 2: the DATOMS host is named in the DATOMS client only, and the API, web and shared code name no DATOMS access variable', () => {
     // The client does name it: the scan sees the real thing.
     expect(files.some((f) => DATOMS_HOST_ALLOWED(f.name) && DATOMS_HOST.test(f.text))).toBe(true);
@@ -355,6 +377,7 @@ describe('hard rules 2, 3 and 8 in the text of the repository (P2-26)', { timeou
     expect(namesIn('const s = "Ghaf Woods";', ['GHAFWOODS'])).toEqual(['GHAFWOODS']);
     const inScope = files.filter((f) => NAME_FREE.test(f.name));
     expect(inScope.some((f) => f.name.startsWith('db/migrations/'))).toBe(true);
+    expect(inScope.some((f) => f.name.startsWith('db/src/'))).toBe(true);
     expect(inScope.some((f) => f.name.startsWith('scripts/'))).toBe(true);
     const found = inScope.flatMap((f) => namesIn(f.text, searched).map((n) => `${f.name}: ${n}`));
     expect(found).toEqual([]);
