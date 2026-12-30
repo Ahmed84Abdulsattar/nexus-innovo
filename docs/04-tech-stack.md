@@ -141,6 +141,8 @@ Order on a new machine: `pnpm db:migrate`, then `pnpm db:seed` (it creates the t
 
 Local development: Postgres from docker-compose (or `scripts/pg-local.ps1` on Windows without Docker), `DATOMS_LIVE=false`, `LIVE_MODE=poll`, and either `AUTH_MODE=dev` or a real dev Entra app registration.
 
+The laptop demo (P2-24, `docs/runbooks/laptop-demo.md`) reads none of the variables above from a `.env` file. It sets them itself for each process (`APP_ENV=local`, the dev sign-in, `DATOMS_LIVE=false`, its own database `nexus_demo`) and refuses to start when a DATOMS, Autodesk, Entra or Azure secret is set in the terminal (Q754). Its own settings (the demo database name, the local PostgreSQL, the two demo ports and the ArcGIS browser key) are listed in `.env.demo.example`, names only; they are read from the terminal or a git-ignored `.env.demo`, and no app reads them.
+
 There is no Microsoft Graph secret: the `nexus-api` token carries only the groups assigned to the application, so the 200-group overage path is not used (ADR 0008, Q16). Poll scope and budget share per environment are **settings** (`poll.subset_external_ids`, `budget.max_share`) set by `db/seeds/` (ADR 0005). The share has a second, environment-side limit: `DATOMS_MAX_SHARE_CEILING` (worker only, section above), because `nexus_api` can write `core.setting`. The share in use is always `min(budget.max_share, DATOMS_MAX_SHARE_CEILING)`, applied when the setting is read and again inside the budget tracker.
 
 ## External services
