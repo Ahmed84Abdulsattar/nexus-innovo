@@ -172,6 +172,74 @@ describe('token validation (EntraJwtGuard)', () => {
   });
 });
 
+describe('guest accounts (Q781): Nexus users are Innovo employees only', () => {
+  const OTHER_TENANT = '22222222-3333-4444-8555-666666666666';
+
+  function expectGuestRefused(res: {
+    statusCode: number;
+    headers: Record<string, unknown>;
+    json(): unknown;
+  }) {
+    expectProblem(res, 401);
+    expect(res.json()).toMatchObject({
+      code: 'guest_account_refused',
+      detail: 'Guest accounts cannot sign in to Nexus.',
+    });
+  }
+
+  it.each([
+    ['another Entra tenant (v1 STS form)', `https://sts.windows.net/${OTHER_TENANT}/`],
+    ['another Entra tenant (v2 form)', `https://login.microsoftonline.com/${OTHER_TENANT}/v2.0`],
+    ['a personal Microsoft account', 'live.com'],
+    [
+      'the Microsoft account tenant',
+      'https://sts.windows.net/9188040d-6c67-4c5b-b112-36a304b66dad/',
+    ],
+    ['a Google account', 'google.com'],
+    ['an empty idp', ''],
+  ])('refuses a valid token whose idp is %s with 401 guest_account_refused', async (_case, idp) => {
+    expectGuestRefused(await t.get('/v1/test-auth/any', await t.token({ claims: { idp } })));
+  });
+
+  it('refuses an idp that is not text (fail closed)', async () => {
+    for (const idp of [1, true, ['live.com'], { iss: 'x' }, null]) {
+      expectGuestRefused(await t.get('/v1/test-auth/any', await t.token({ claims: { idp } })));
+    }
+  });
+
+  it('refuses the optional claim acct = 1 (guest), as a number or a string', async () => {
+    for (const acct of [1, '1']) {
+      expectGuestRefused(await t.get('/v1/test-auth/any', await t.token({ claims: { acct } })));
+    }
+  });
+
+  it("accepts a member: no idp, or this tenant's own issuer in either form, any case", async () => {
+    const own = [
+      undefined,
+      t.config.auth.issuer,
+      `https://login.microsoftonline.com/${TENANT_ID}/v2.0`,
+      `https://sts.windows.net/${TENANT_ID}/`,
+      `HTTPS://STS.WINDOWS.NET/${TENANT_ID.toUpperCase()}/`,
+    ];
+    for (const idp of own) {
+      const res = await t.get('/v1/test-auth/any', await t.token({ claims: { idp } }));
+      expect(res.statusCode).toBe(200);
+    }
+    const member = await t.get('/v1/test-auth/any', await t.token({ claims: { acct: 0 } }));
+    expect(member.statusCode).toBe(200);
+  });
+
+  it("an idp that only starts like this tenant's issuer is a guest", async () => {
+    for (const idp of [
+      `https://sts.windows.net/${TENANT_ID}/extra`,
+      `https://sts.windows.net/${TENANT_ID}`,
+      `https://evil.example/${TENANT_ID}/v2.0`,
+    ]) {
+      expectGuestRefused(await t.get('/v1/test-auth/any', await t.token({ claims: { idp } })));
+    }
+  });
+});
+
 describe('groups claim (ADR 0008)', () => {
   it('refuses a token with a group overage marker with 403 and no Graph call', async () => {
     const res = await t.get(

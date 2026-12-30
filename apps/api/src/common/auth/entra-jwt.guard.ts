@@ -9,6 +9,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import type { ProblemCode } from '@nexus/shared';
 import { errors, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import { APP_CONFIG, type AppConfig } from '../../config/env.js';
 import {
@@ -31,6 +32,14 @@ const CLOCK_TOLERANCE_SECONDS = 30;
  * which check failed. The cause goes to the debug log. Only a missing header has its own text.
  */
 export const INVALID_TOKEN_DETAIL = 'Invalid or expired token.';
+
+/**
+ * The 401 of a valid token of a guest (B2B) account (P2-SEC, Q781): Nexus users are Innovo employees only, and
+ * external users are out of scope. The signature, issuer, tenant and audience were already proven, so the code
+ * tells the web app what to say without telling a forger anything.
+ */
+export const GUEST_ACCOUNT_CODE: ProblemCode = 'guest_account_refused';
+export const GUEST_ACCOUNT_DETAIL = 'Guest accounts cannot sign in to Nexus.';
 
 /** The overage warning is written at most once per user in this time, so one user cannot flood the log. */
 export const OVERAGE_LOG_INTERVAL_MS = 5 * 60 * 1000;
@@ -78,6 +87,7 @@ export class EntraJwtGuard implements CanActivate {
     // Before any database work and before any log line a caller could cause: keyed on the validated
     // oid, and it counts deactivated users and refused (overage) tokens too.
     this.userRateLimit.check(oid);
+    this.refuseGuest(payload);
     const identity = this.identityFrom(payload, oid, request);
 
     let access;
@@ -134,6 +144,43 @@ export class EntraJwtGuard implements CanActivate {
       throw new ForbiddenException(`Token lacks the ${auth.requiredScope} scope.`);
     }
     return payload;
+  }
+
+  /**
+   * Refuses a token of a guest account (Q781). Microsoft's access token claims reference
+   * (https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference, `idp`): "This value
+   * is identical to the value of the Issuer claim unless the user account isn't in the same tenant as the issuer,
+   * such as guests. Use the value of `iss` if the claim isn't present." A guest of another Entra tenant has that
+   * tenant's STS address there, a personal account `live.com` or the Microsoft account tenant. So:
+   * - no `idp`: a member (the issuer, already checked, is this tenant's);
+   * - an `idp` that is this tenant's issuer (the v2 form `iss` has, or the v1 form `https://sts.windows.net/<tid>/`):
+   *   a member;
+   * - any other `idp`, or one that is not text: a guest, refused (fail closed).
+   * Second marker, when the app registration asks for it: the optional claim `acct` is `1` for a guest
+   * (https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference). "Assignment required" on
+   * the enterprise app stays the main gate (Ahmed's Entra setting); this is the API's own check behind it.
+   */
+  private refuseGuest(payload: JWTPayload): void {
+    const idp = payload['idp'];
+    const acct = payload['acct'];
+    const guest =
+      (idp !== undefined && !(typeof idp === 'string' && this.isOwnIssuer(idp))) ||
+      acct === 1 ||
+      acct === '1';
+    if (!guest) return;
+    this.logger.debug('Token rejected: a guest account (idp or acct)');
+    throw new UnauthorizedException({ message: GUEST_ACCOUNT_DETAIL, code: GUEST_ACCOUNT_CODE });
+  }
+
+  /** This tenant's own issuer, in the v2 form of `iss` or the v1 form of Entra's STS. Compared without case. */
+  private isOwnIssuer(value: string): boolean {
+    const { issuer, tenantId } = this.config.auth;
+    const own = [
+      issuer,
+      `https://login.microsoftonline.com/${tenantId}/v2.0`,
+      `https://sts.windows.net/${tenantId}/`,
+    ].map((v) => v.toLowerCase());
+    return own.includes(value.trim().toLowerCase());
   }
 
   /** 401 with the constant text; the cause is for our debug log only. */
