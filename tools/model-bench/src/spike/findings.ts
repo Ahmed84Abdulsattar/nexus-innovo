@@ -13,7 +13,10 @@ import type { Finding, LonLat, SpikeMeasure, Verdict } from './shared/types.js';
  * those need the viewer and a person (the spike page), and `spike:report` puts both together.
  */
 
-export type MeasureFacts = Omit<SpikeMeasure, 'findings' | 'suggestions'>;
+export type MeasureFacts = Omit<SpikeMeasure, 'findings' | 'suggestions' | 'person'>;
+
+/** The placement refusals that mean "this model has no location": what S6 must give on an unset model. */
+export const UNSET_REFUSALS: readonly string[] = ['unset_location', 'no_position'];
 
 export interface PersonStatements {
   /** The person states that the model's Revit location was never set (Revit's `<Default>`). */
@@ -211,12 +214,23 @@ export function measureFindings(facts: MeasureFacts, person: PersonStatements = 
         ([lon, lat]) => Math.abs(lon - pos[0]) < 1e-6 && Math.abs(lat - pos[1]) < 1e-6,
       )
     : false;
+  // PASS only on a model the person states is unset AND that the connector's own placement refuses as unset. The
+  // coordinates given with --revit-default stay suggestions: they count once they are in UNSET_POSITIONS_LL84 and
+  // a model is measured again.
+  const refusedAsUnset = placement.why !== undefined && UNSET_REFUSALS.includes(placement.why);
   out.push(
     finding(
       'S6',
       "A model at Revit's default location is recognised as unset",
-      person.locationUnset && pos && !unset ? 'FAIL' : 'UNKNOWN',
+      !person.locationUnset
+        ? 'UNKNOWN'
+        : refusedAsUnset
+          ? 'PASS'
+          : pos && !unset
+            ? 'FAIL'
+            : 'UNKNOWN',
       [
+        `placeAutodeskBox: ${placement.placed ? 'placed' : `not placed (${placement.why ?? '—'})`}.`,
         `positionLL84: ${list(pos, 7)}${unset ? ' (an unset signature already)' : ''}.`,
         person.locationUnset
           ? "The person states that this model's location was never set."
@@ -356,7 +370,7 @@ export function measureFindings(facts: MeasureFacts, person: PersonStatements = 
     .map(([name, v]) => `${name} ${v.requests} request(s) in ${v.ms} ms`)
     .join('; ');
   out.push(
-    finding('Q527', 'The cost of reading one model version, in requests', 'PASS', [
+    finding('Q527', 'The cost of reading one model version, in requests', 'MEASURED', [
       perRead || '—',
       `Rate limit headers: ${Object.keys(facts.calls.rateLimitHeaders).join(', ') || 'none seen'}.`,
       "The viewer's opening is counted on the spike page.",

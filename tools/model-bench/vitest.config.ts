@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
+import { kitAlias } from './test/kit-alias.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -8,12 +9,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   resolve: {
     // P2-41a-PREP: the spike and its tests run the connector's own source, which imports these names; the bench
-    // installs only its own lockfile, so they point at its shims (src/spike/nexus-core.ts, test/spike/kit.ts).
+    // installs only its own lockfile, so they point at its shims (src/spike/nexus-core.ts; the test kit's in test/kit-alias.ts).
     alias: [
-      {
-        find: /^@nexus\/connectors-core\/testing$/,
-        replacement: path.join(here, 'test/spike/kit.ts'),
-      },
+      kitAlias(here),
       {
         find: /^@nexus\/connectors-core$/,
         replacement: path.join(here, 'src/spike/nexus-core.ts'),

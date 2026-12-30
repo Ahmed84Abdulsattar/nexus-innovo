@@ -4,11 +4,20 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
+import { UsageError } from '../../src/lib/args.js';
+import { labelsFlag } from '../../src/spike/cli/common.js';
+import {
+  measureFindings,
+  type MeasureFacts,
+  type PersonStatements,
+} from '../../src/spike/findings.js';
 import { measure } from '../../src/spike/measure.js';
-import { NetworkLog, defaultChoice, pageToken } from '../../src/spike/page-run.js';
+import { NetworkLog, defaultChoice, pageToken, parsePageFlags } from '../../src/spike/page-run.js';
 import { SPIKE_CSP_REPORT_ONLY, pageConfig, spikeRoutes } from '../../src/spike/page-server.js';
 import { createRecorder } from '../../src/spike/recorder.js';
 import {
+  combinedSVerdicts,
+  gateText,
   measureMarkdown,
   pageFindings,
   reportMarkdown,
@@ -38,6 +47,30 @@ async function syntheticMeasure(): Promise<SpikeMeasure> {
   );
 }
 
+/** The same measure as another model: other facts, its findings computed again as spike:measure does. */
+function asModel(
+  base: SpikeMeasure,
+  label: string,
+  change: (m: SpikeMeasure) => void,
+  person: PersonStatements = {},
+): SpikeMeasure {
+  const m = structuredClone(base);
+  m.label = label;
+  change(m);
+  const facts: Partial<SpikeMeasure> = { ...m };
+  delete facts.findings;
+  delete facts.suggestions;
+  delete facts.person;
+  m.findings = measureFindings(facts as MeasureFacts, person);
+  m.person = {
+    locationUnset: person.locationUnset === true,
+    revitDefaults: person.revitDefaults ?? [],
+  };
+  return m;
+}
+
+const NONCE = 'synthetic-run-nonce-0123456789';
+
 function page(
   measured: SpikeMeasure,
   key: 'pinned' | 'preview',
@@ -49,6 +82,7 @@ function page(
     viewerKey: key,
     viewerRequested: key === 'pinned' ? '7.*' : '8.*',
     viewerLoaded: key === 'pinned' ? '7.110.0' : '8.0.1',
+    format: 'svf',
     tokenChoice: 'two_legged_one_file',
     savedAt: '2026-12-30T10:00:00.000Z',
     userAgent: 'synthetic',
@@ -98,47 +132,116 @@ function page(
 }
 
 describe('spike:report', () => {
-  it('passes S1 to S10 only when the measure, S10(a) on the pinned viewer and S10(b) all agree', async () => {
+  it('passes an S item only on a model that tests its path: S2 the matrix, S3 the angle, S6 an unset model', async () => {
     const measured = await syntheticMeasure();
     expect(sVerdicts(measured, []).S10).toBe('UNKNOWN');
     const pages = [page(measured, 'pinned'), page(measured, 'preview')];
-    const s = sVerdicts(measured, pages);
-    expect(s).toEqual({
+    // The synthetic model has a refPointTransform: S10(a) tests the matrix path (S2), never the angle path (S3).
+    expect(Array.isArray(measured.svf.refPointTransform)).toBe(true);
+    expect(sVerdicts(measured, pages)).toEqual({
       S1: 'PASS',
       S2: 'PASS',
-      S3: 'PASS',
+      S3: 'UNKNOWN',
       S4: 'PASS',
       S5: 'PASS',
-      S6: 'PASS',
+      // Coordinates given with --revit-default are suggestions only.
+      S6: 'UNKNOWN',
       S7: 'PASS',
       S8: 'PASS',
       S9: 'PASS',
       S10: 'PASS',
     });
-    const md = reportMarkdown({
-      measure: measured,
-      pages,
-      networks: [],
-      csp: {
-        label: 'synthetic',
-        byDirective: { 'script-src-elem': ['https://developer.api.autodesk.com'] },
-        reports: 1,
+    const md = reportMarkdown([
+      {
+        measure: measured,
+        pages,
+        networks: [],
+        csp: {
+          label: 'synthetic',
+          byDirective: { 'script-src-elem': ['https://developer.api.autodesk.com'] },
+          reports: 1,
+        },
       },
-    });
-    expect(md).toContain('`AUTODESK_SHAPE_READER_ENABLED` may be set to true');
+    ]);
+    expect(md).toContain('`AUTODESK_SHAPE_READER_ENABLED` stays false');
+    expect(md).toContain('S3 needs a model without a matrix and with a non-zero angle');
+    expect(md).toContain('S6 needs a model measured with --location-unset');
+    expect(md).not.toContain('S2 needs');
     expect(md).toContain('`script-src-elem`: `https://developer.api.autodesk.com`');
     expect(md).toContain('[54.3773, 24.4539]');
     expect(md).toContain(urnOf(OBJECT_ID));
 
+    // A model without a matrix and with an angle: S3 is tested, S2 is not.
+    const angled = asModel(measured, 'angled', (m) => {
+      delete m.svf.refPointTransform;
+      m.svf.angleToTrueNorth = 12.5;
+    });
+    const angledPages = [page(angled, 'pinned')];
+    expect(sVerdicts(angled, angledPages)).toMatchObject({ S2: 'UNKNOWN', S3: 'PASS' });
+    // No angle (or a near-zero one): the angle path is not tested either.
+    const flat = asModel(measured, 'flat', (m) => {
+      delete m.svf.refPointTransform;
+      m.svf.angleToTrueNorth = 0.001;
+    });
+    expect(sVerdicts(flat, [page(flat, 'pinned')])).toMatchObject({ S2: 'UNKNOWN', S3: 'UNKNOWN' });
+
+    // An unset model, stated and refused as unset by the connector's own placement: S6 passes.
+    const unset = asModel(
+      measured,
+      'unset',
+      (m) => {
+        m.placement = { placed: false, why: 'unset_location' };
+      },
+      { locationUnset: true },
+    );
+    expect(sVerdicts(unset, []).S6).toBe('PASS');
+    // Stated unset, but placed by the connector: S6 fails.
+    const placedAnyway = asModel(measured, 'placed-anyway', () => undefined, {
+      locationUnset: true,
+    });
+    expect(sVerdicts(placedAnyway, []).S6).toBe('FAIL');
+
+    // The three together cover every path: the gate opens.
+    const all = [
+      { measure: measured, pages, networks: [], csp: null },
+      { measure: angled, pages: angledPages, networks: [], csp: null },
+      { measure: unset, pages: [], networks: [], csp: null },
+    ];
+    const combined = combinedSVerdicts(all);
+    expect(Object.values(combined.verdicts).every((v) => v === 'PASS')).toBe(true);
+    expect(combined.passedOn.S3).toEqual(['angled']);
+    expect(gateText(all)).toContain('`AUTODESK_SHAPE_READER_ENABLED` may be set to true');
+    const both = reportMarkdown(all);
+    expect(both).toContain('| S3 | UNKNOWN | **PASS** | UNKNOWN | **PASS** |');
+    expect(both).toContain('# Model `angled`');
+
     const wrong = [page(measured, 'pinned', { s10b: { verdict: 'wrong', note: '' } })];
     expect(sVerdicts(measured, wrong).S10).toBe('FAIL');
-    expect(reportMarkdown({ measure: measured, pages: wrong, networks: [], csp: null })).toContain(
-      'stays false',
-    );
+    expect(
+      reportMarkdown([{ measure: measured, pages: wrong, networks: [], csp: null }]),
+    ).toContain('S10 FAILS on `synthetic`');
     const far = page(measured, 'pinned', {
       s10a: { hasGeolocationData: true, boxFrom: 'measure', corners: [], maxDistanceM: 3 },
     });
     expect(sVerdicts(measured, [far]).S1).toBe('FAIL');
+    // A FAIL on one model fails the item over all.
+    expect(
+      combinedSVerdicts([
+        { measure: measured, pages: [far], networks: [], csp: null },
+        { measure: angled, pages: angledPages, networks: [], csp: null },
+      ]).verdicts.S1,
+    ).toBe('FAIL');
+  });
+
+  it('takes several labels for one report', () => {
+    expect(labelsFlag(['node', 'x', '--label', 'tower-a', '--label', 'tower-b'])).toEqual([
+      'tower-a',
+      'tower-b',
+    ]);
+    expect(labelsFlag(['node', 'x', '--label', 'a', '--label', 'a'])).toEqual(['a']);
+    expect(() => labelsFlag(['node', 'x'])).toThrow(UsageError);
+    expect(() => labelsFlag(['node', 'x', '--label', 'Tower A'])).toThrow(/lower case/);
+    expect(() => labelsFlag(['node', 'x', '--label'])).toThrow(/needs a value/);
   });
 
   it("judges the page's own items", async () => {
@@ -153,7 +256,7 @@ describe('spike:report', () => {
       'P2-40 floors': 'PASS',
       'P2-40 sheets': 'PASS',
       'P2-41b time': 'PASS',
-      'Token margin': 'PASS',
+      'Token margin': 'MEASURED',
     });
     const slow = pageFindings(page(measured, 'pinned', { timings: { firstPixelMs: 9_000 } }));
     expect(slow.find((f) => f.id === 'P2-41b time')?.verdict).toBe('FAIL');
@@ -206,6 +309,7 @@ describe('spike:page', () => {
       measure: measured,
       dir,
       run: { viewerKey: 'pinned', tokenChoice: 'two_legged_one_file', tokenSeconds: 120 },
+      nonce: NONCE,
       token: async () => ({ access_token: 'synthetic-viewer-token', expires_in: 3599 }),
       onResults: (r) => saved.push(r),
     });
@@ -232,20 +336,40 @@ describe('spike:page', () => {
       });
       expect(res.body).not.toContain('SYNTHETIC-CLIENT');
 
+      const tokenContext = (query: string) => {
+        const c = context('/api/spike/token');
+        c.url = new URL(`/api/spike/token${query}`, 'https://localhost');
+        return c;
+      };
+      // Without the run's nonce, or with another: refused, and no token is asked for.
+      for (const query of ['', '?run=guess', `?run=${NONCE}x`]) {
+        res = fakeResponse();
+        await routes.handle(
+          fakeRequest('GET', `/api/spike/token${query}`),
+          res,
+          tokenContext(query),
+        );
+        expect(res.status, query).toBe(403);
+        expect(res.body).not.toContain('synthetic-viewer-token');
+      }
+
       res = fakeResponse();
-      await routes.handle(fakeRequest('GET', '/api/spike/token'), res, context('/api/spike/token'));
+      await routes.handle(
+        fakeRequest('GET', `/api/spike/token?run=${NONCE}`),
+        res,
+        tokenContext(`?run=${NONCE}`),
+      );
       expect(JSON.parse(res.body)).toEqual({
         access_token: 'synthetic-viewer-token',
         expires_in: 120,
       });
 
       res = fakeResponse();
-      const other = context('/api/spike/token');
-      other.url = new URL('/api/spike/token?choice=two_legged_viewables', 'https://localhost');
+      const otherChoice = `?run=${NONCE}&choice=two_legged_viewables`;
       await routes.handle(
-        fakeRequest('GET', '/api/spike/token?choice=two_legged_viewables'),
+        fakeRequest('GET', `/api/spike/token${otherChoice}`),
         res,
-        other,
+        tokenContext(otherChoice),
       );
       expect(res.status).toBe(403);
 
@@ -323,7 +447,13 @@ describe('spike:page', () => {
   it("gives the viewer the tightest token that passed, through the run's own source", async () => {
     const measured = await syntheticMeasure();
     expect(defaultChoice(measured)).toBe('two_legged_one_file');
-    expect(defaultChoice({ tokenChecks: [] })).toBe('two_legged_viewables');
+    // When no choice passed, nothing is picked by itself: spike:page needs --choice.
+    expect(defaultChoice({ tokenChecks: [] })).toBeNull();
+    expect(
+      defaultChoice({
+        tokenChecks: measured.tokenChecks.map((c) => ({ ...c, verdict: 'FAIL' as const })),
+      }),
+    ).toBeNull();
     const fake = spikeFake();
     const access = spikeAccess(SYNTHETIC_SECRETS, fake.fetch);
     const token = await pageToken(access, 'two_legged_one_file', OBJECT_ID);
@@ -335,8 +465,97 @@ describe('spike:page', () => {
       tokenChoice: 'two_legged_one_file',
       tokenSeconds: null,
     });
-    expect(config).toMatchObject({ viewerVersion: '8.*', format: 'svf2', metresPerUnit: 0.3048 });
+    // SVF first (the output the shape reader reads), unless --format says otherwise.
+    expect(measured.manifest.outputTypes).toEqual(expect.arrayContaining(['svf', 'svf2']));
+    expect(config).toMatchObject({ viewerVersion: '8.*', format: 'svf', metresPerUnit: 0.3048 });
+    expect(
+      pageConfig(measured, {
+        viewerKey: 'pinned',
+        tokenChoice: 'two_legged_one_file',
+        tokenSeconds: null,
+        format: 'svf2',
+      }).format,
+    ).toBe('svf2');
+    const svf2Only = structuredClone(measured);
+    svf2Only.manifest.outputTypes = ['svf2', 'thumbnail'];
+    expect(
+      pageConfig(svf2Only, {
+        viewerKey: 'pinned',
+        tokenChoice: 'two_legged_one_file',
+        tokenSeconds: null,
+      }).format,
+    ).toBe('svf2');
     expect(config.basemap.host).toBe('server.arcgisonline.com');
+  });
+
+  it("reads spike:page's command line", async () => {
+    const measured = await syntheticMeasure();
+    const argv = (...rest: string[]) => ['node', 'page.js', '--label', 'synthetic', ...rest];
+    expect(parsePageFlags(argv(), measured)).toEqual({
+      viewers: ['pinned', 'preview'],
+      choice: 'two_legged_one_file',
+      tokenSeconds: 180,
+      waitMs: 30 * 60_000,
+      versions: { pinned: '7.*', preview: '8.*' },
+      format: undefined,
+      port: 8791,
+      headless: false,
+      software: false,
+    });
+    expect(
+      parsePageFlags(
+        argv(
+          '--viewer',
+          'preview',
+          '--choice',
+          'two_legged_viewables',
+          '--token-seconds',
+          '90',
+          '--wait-minutes',
+          '5',
+          '--pinned',
+          '7.110',
+          '--preview',
+          '8.0',
+          '--format',
+          'svf2',
+          '--port',
+          '8799',
+          '--headless',
+          '--software',
+        ),
+        measured,
+      ),
+    ).toEqual({
+      viewers: ['preview'],
+      choice: 'two_legged_viewables',
+      tokenSeconds: 90,
+      waitMs: 5 * 60_000,
+      versions: { pinned: '7.110', preview: '8.0' },
+      format: 'svf2',
+      port: 8799,
+      headless: true,
+      software: true,
+    });
+    for (const bad of [
+      ['--viewer', 'both-of-them'],
+      ['--choice', 'three_legged'],
+      ['--token-seconds', '30'],
+      ['--wait-minutes', '0'],
+      ['--pinned', 'latest'],
+      ['--format', 'ifc'],
+      ['--port', '5173'],
+      ['--port', '55439'],
+      ['--port', 'x'],
+      ['--choice'],
+    ]) {
+      expect(() => parsePageFlags(argv(...bad), measured), bad.join(' ')).toThrow(UsageError);
+    }
+    // No choice passed the measure: an explicit --choice is needed, and is enough.
+    expect(() => parsePageFlags(argv(), { tokenChecks: [] })).toThrow(/give --choice explicitly/);
+    expect(
+      parsePageFlags(argv('--choice', 'two_legged_viewables'), { tokenChecks: [] }).choice,
+    ).toBe('two_legged_viewables');
   });
 
   it('records the hosts of a run without an id or a signature', () => {

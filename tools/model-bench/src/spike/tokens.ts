@@ -1,9 +1,10 @@
 import { AutodeskFormaConnector } from '../../../../packages/connectors/autodesk-forma/src/connector.js';
 import {
+  AUTODESK_ENV,
   createAutodeskSignInClient,
   type AutodeskSignInClient,
 } from '../../../../packages/connectors/autodesk-forma/src/sign-in.js';
-import { ApsClient, SPIKE_READ_SCOPE, type BenchSecrets } from '../lib/aps.js';
+import { ApsClient, SPIKE_READ_SCOPE, takeBenchSecrets, type BenchSecrets } from '../lib/aps.js';
 
 /**
  * THE SPIKE'S TOKENS (P2-41a-PREP). Read scopes only, from two places:
@@ -17,6 +18,39 @@ import { ApsClient, SPIKE_READ_SCOPE, type BenchSecrets } from '../lib/aps.js';
  * Either is handed to the Nexus connector (`AutodeskFormaConnector`) as its sign-in, so the spike reads a model through
  * the connector's own code on any URN. The connector asks only for `data:read`.
  */
+
+/** What the spike takes out of the environment: the application's pair, and the service account for Forma. */
+export interface SpikeSecrets extends BenchSecrets {
+  /**
+   * The connector's own five variables (`AUTODESK_ENV` of its sign-in), copied by those names only, when a service
+   * account one is set; else null. For its sign-in client only: never printed, written or handed to a child process.
+   */
+  serviceAccountEnv: Record<string, string> | null;
+}
+
+const SERVICE_ACCOUNT_NAMES = [
+  AUTODESK_ENV.serviceAccountId,
+  AUTODESK_ENV.keyId,
+  AUTODESK_ENV.privateKey,
+] as const;
+
+/**
+ * READS THE ENVIRONMENT ONCE: the service account by the connector's own names, then the pair through
+ * `takeBenchSecrets`, which deletes every `APS_*` and `AUTODESK_*` variable whatever was found.
+ */
+export function takeSpikeSecrets(
+  env: Record<string, string | undefined> = process.env,
+): SpikeSecrets {
+  let serviceAccountEnv: Record<string, string> | null = null;
+  if (SERVICE_ACCOUNT_NAMES.some((name) => (env[name] ?? '').trim() !== '')) {
+    serviceAccountEnv = {};
+    for (const name of Object.values(AUTODESK_ENV)) {
+      const value = env[name];
+      if (value !== undefined && value.trim() !== '') serviceAccountEnv[name] = value;
+    }
+  }
+  return { ...takeBenchSecrets(env), serviceAccountEnv };
+}
 
 export interface SpikeToken {
   accessToken: string;
@@ -96,8 +130,8 @@ export interface SpikeAccess {
   problems: string[];
 }
 
-/** The spike's access from what `takeBenchSecrets` took out of the environment. Makes no request. */
-export function spikeAccess(secrets: BenchSecrets, fetchFn: typeof fetch): SpikeAccess {
+/** The spike's access from what `takeSpikeSecrets` took out of the environment. Makes no request. */
+export function spikeAccess(secrets: SpikeSecrets, fetchFn: typeof fetch): SpikeAccess {
   const problems: string[] = [];
   const aps = secrets.aps
     ? new ApsClient(secrets.aps, { fetch: (url, init) => fetchFn(url, init), readOnly: true })
@@ -105,13 +139,13 @@ export function spikeAccess(secrets: BenchSecrets, fetchFn: typeof fetch): Spike
   if (!aps && secrets.apsProblem) problems.push(secrets.apsProblem);
   let serviceAccount: TokenSource | null = null;
   // Only when a service account variable is set at all: the bucket route needs the application's pair only.
-  if (
-    secrets.autodeskEnv &&
-    Object.keys(secrets.autodeskEnv).some((name) => name.includes('SERVICE_ACCOUNT'))
-  ) {
+  if (secrets.serviceAccountEnv) {
     try {
       serviceAccount = serviceAccountSource(
-        createAutodeskSignInClient(secrets.autodeskEnv, { fetch: fetchFn, budgetShare: 0.5 }),
+        createAutodeskSignInClient(secrets.serviceAccountEnv, {
+          fetch: fetchFn,
+          budgetShare: 0.5,
+        }),
       );
     } catch (error) {
       // AutodeskConfigError names the missing variables, never a value.

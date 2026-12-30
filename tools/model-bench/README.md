@@ -120,7 +120,7 @@ committed and never uploaded. They read a model through the Nexus connector's ow
 | 3    | `pnpm --dir tools/model-bench spike:find --label <label> [--pick <object key>]` | under 1 min  | Picks a model (default: the best translated one, an SVF output first, then a Revit file, then the largest) and another one for the token pass test, and writes `out/spike/<label>.target.json`. Prints the URN. |
 | 4    | `pnpm --dir tools/model-bench spike:measure --label <label>`                    | 1 to 3 min   | Everything without a viewer (below): `out/spike/<label>.json` and `.md`, and the raw files in `out/spike/<label>/raw/`.                                                                                         |
 | 5    | `pnpm --dir tools/model-bench spike:page --label <label>`                       | 15 to 30 min | A visible Chromium, viewer `7.*` then viewer `8.*` (the person does the checks of each, then presses "Save results").                                                                                           |
-| 6    | `pnpm --dir tools/model-bench spike:report --label <label>`                     | seconds      | `out/spike/<label>.report.md`: one verdict per item, ready to paste into Q681, Q761, Q762 and the acceptance of P2-41a.                                                                                         |
+| 6    | `pnpm --dir tools/model-bench spike:report --label <label> [--label <label> …]` | seconds      | `out/spike/<label>.report.md` (`<a>+<b>.report.md` for several models): one verdict per item and model, combined, ready to paste into Q681, Q761, Q762 and the acceptance of P2-41a.                            |
 
 **The Forma route (the second one), when the account is invited to a hub (1.3 of the activation runbook):**
 `spike:find --forma` lists the hubs and projects the account can see (names, regions, and the job number as the
@@ -143,7 +143,9 @@ Q506 (rooms, and whether any property could hold a boundary, by the metadata rea
 requests of each read) and the browser token choices of ADR 0025 decision 7 (this model 200, another model refused,
 the source file's download address refused and never followed). S6: add `--location-unset` on a model whose Revit
 location was never set, and `--revit-default "<lon>,<lat>;…"` with the coordinates of Revit's own Location dialog
-(its `<Default>` and its UAE cities): the report lists them for `UNSET_POSITIONS_LL84`.
+(its `<Default>` and its UAE cities): the report lists them for `UNSET_POSITIONS_LL84`, as suggestions. S6 passes
+only on a model measured with `--location-unset` whose placement the connector refuses as unset (`unset_location`
+or `no_position`): add the signatures, then measure that model again.
 
 **What the page checks** (`web/spike.html`): floor isolation by our level list through
 `Autodesk.AEC.LevelsExtension` (matched by guid, each floor's height against its elevation: S7, Q503), the flip to
@@ -152,13 +154,20 @@ against `placeAutodeskBox`: within 1 m), S10(b) (our outline on ArcGIS's World I
 time to the first picture (06 section 2.3), the viewer's own token refresh margin, the hosts it contacts and its
 WebSockets (with a Report-Only content security policy: Q438) and the requests of one opening (Q527). The viewer
 script comes from Autodesk at run time at the version in `src/spike/page-server.ts` (`VIEWER_VERSIONS`; `--pinned`
-and `--preview` change it for one run). The page's proxy allows one more host than the bake-off's, the tiles
+and `--preview` change it for one run); a version that does not load saves a minimal result (no viewer, the errors)
+and the run moves on. The viewer opens the SVF output when the model has one (the output the shape reader reads),
+else SVF2; `--format` changes it. The token route answers only with the run's random nonce, in the page's address.
+When no token choice passed `spike:measure`, `spike:page` needs `--choice`. The page's proxy allows one more host than the bake-off's, the tiles
 (`SPIKE_BASEMAP_HOST`); TV-8, the frontend's own ArcGIS SDK test, is not part of the bench.
 
 **What switches the shape reader on (Q764):** `AUTODESK_SHAPE_READER_ENABLED` is set to true only when the report
-gives PASS for every S item, S1 to S10, on a real georeferenced Innovo model (S1 to S3 and S10 rest on S10(a) with
-the pinned viewer and S10(b)), with the S6 signatures added to `UNSET_POSITIONS_LL84` first. Any FAIL changes
-`shape-transform.ts` (the report's "Suggested changes"), and the reader stays off.
+gives PASS for every S item, S1 to S10, over real georeferenced Innovo models, and a FAIL on none. S10(a) tests only
+the path a model takes, so the report counts it per path: S2 (the matrix) passes only on a model with a
+`refPointTransform`, S3 (the angle) only on one without a matrix and with `|angleToTrueNorth| > 0.01`, and S6 only
+on an unset model (above). One model rarely covers all three: measure and open each, then give them together,
+`spike:report --label tower-a --label tower-b --label unset-sample`. The report names what is still missing. Any FAIL
+changes `shape-transform.ts` (the report's "Suggested changes"), and the reader stays off. Q527 and the token margin
+are MEASURED: numbers for the record, not a pass.
 
 **What goes to the frontend:** the report's last line, a real dev URN and its region (the address of a model, not a
 secret: the token is served by the API), and the token choice that passed.

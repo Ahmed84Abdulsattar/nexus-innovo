@@ -1,4 +1,4 @@
-import { APP_ENV, takeBenchSecrets } from '../../lib/aps.js';
+import { APP_ENV } from '../../lib/aps.js';
 import { UsageError, flag, has } from '../../lib/args.js';
 import {
   bucketTarget,
@@ -10,7 +10,7 @@ import {
   writeTarget,
 } from '../find.js';
 import { countByKind, createRecorder } from '../recorder.js';
-import { connectorOver, spikeAccess } from '../tokens.js';
+import { connectorOver, spikeAccess, takeSpikeSecrets } from '../tokens.js';
 import { labelFlag, run } from './common.js';
 
 const USAGE = `Usage: spike:find [--label <label>] [--bucket <bucket key>] [--pick <object key>]
@@ -23,7 +23,7 @@ file, then the largest); with --project, the newest Revit version of that Forma 
 
 async function main(): Promise<void> {
   // The secrets leave the environment first, whatever happens next.
-  const secrets = takeBenchSecrets();
+  const secrets = takeSpikeSecrets();
   const label = labelFlag(false);
   const bucket = flag('bucket');
   const pick = flag('pick');

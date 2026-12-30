@@ -2,6 +2,9 @@ import {
   SCOPE_VIEWABLES_READ,
   oneFileScope,
 } from '../../../../packages/connectors/autodesk-forma/src/endpoints.js';
+import { UsageError, flag, has } from '../lib/args.js';
+import { DEFAULT_PORT } from '../lib/paths.js';
+import { VIEWER_VERSIONS } from './page-server.js';
 import { pathClass } from './shared/checks.js';
 import type { SpikeMeasure, SpikeNetwork, TokenCheck, ViewerKey } from './shared/types.js';
 import type { SpikeAccess } from './tokens.js';
@@ -19,13 +22,93 @@ export const CHOICE_ORDER: readonly TokenCheck['choice'][] = [
   'two_legged_viewables',
 ];
 
-/** The tightest choice that passed `spike:measure`'s pass tests; else the application's `viewables:read`. */
-export function defaultChoice(measure: Pick<SpikeMeasure, 'tokenChecks'>): TokenCheck['choice'] {
+/**
+ * The tightest choice that passed `spike:measure`'s pass tests, or null when none did: then `spike:page` needs an
+ * explicit `--choice` (a person decides what the viewer gets, nothing falls back by itself).
+ */
+export function defaultChoice(
+  measure: Pick<SpikeMeasure, 'tokenChecks'>,
+): TokenCheck['choice'] | null {
   for (const choice of CHOICE_ORDER) {
     const check = measure.tokenChecks.find((c) => c.choice === choice);
     if (check && check.thisModel === 200 && check.verdict !== 'FAIL') return choice;
   }
-  return 'two_legged_viewables';
+  return null;
+}
+
+/** What `spike:page`'s command line asks for, checked. */
+export interface PageFlags {
+  viewers: ViewerKey[];
+  choice: TokenCheck['choice'];
+  tokenSeconds: number;
+  waitMs: number;
+  versions: Record<ViewerKey, string>;
+  /** The viewer's format; default: SVF when the manifest has it (the shape reader reads SVF), else SVF2. */
+  format: 'svf' | 'svf2' | undefined;
+  port: number;
+  headless: boolean;
+  software: boolean;
+}
+
+export function parsePageFlags(
+  argv: readonly string[],
+  measure: Pick<SpikeMeasure, 'tokenChecks'>,
+): PageFlags {
+  const which = flag('viewer', argv) ?? 'both';
+  if (!['pinned', 'preview', 'both'].includes(which))
+    throw new UsageError('--viewer is pinned, preview or both.');
+  const viewers: ViewerKey[] = which === 'both' ? ['pinned', 'preview'] : [which as ViewerKey];
+  const given = flag('choice', argv);
+  const choice = (given ?? defaultChoice(measure)) as TokenCheck['choice'] | null;
+  if (choice === null) {
+    throw new UsageError(
+      `No token choice passed spike:measure: give --choice explicitly (${CHOICE_ORDER.join(', ')}).`,
+    );
+  }
+  if (!CHOICE_ORDER.includes(choice))
+    throw new UsageError(`--choice is one of ${CHOICE_ORDER.join(', ')}.`);
+  const tokenSeconds = Number(flag('token-seconds', argv) ?? '180');
+  const waitMs = Number(flag('wait-minutes', argv) ?? '30') * 60_000;
+  if (
+    !Number.isFinite(tokenSeconds) ||
+    tokenSeconds < 60 ||
+    !Number.isFinite(waitMs) ||
+    waitMs <= 0
+  )
+    throw new UsageError('--token-seconds is 60 or more; --wait-minutes is more than 0.');
+  const versions: Record<ViewerKey, string> = {
+    pinned: flag('pinned', argv) ?? VIEWER_VERSIONS.pinned,
+    preview: flag('preview', argv) ?? VIEWER_VERSIONS.preview,
+  };
+  for (const v of Object.values(versions)) {
+    if (!/^\d+(\.(\d+|\*)){0,2}$/.test(v))
+      throw new UsageError('A viewer version is like 7.*, 7.110 or 8.*.');
+  }
+  const format = flag('format', argv);
+  if (format !== undefined && format !== 'svf' && format !== 'svf2')
+    throw new UsageError('--format is svf or svf2.');
+  const port = Number(flag('port', argv) ?? DEFAULT_PORT + 1);
+  if (
+    !Number.isInteger(port) ||
+    port < 1024 ||
+    port > 65535 ||
+    [3000, 5173, 55439].includes(port) ||
+    (port >= 5671 && port <= 5673)
+  )
+    throw new UsageError(
+      '--port is a free port from 1024 to 65535 (never 3000, 5173, 5671 to 5673 or 55439).',
+    );
+  return {
+    viewers,
+    choice,
+    tokenSeconds,
+    waitMs,
+    versions,
+    format,
+    port,
+    headless: has('headless', argv),
+    software: has('software', argv),
+  };
 }
 
 /** A read token of a choice for the viewer, or null when the run has no source for it. Never logged. */

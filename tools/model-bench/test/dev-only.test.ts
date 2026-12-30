@@ -71,6 +71,8 @@ describe('the model bench is never part of the product', () => {
       AUTODESK_CLIENT_ID: ['src/lib/aps.ts', 'README.md'],
       AUTODESK_CLIENT_SECRET: ['src/lib/aps.ts', 'README.md'],
       AUTODESK_SHAPE_READER_ENABLED: ['src/spike/report.ts', 'README.md'],
+      // The connector's constant naming its variables: the service account is copied by it, in tokens.ts only.
+      AUTODESK_ENV: ['src/spike/tokens.ts'],
     };
     const ADDRESSES = new Set(['AUTODESK_API_ORIGIN', 'AUTODESK_TOKEN_URL']);
     const misplaced: string[] = [];
@@ -165,5 +167,13 @@ describe('the model bench is never part of the product', () => {
       .filter((file) => /data:write|bucket:create|designdata\/job/.test(readFileSync(file, 'utf8')))
       .map((file) => path.relative(repo, file).replaceAll('\\', '/'));
     expect(withWriteScope).toEqual(['tools/model-bench/src/lib/aps.ts']);
+    // The write file holds the pair only: no copy of the AUTODESK_* variables by their prefix, no service account.
+    const writeFile = readFileSync(path.join(repo, 'tools/model-bench/src/lib/aps.ts'), 'utf8');
+    expect(writeFile).not.toMatch(
+      /startsWith\(\s*(?:['"`]AUTODESK_|SECRET_PREFIXES\s*\[\s*1\s*\])/,
+    );
+    expect(writeFile).not.toMatch(
+      /SERVICE_ACCOUNT|createAutodeskSignInClient|autodesk-forma\/src\/sign-in/,
+    );
   });
 });

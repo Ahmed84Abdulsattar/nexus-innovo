@@ -414,5 +414,9 @@ export async function measure(
     ...facts,
     findings: measureFindings(facts, options.person),
     suggestions: measureSuggestions(facts, options.person),
+    person: {
+      locationUnset: options.person?.locationUnset === true,
+      revitDefaults: [...(options.person?.revitDefaults ?? [])],
+    },
   };
 }

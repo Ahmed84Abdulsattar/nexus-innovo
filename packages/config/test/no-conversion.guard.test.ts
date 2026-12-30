@@ -427,6 +427,9 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
     AUTODESK_SERVICE_ACCOUNT_ID: isTest,
     AUTODESK_SERVICE_ACCOUNT_KEY_ID: isTest,
     AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: isTest,
+    // Not a variable: the connector's own constant that names its five variables (`sign-in.ts`), by which the
+    // spike's tokens.ts copies the service account for the connector's sign-in client, and nothing else.
+    AUTODESK_ENV: (name) => name === 'tools/model-bench/src/spike/tokens.ts' || isTest(name),
     // Not variables: the connector's own addresses (`endpoints.ts`), which the spike reads through.
     AUTODESK_API_ORIGIN: () => true,
     AUTODESK_TOKEN_URL: () => true,
@@ -468,6 +471,11 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
     const writing = own.filter((name) => WRITE.test(read(name)));
     expect(writing).toEqual(['tools/model-bench/src/lib/aps.ts']);
     expect(writing.filter((name) => SERVICE_ACCOUNT.test(read(name)))).toEqual([]);
+    // Nor does it copy the AUTODESK_* variables by their prefix (which would take the service account's key along).
+    const PREFIX_COPY = /startsWith\(\s*(?:['"`]AUTODESK_|SECRET_PREFIXES\s*\[\s*1\s*\])/;
+    expect('name.startsWith(SECRET_PREFIXES[1])').toMatch(PREFIX_COPY);
+    expect("name.startsWith('AUTODESK_')").toMatch(PREFIX_COPY);
+    expect(writing.filter((name) => PREFIX_COPY.test(read(name)))).toEqual([]);
     const ORDERS = /\.(ensureBucket|upload|startModelTranslation|startConversion|startIfcExport)\(/;
     const reaching = own.filter((name) => SERVICE_ACCOUNT.test(read(name)));
     expect(reaching.length).toBeGreaterThan(0);

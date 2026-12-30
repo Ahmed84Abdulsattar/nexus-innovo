@@ -20,6 +20,24 @@ export function labelFlag(required = true): string | undefined {
   return label;
 }
 
+/** Every `--label <label>` given (at least one, each checked, no repeat), in the order given. */
+export function labelsFlag(argv: readonly string[] = process.argv): string[] {
+  const labels: string[] = [];
+  argv.forEach((arg, i) => {
+    if (arg !== '--label') return;
+    const value = argv[i + 1];
+    if (value === undefined || value.startsWith('--'))
+      throw new UsageError('--label needs a value.');
+    if (!isLabel(value))
+      throw new UsageError('--label: lower case letters, digits and dashes only, 60 at most.');
+    if (!labels.includes(value)) labels.push(value);
+  });
+  if (labels.length === 0)
+    throw new UsageError('--label <label> is needed (lower case, digits and dashes).');
+  if (labels.length > 6) throw new UsageError('Six models at most in one report.');
+  return labels;
+}
+
 export async function readJsonFile<T>(file: string): Promise<T | null> {
   if (!existsSync(file)) return null;
   return JSON.parse(await readFile(file, 'utf8')) as T;

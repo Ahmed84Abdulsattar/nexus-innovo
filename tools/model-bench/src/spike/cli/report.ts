@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 import { UsageError } from '../../lib/args.js';
-import { reportMarkdown, sVerdicts } from '../report.js';
+import { combinedSVerdicts, reportMarkdown, type ReportInputs } from '../report.js';
 import type {
   SpikeCsp,
   SpikeMeasure,
@@ -8,16 +8,17 @@ import type {
   SpikePageResult,
   ViewerKey,
 } from '../shared/types.js';
-import { labelFlag, readJsonFile, run, spikeFile } from './common.js';
+import { labelsFlag, readJsonFile, run, spikeFile } from './common.js';
 
-const USAGE = `Usage: spike:report --label <label>
+const USAGE = `Usage: spike:report --label <label> [--label <label> …]
 
 Puts out/spike/<label>.json (spike:measure), .page-pinned.json and .page-preview.json (spike:page), the network
-and the CSP records together into out/spike/<label>.report.md: one verdict per item, ready to paste into Q681,
-Q761, Q762 and the acceptance of P2-41a. Reads files only: no request.`;
+and the CSP records of each model together into ONE file: out/spike/<label>.report.md (or <a>+<b>.report.md for
+several), one verdict per item, ready to paste into Q681, Q761, Q762 and the acceptance of P2-41a. Give several
+models when one model cannot test every path: S2 needs a model with a refPointTransform, S3 one without a matrix
+and with a non-zero angle. Reads files only: no request.`;
 
-async function main(): Promise<void> {
-  const label = labelFlag() as string;
+async function inputsOf(label: string): Promise<ReportInputs> {
   const measure = await readJsonFile<SpikeMeasure>(spikeFile(label, '.json'));
   if (!measure)
     throw new UsageError(`No measure for "${label}": run spike:measure --label ${label} first.`);
@@ -33,16 +34,26 @@ async function main(): Promise<void> {
     )
   ).filter((n): n is SpikeNetwork => n !== null);
   const csp = await readJsonFile<SpikeCsp>(spikeFile(label, '.csp.json'));
-  const file = spikeFile(label, '.report.md');
-  await writeFile(file, reportMarkdown({ measure, pages, networks, csp }));
-  const s = sVerdicts(measure, pages);
+  return { measure, pages, networks, csp };
+}
+
+async function main(): Promise<void> {
+  const labels = labelsFlag();
+  const models = await Promise.all(labels.map(inputsOf));
+  const file = spikeFile(labels.join('+'), '.report.md');
+  await writeFile(file, reportMarkdown(models));
+  const { verdicts } = combinedSVerdicts(models);
   console.error(
-    Object.entries(s)
+    Object.entries(verdicts)
       .map(([id, v]) => `${id} ${v}`)
       .join(' · '),
   );
-  if (pages.length === 0)
-    console.error('note: no page results yet (spike:page): S1 to S3, S7 and S10 stay UNKNOWN.');
+  for (const m of models) {
+    if (m.pages.length === 0)
+      console.error(
+        `note: no page results for ${m.measure.label} yet (spike:page): S1 to S3, S7 and S10 stay UNKNOWN on it.`,
+      );
+  }
   console.error(`→ ${file}`);
 }
 

@@ -7,7 +7,7 @@ import {
   takeBenchSecrets,
   withoutApsVariables,
 } from '../../src/lib/aps.js';
-import { spikeAccess, twoLeggedSource } from '../../src/spike/tokens.js';
+import { spikeAccess, takeSpikeSecrets, twoLeggedSource } from '../../src/spike/tokens.js';
 import { spikeFake } from './fake-spike.js';
 
 /** P2-41a-PREP, Q820: the bench reads the application's names first, the bench's own as the fallback. */
@@ -46,30 +46,41 @@ describe('the credential names', () => {
       ...app,
       ...bench,
       AUTODESK_SERVICE_ACCOUNT_ID: 'synthetic-sa',
+      AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: 'synthetic-sa-private-key',
       AUTODESK_SHAPE_READER_ENABLED: 'false',
       PATH: '/bin',
     };
-    const secrets = takeBenchSecrets(env);
+    const secrets = takeSpikeSecrets(env);
     expect(Object.keys(env)).toEqual(['PATH']);
     expect(secrets.apsNames).toBe('AUTODESK_*');
-    expect(Object.keys(secrets.autodeskEnv ?? {}).sort()).toEqual([
+    // The connector's own names only, for its sign-in client: not the switch, not anything else of AUTODESK_*.
+    expect(Object.keys(secrets.serviceAccountEnv ?? {}).sort()).toEqual([
       'AUTODESK_CLIENT_ID',
       'AUTODESK_CLIENT_SECRET',
       'AUTODESK_SERVICE_ACCOUNT_ID',
-      'AUTODESK_SHAPE_READER_ENABLED',
+      'AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY',
     ]);
+    // The write file's own reading holds the pair only: never the service account's key.
+    const pairOnly = takeBenchSecrets({
+      ...app,
+      AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: 'synthetic-sa-private-key',
+    });
+    expect(Object.keys(pairOnly).sort()).toEqual(['aps', 'apsNames', 'apsProblem']);
+    expect(JSON.stringify(pairOnly)).not.toContain('synthetic-sa');
+    // No service account variable set: none is copied, not even the pair.
+    expect(takeSpikeSecrets({ ...app }).serviceAccountEnv).toBeNull();
     expect(withoutApsVariables({ ...app, ...bench, HOME: '/h' })).toEqual({ HOME: '/h' });
     expect(JSON.stringify(new ApsClient(secrets.aps!))).not.toContain('synthetic-app-secret');
   });
 
   it('uses the service account only when its variables are set, and reads with the pair alone otherwise', () => {
     const fake = spikeFake();
-    const pairOnly = spikeAccess(takeBenchSecrets({ ...app }), fake.fetch);
+    const pairOnly = spikeAccess(takeSpikeSecrets({ ...app }), fake.fetch);
     expect(pairOnly.twoLegged).not.toBeNull();
     expect(pairOnly.serviceAccount).toBeNull();
     // A half service account is said by name, never by value.
     const half = spikeAccess(
-      takeBenchSecrets({ ...app, AUTODESK_SERVICE_ACCOUNT_ID: 'synthetic-sa' }),
+      takeSpikeSecrets({ ...app, AUTODESK_SERVICE_ACCOUNT_ID: 'synthetic-sa' }),
       fake.fetch,
     );
     expect(half.serviceAccount).toBeNull();
@@ -144,5 +155,19 @@ describe("the product's application never writes (Q821)", () => {
     // The bench's page server gets a read-only client from the product's pair.
     const client = takeApsClient({ AUTODESK_CLIENT_ID: 'a', AUTODESK_CLIENT_SECRET: 'b' });
     expect(client).not.toBeNull();
+    await expect(client!.ensureBucket('US')).rejects.toThrow(/read scopes only/);
+  });
+
+  it("the spike's client of the AUTODESK_* pair orders nothing: no bucket, no translation, no request sent", async () => {
+    const fake = spikeFake();
+    const access = spikeAccess(takeSpikeSecrets({ ...app }), fake.fetch);
+    await expect(
+      access.aps!.ensureBucket('US', { key: 'synthetic-bucket', policy: 'temporary' }),
+    ).rejects.toThrow(/read scopes only/);
+    await expect(
+      access.aps!.startModelTranslation('dXJu', 'US', { format: 'svf', force: false }),
+    ).rejects.toThrow(/read scopes only/);
+    expect(fake.seen).toEqual([]);
+    expect(fake.scopes).toEqual([]);
   });
 });

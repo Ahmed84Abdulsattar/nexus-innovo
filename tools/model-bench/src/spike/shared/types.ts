@@ -4,7 +4,8 @@
  * here).
  */
 
-export type Verdict = 'PASS' | 'FAIL' | 'UNKNOWN';
+/** MEASURED: a number was read and is reported, with nothing to pass or fail against. */
+export type Verdict = 'PASS' | 'FAIL' | 'UNKNOWN' | 'MEASURED';
 
 /** One checked item, with what it rests on. `suggest` is a change to the code that the evidence points at. */
 export interface Finding {
@@ -181,6 +182,8 @@ export interface SpikeMeasure {
   };
   /** Where the raw derivative files were written (under `out/spike/<label>/raw/`). */
   rawFiles: string[];
+  /** What the person who ran the measure stated (S6): `--location-unset` and `--revit-default`. */
+  person: { locationUnset: boolean; revitDefaults: LonLat[] };
 }
 
 /** One token choice of ADR 0025 decision 7, tried against Autodesk. */
@@ -227,6 +230,8 @@ export interface SpikePageResult {
   viewerRequested: string;
   /** `LMV_VIEWER_VERSION` after the script loaded. */
   viewerLoaded: string | null;
+  /** The format the viewer opened (SVF first, `--format` overrides). */
+  format: 'svf' | 'svf2';
   tokenChoice: string;
   savedAt: string;
   userAgent: string;

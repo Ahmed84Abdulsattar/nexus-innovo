@@ -109,6 +109,21 @@ const within = <T>(work: Promise<T>, ms: number, what: string): Promise<T> =>
     new Promise<never>((_, reject) => setTimeout(() => reject(new Error(what)), ms)),
   ]);
 
+/** The run's nonce, from the page's own address: the token route answers only with it. */
+const RUN_NONCE = new URLSearchParams(location.search).get('run') ?? '';
+/** The result so far, and whether it was saved: a page that stops early still saves what it has. */
+let current: SpikePageResult | null = null;
+let saved = false;
+
+function postResult(result: SpikePageResult): Promise<Response> {
+  saved = true;
+  return fetch('/api/spike/results', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(result),
+  });
+}
+
 async function main(): Promise<void> {
   const config = await getJson<PageConfig>('/api/spike/config');
   const result: SpikePageResult = {
@@ -116,6 +131,7 @@ async function main(): Promise<void> {
     viewerKey: config.viewerKey,
     viewerRequested: config.viewerVersion,
     viewerLoaded: null,
+    format: config.format,
     tokenChoice: config.tokenChoice,
     savedAt: '',
     userAgent: navigator.userAgent,
@@ -130,10 +146,12 @@ async function main(): Promise<void> {
     rooms: { categoryWithGeometry: null, objects: null },
     errors,
   };
+  current = result;
   $('viewer-version').textContent = `viewer ${config.viewerVersion} (${config.viewerKey})`;
 
   const base = `https://developer.api.autodesk.com/modelderivative/v2/viewers/${config.viewerVersion}`;
-  await loadScript(base);
+  // A version that does not exist (or no network) ends this viewer's run at once: the minimal result is saved.
+  await within(loadScript(base), 60_000, 'The Autodesk viewer script did not load within 60 s.');
   result.timings.scriptMs = since();
   const Autodesk: Av = (window as any).Autodesk;
   const THREE: Av = (window as any).THREE;
@@ -147,15 +165,13 @@ async function main(): Promise<void> {
 
   const svf2 = config.format === 'svf2';
   const emea = config.region.toUpperCase() !== 'US';
-  let fresh = false;
   await new Promise<void>((resolve) =>
     AV.Initializer(
       {
         env: svf2 ? 'AutodeskProduction2' : 'AutodeskProduction',
         api: (svf2 ? 'streamingV2' : 'derivativeV2') + (emea ? '_EU' : ''),
         getAccessToken: (done: (token: string, seconds: number) => void) => {
-          const address = `/api/spike/token?choice=${encodeURIComponent(config.tokenChoice)}${fresh ? '&fresh=1' : ''}`;
-          fresh = false;
+          const address = `/api/spike/token?run=${encodeURIComponent(RUN_NONCE)}&choice=${encodeURIComponent(config.tokenChoice)}`;
           getJson<{ access_token: string; expires_in: number }>(address)
             .then((token) => {
               result.token.calls.push({ atMs: since(), expiresInS: token.expires_in });
@@ -390,11 +406,7 @@ async function main(): Promise<void> {
       performance.getEntriesByType('resource') as PerformanceResourceTiming[],
     );
     result.network.webSockets = [...sockets].sort();
-    fetch('/api/spike/results', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(result),
-    })
+    postResult(result)
       .then((r) => status(r.ok ? `Saved at ${result.savedAt}.` : `Not saved: ${r.status}`))
       .catch((error: Error) => status(`Not saved: ${error.message}`));
   });
@@ -529,4 +541,15 @@ function pick(value: unknown, keys: readonly string[]): unknown {
 main().catch((error: unknown) => {
   errors.push((error as Error)?.message ?? String(error));
   status(`Stopped: ${(error as Error)?.message ?? String(error)}`);
+  // Save what there is (viewerLoaded stays null when the script never loaded), so spike:page moves on.
+  if (current && !saved) {
+    current.savedAt = new Date().toISOString();
+    current.network.hosts = hostsOf(
+      performance.getEntriesByType('resource') as PerformanceResourceTiming[],
+    );
+    current.network.webSockets = [...sockets].sort();
+    postResult(current)
+      .then((r) => status(`Stopped, and saved what there was: ${r.status}.`))
+      .catch(() => undefined);
+  }
 });

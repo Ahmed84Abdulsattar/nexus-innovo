@@ -7,6 +7,7 @@ import type {
   SpikeNetwork,
   SpikePageResult,
   Verdict,
+  ViewerKey,
 } from './shared/types.js';
 
 /**
@@ -16,10 +17,10 @@ import type {
  * of P2-41a. Every value is as read: nothing is filled in.
  */
 
-/** The budgets of 06 section 2.3 (office network, cold), in milliseconds: target and limit. */
 /** The worker's switch of the Autodesk shape reader (Q764): NAMED here, never read. On only when S1 to S10 pass. */
 export const SHAPE_READER_SWITCH = 'AUTODESK_SHAPE_READER_ENABLED';
 
+/** The budgets of 06 section 2.3 (office network, cold), in milliseconds: target and limit. */
 export const OFFICE_BUDGET_MS = {
   firstVisible: [3_000, 5_000],
   full: [8_000, 12_000],
@@ -27,8 +28,7 @@ export const OFFICE_BUDGET_MS = {
 } as const;
 
 const esc = (text: string): string => text.replace(/\|/g, '\\|').replace(/\n/g, ' ');
-const badge = (v: Verdict): string =>
-  v === 'PASS' ? '**PASS**' : v === 'FAIL' ? '**FAIL**' : 'UNKNOWN';
+const badge = (v: Verdict): string => (v === 'PASS' || v === 'FAIL' ? `**${v}**` : v);
 const ms = (n: number | undefined): string =>
   n === undefined ? '—' : `${(n / 1000).toFixed(1)} s`;
 
@@ -196,7 +196,7 @@ export function pageFindings(page: SpikePageResult): Finding[] {
   out.push({
     id: 'Token margin',
     title: `The viewer's own token refresh margin ${tag}`,
-    verdict: page.token.refreshMarginS === null ? 'UNKNOWN' : 'PASS',
+    verdict: page.token.refreshMarginS === null ? 'UNKNOWN' : 'MEASURED',
     evidence: [
       `getAccessToken calls ${page.token.calls.length}; margin ${page.token.refreshMarginS ?? '—'} s before the end of the life given.`,
     ],
@@ -215,61 +215,133 @@ export function pageFindings(page: SpikePageResult): Finding[] {
 }
 
 const S_ITEMS = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10'] as const;
+export type SItem = (typeof S_ITEMS)[number];
 
-/** One verdict per S item over the measure and the pages; S1 to S3 and S10 rest on S10(a) and S10(b). */
+/** The smallest plan angle that tests the angle path (S3), in degrees: below it a wrong sign or unit is invisible. */
+export const S3_MIN_ANGLE_DEG = 0.01;
+
+/** What each S item still needs when it does not pass: named in the report's gate. */
+const S_NEEDS: Record<SItem, string> = {
+  S1: 'S1 needs S10(a) PASS on the pinned viewer.',
+  S2: 'S2 needs a model with a refPointTransform in metadata.json, and S10(a) PASS on it.',
+  S3: `S3 needs a model without a matrix and with a non-zero angle (|angleToTrueNorth| > ${S3_MIN_ANGLE_DEG}), and S10(a) PASS on it.`,
+  S4: 'S4 needs spike:measure on a model with an SVF box and a known unit.',
+  S5: 'S5 needs spike:measure on a model with an SVF pack.',
+  S6: 'S6 needs a model measured with --location-unset whose placement is refused as unset (unset_location or no_position): add the suggested signatures to UNSET_POSITIONS_LL84 and measure again.',
+  S7: "S7 needs the pinned page's floor heights against the level elevations.",
+  S8: 'S8 needs S10(b) PASS (a person on the satellite basemap).',
+  S9: 'S9 needs spike:measure on a model with AECModelData.json and an SVF pack.',
+  S10: 'S10 needs S10(a) and S10(b) PASS.',
+};
+
+/** One model's S verdicts, over its measure and its pages. */
 export function sVerdicts(
   measure: SpikeMeasure,
   pages: readonly SpikePageResult[],
-): Record<(typeof S_ITEMS)[number], Verdict> {
+): Record<SItem, Verdict> {
   const of = (id: string): Verdict | undefined =>
     measure.findings.find((f) => f.id === id)?.verdict;
-  const pageOf = (id: string): Verdict[] =>
-    pages.flatMap((p) =>
-      pageFindings(p)
-        .filter((f) => f.id === id)
-        .map((f) => f.verdict),
-    );
-  const pinned = pages.filter((p) => p.viewerKey === 'pinned');
-  const a = combine(
-    ...pinned.flatMap((p) =>
-      pageFindings(p)
-        .filter((f) => f.id === 'S10a')
-        .map((f) => f.verdict),
-    ),
-  );
+  const pageOf = (id: string, only?: ViewerKey): Verdict[] =>
+    pages
+      .filter((p) => only === undefined || p.viewerKey === only)
+      .flatMap((p) =>
+        pageFindings(p)
+          .filter((f) => f.id === id)
+          .map((f) => f.verdict),
+      );
+  const a = combine(...pageOf('S10a', 'pinned'));
   const b = combine(...pageOf('S10b'));
   const s10: Verdict =
     a === 'FAIL' || b === 'FAIL' ? 'FAIL' : a === 'PASS' && b === 'PASS' ? 'PASS' : 'UNKNOWN';
-  // S1 to S3 are read as the viewer reads them when S10(a) passes on the pinned viewer; a FAIL of (a) fails them.
-  const fromA = (id: string): Verdict => combine(of(id) === 'FAIL' ? 'FAIL' : undefined, a);
+  const failedOr = (id: string, otherwise: Verdict): Verdict =>
+    of(id) === 'FAIL' ? 'FAIL' : otherwise;
+  // S2 is the matrix path and S3 the angle path of shape-transform.ts: S10(a) tests only the path THIS model takes.
+  const hasMatrix = Array.isArray(measure.svf.refPointTransform);
+  const angle = measure.svf.angleToTrueNorth;
+  const anglePath =
+    !hasMatrix &&
+    measure.svf.refPointTransform === undefined &&
+    typeof angle === 'number' &&
+    Math.abs(angle) > S3_MIN_ANGLE_DEG;
   return {
-    S1: fromA('S1'),
-    S2: fromA('S2'),
-    S3: fromA('S3'),
+    S1: failedOr('S1', a),
+    S2: failedOr('S2', hasMatrix ? a : 'UNKNOWN'),
+    S3: failedOr('S3', anglePath ? a : 'UNKNOWN'),
     S4: of('S4') ?? 'UNKNOWN',
     S5: of('S5') ?? 'UNKNOWN',
-    S6:
-      of('S6') === 'FAIL'
-        ? 'FAIL'
-        : measure.suggestions.unsetPositions.length > 0
-          ? 'PASS'
-          : 'UNKNOWN',
-    S7: combine(
-      ...pinned.flatMap((p) =>
-        pageFindings(p)
-          .filter((f) => f.id === 'S7')
-          .map((f) => f.verdict),
-      ),
-    ),
-    S8: of('S8') === 'FAIL' ? 'FAIL' : b === 'PASS' ? 'PASS' : 'UNKNOWN',
+    S6: of('S6') ?? 'UNKNOWN',
+    S7: combine(...pageOf('S7', 'pinned')),
+    S8: failedOr('S8', b === 'PASS' ? 'PASS' : 'UNKNOWN'),
     S9: of('S9') ?? 'UNKNOWN',
     S10: s10,
   };
 }
 
-export function reportMarkdown({ measure, pages, networks, csp }: ReportInputs): string {
-  const s = sVerdicts(measure, pages);
-  const allPass = S_ITEMS.every((id) => s[id] === 'PASS');
+/** The S verdicts over several models: per item, a FAIL on any model fails it, else a PASS on any model passes it. */
+export function combinedSVerdicts(models: readonly ReportInputs[]): {
+  verdicts: Record<SItem, Verdict>;
+  failedOn: Record<SItem, string[]>;
+  passedOn: Record<SItem, string[]>;
+} {
+  const each = models.map((m) => ({ label: m.measure.label, s: sVerdicts(m.measure, m.pages) }));
+  const pick = (id: SItem, v: Verdict): string[] =>
+    each.filter((e) => e.s[id] === v).map((e) => e.label);
+  const verdicts = {} as Record<SItem, Verdict>;
+  const failedOn = {} as Record<SItem, string[]>;
+  const passedOn = {} as Record<SItem, string[]>;
+  for (const id of S_ITEMS) {
+    verdicts[id] = combine(...each.map((e) => e.s[id]));
+    failedOn[id] = pick(id, 'FAIL');
+    passedOn[id] = pick(id, 'PASS');
+  }
+  return { verdicts, failedOn, passedOn };
+}
+
+/** The gate of Q764, in words: may the switch be set, and if not, what is missing or failed. */
+export function gateText(models: readonly ReportInputs[]): string {
+  const { verdicts, failedOn } = combinedSVerdicts(models);
+  const missing = S_ITEMS.filter((id) => verdicts[id] !== 'PASS');
+  if (missing.length === 0) {
+    return `**Every S item passes over ${models.map((m) => `\`${m.measure.label}\``).join(', ')}: \`${SHAPE_READER_SWITCH}\` may be set to true (Q764).**`;
+  }
+  return [
+    `\`${SHAPE_READER_SWITCH}\` stays false (Q764). Still missing:`,
+    '',
+    ...missing.map((id) =>
+      verdicts[id] === 'FAIL'
+        ? `- ${id} FAILS on ${failedOn[id].map((l) => `\`${l}\``).join(', ')}: see "Suggested changes".`
+        : `- ${S_NEEDS[id]}`,
+    ),
+  ].join('\n');
+}
+
+/**
+ * `spike:report`'s file: the S items over every model given (`--label a --label b`: the matrix path and the angle
+ * path are usually two models), the gate of Q764, then each model's own sections.
+ */
+export function reportMarkdown(models: readonly ReportInputs[]): string {
+  if (models.length === 0) throw new Error('reportMarkdown needs at least one model.');
+  const { verdicts } = combinedSVerdicts(models);
+  const each = models.map((m) => sVerdicts(m.measure, m.pages));
+  const labels = models.map((m) => m.measure.label);
+  return [
+    `# Spike P2-41a: report of ${labels.map((l) => `\`${l}\``).join(', ')}`,
+    '',
+    '## S1 to S10 (shape-transform.ts), for Q681 and Q761',
+    '',
+    `| Item | ${labels.map((l) => `\`${l}\``).join(' | ')} | Over all |`,
+    `| --- | ${labels.map(() => '---').join(' | ')} | --- |`,
+    ...S_ITEMS.map(
+      (id) => `| ${id} | ${each.map((s) => badge(s[id])).join(' | ')} | ${badge(verdicts[id])} |`,
+    ),
+    '',
+    gateText(models),
+    '',
+    ...models.map(modelSections),
+  ].join('\n');
+}
+
+function modelSections({ measure, pages, networks, csp }: ReportInputs): string {
   const pinned = pages.find((p) => p.viewerKey === 'pinned');
   const preview = pages.find((p) => p.viewerKey === 'preview');
   const pageRows = pages.flatMap(pageFindings);
@@ -288,19 +360,9 @@ export function reportMarkdown({ measure, pages, networks, csp }: ReportInputs):
   ];
   const opening = pinned?.network.openingRequests ?? {};
   return [
-    `# Spike P2-41a: report of \`${measure.label}\``,
+    `# Model \`${measure.label}\``,
     '',
-    `Measure ${measure.measuredAt}; page runs: ${pages.map((p) => `${p.viewerKey} ${p.viewerLoaded ?? p.viewerRequested} (${p.savedAt})`).join(', ') || 'none'}.`,
-    '',
-    '## S1 to S10 (shape-transform.ts), for Q681 and Q761',
-    '',
-    '| Item | Verdict |',
-    '| --- | --- |',
-    ...S_ITEMS.map((id) => `| ${id} | ${badge(s[id])} |`),
-    '',
-    allPass
-      ? `**Every S item passes: \`${SHAPE_READER_SWITCH}\` may be set to true (Q764), after the S6 signatures below are in \`UNSET_POSITIONS_LL84\`.**`
-      : `\`${SHAPE_READER_SWITCH}\` stays false (Q764): not every S item passes.`,
+    `Measure ${measure.measuredAt}; page runs: ${pages.map((p) => `${p.viewerKey} ${p.viewerLoaded ?? p.viewerRequested} ${p.format ?? ''} (${p.savedAt})`).join(', ') || 'none'}.`,
     '',
     '## The measure',
     '',
@@ -351,9 +413,12 @@ export function reportMarkdown({ measure, pages, networks, csp }: ReportInputs):
     '',
     measure.suggestions.unsetPositions.length === 0
       ? '- None given. Run `spike:measure` with `--location-unset` on a model whose Revit location was never set, and `--revit-default "lon,lat;…"` with the coordinates of Revit\'s Location dialog.'
-      : measure.suggestions.unsetPositions
-          .map((u) => `- [${u.lonLat[0]}, ${u.lonLat[1]}]: ${u.why}`)
-          .join('\n'),
+      : [
+          ...measure.suggestions.unsetPositions.map(
+            (u) => `- [${u.lonLat[0]}, ${u.lonLat[1]}]: ${u.why}`,
+          ),
+          '- Suggestions only: S6 counts once they are in `UNSET_POSITIONS_LL84` and a model with `--location-unset` is measured again.',
+        ].join('\n'),
     '',
     '## Suggested changes',
     '',

@@ -1,6 +1,12 @@
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { ApsClient, takeBenchSecrets, toUrn, type ApsRegion } from '../../lib/aps.js';
+import {
+  ApsClient,
+  takeWriteCredentials,
+  toUrn,
+  type ApsCredentials,
+  type ApsRegion,
+} from '../../lib/aps.js';
 import { UsageError, flag, has } from '../../lib/args.js';
 import { writeTarget } from '../find.js';
 import { labelFlag, run } from './common.js';
@@ -25,9 +31,18 @@ const objectKeyOf = (file: string): string =>
     .slice(0, 200) || 'model.rvt';
 
 async function main(): Promise<void> {
-  const secrets = takeBenchSecrets();
+  // Writes: the bench's own application (APS_*) only, never the product's (Q821). Read, and taken out of the
+  // environment, before anything else.
+  let credentials: ApsCredentials;
+  try {
+    credentials = takeWriteCredentials();
+  } catch (error) {
+    throw new UsageError(error instanceof Error ? error.message : 'No bench credentials.');
+  }
   const label = labelFlag() as string;
-  const region: ApsRegion = (flag('region') ?? 'US').toUpperCase() === 'EMEA' ? 'EMEA' : 'US';
+  const regionFlag = (flag('region') ?? 'US').toUpperCase();
+  if (regionFlag !== 'US' && regionFlag !== 'EMEA') throw new UsageError('--region is US or EMEA.');
+  const region = regionFlag as ApsRegion;
   const format = flag('format') ?? 'svf';
   if (format !== 'svf' && format !== 'svf2') throw new UsageError('--format is svf or svf2.');
   const values = new Set(['--label', '--region', '--format']);
@@ -39,18 +54,14 @@ async function main(): Promise<void> {
     throw new UsageError('A local path only: the spike downloads nothing.');
   if (!existsSync(file) || !statSync(file).isFile()) throw new UsageError(`No file at ${file}.`);
   if (!/\.rvt$/i.test(file)) throw new UsageError('A Revit file (.rvt) is expected.');
-  // Writes: the bench's own application only, never the product's (`takeWriteCredentials`).
-  if (secrets.apsNames !== 'APS_*' || !secrets.aps) {
-    throw new UsageError(
-      "spike:prepare uploads and converts: it takes APS_CLIENT_ID and APS_CLIENT_SECRET (an application of the bench's own) only.",
-    );
-  }
-  const aps = new ApsClient(secrets.aps);
+  const aps = new ApsClient(credentials);
 
   const bucketKey = aps.spikeBucketKey;
   const objectKey = objectKeyOf(file);
   const objectId = `urn:adsk.objects:os.object:${bucketKey}/${objectKey}`;
   const urn = toUrn(objectId);
+  // Autodesk's own id of the object once uploaded (the same, unless it named it differently).
+  let finalId = objectId;
   let reused = false;
   let uploadMs = 0;
   const before = await aps.manifest(urn, region);
@@ -77,10 +88,11 @@ async function main(): Promise<void> {
     process.stderr.write('\n');
     if (uploaded !== objectId)
       console.error('note: Autodesk named the object differently; its own id is used.');
+    finalId = uploaded;
     console.error(`Starting one ${format} translation (2D and 3D views)…`);
-    await aps.startModelTranslation(toUrn(uploaded), region, { format, force: has('force') });
+    await aps.startModelTranslation(toUrn(finalId), region, { format, force: has('force') });
   }
-  const finalUrn = urn;
+  const finalUrn = toUrn(finalId);
   const t = Date.now();
   let state = before;
   while (!reused) {
@@ -98,7 +110,7 @@ async function main(): Promise<void> {
     label,
     source: 'bucket',
     urn: finalUrn,
-    objectId,
+    objectId: finalId,
     region,
     bucket: { bucketKey, objectKey, sizeBytes: statSync(file).size },
     prepared: {

@@ -193,11 +193,6 @@ export interface BenchSecrets {
   apsProblem: string | null;
   /** Which names they came from. */
   apsNames: 'AUTODESK_*' | 'APS_*' | null;
-  /**
-   * A copy of the `AUTODESK_*` variables that are set, for the connector's sign-in client in the spike (the service
-   * account, Forma only). Null when none is set. Never printed, never written, never handed to a child process.
-   */
-  autodeskEnv: Record<string, string> | null;
 }
 
 /** Deletes every `APS_*` and `AUTODESK_*` variable from `env`. */
@@ -225,18 +220,9 @@ export function takeBenchSecrets(
     } catch (error) {
       apsProblem = error instanceof Error ? error.message : 'the credentials could not be read';
     }
-    const autodesk: Record<string, string> = {};
-    for (const [name, value] of Object.entries(env)) {
-      if (name.startsWith(SECRET_PREFIXES[1]) && value !== undefined && value.trim() !== '') {
-        autodesk[name] = value;
-      }
-    }
-    return {
-      aps,
-      apsProblem,
-      apsNames,
-      autodeskEnv: Object.keys(autodesk).length > 0 ? autodesk : null,
-    };
+    // The pair only. This file asks for write scopes, so it never holds the service account: the spike reads that
+    // itself, by the connector's own names, before calling this (`takeSpikeSecrets` in src/spike/tokens.ts).
+    return { aps, apsProblem, apsNames };
   } finally {
     dropSecrets(env);
   }

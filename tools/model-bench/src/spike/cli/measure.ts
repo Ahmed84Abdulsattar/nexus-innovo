@@ -1,13 +1,12 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { takeBenchSecrets } from '../../lib/aps.js';
 import { UsageError, flag, has } from '../../lib/args.js';
 import { SPIKE_DIR } from '../../lib/paths.js';
 import { parseLonLats, targetOfUrn, writeTarget } from '../find.js';
 import { measure } from '../measure.js';
 import { createRecorder } from '../recorder.js';
 import { measureMarkdown } from '../report.js';
-import { spikeAccess } from '../tokens.js';
+import { spikeAccess, takeSpikeSecrets } from '../tokens.js';
 import { labelFlag, readTarget, run, spikeFile } from './common.js';
 
 const USAGE = `Usage: spike:measure --label <label> [--urn <urn> [--region US|EMEA] [--other-urn <urn>]]
@@ -20,7 +19,7 @@ Reads one model, read-only, through the Nexus connector's own code, and writes o
 --revit-default      [lon, lat] pairs read from Revit's own Location dialog (its <Default>, its UAE cities), for S6.`;
 
 async function main(): Promise<void> {
-  const secrets = takeBenchSecrets();
+  const secrets = takeSpikeSecrets();
   const label = labelFlag() as string;
   const urn = flag('urn');
   const region = (flag('region') ?? 'US').toUpperCase();

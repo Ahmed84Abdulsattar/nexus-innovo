@@ -14,7 +14,7 @@ import {
   type FakeAutodesk,
 } from '../../../../packages/connectors/autodesk-forma/test/fake-autodesk.js';
 import { makeZip } from '../../../../packages/connectors/autodesk-forma/test/zip-builder.js';
-import type { BenchSecrets } from '../../src/lib/aps.js';
+import type { SpikeSecrets } from '../../src/spike/tokens.js';
 
 /**
  * A FAKE AUTODESK FOR THE SPIKE'S TESTS: the Nexus connector's own fake (`fake-autodesk.ts`, synthetic fixtures, no
@@ -31,11 +31,11 @@ export const LEVEL_DATA_URN =
   'urn:adsk.viewing:fs.file:c3ludGhldGlj/output/Resource/AECModelData.json';
 export const urnOf = (id: string): string => Buffer.from(id, 'utf8').toString('base64url');
 
-export const SYNTHETIC_SECRETS: BenchSecrets = {
+export const SYNTHETIC_SECRETS: SpikeSecrets = {
   aps: { clientId: 'SYNTHETIC-CLIENT-ID', clientSecret: 'SYNTHETIC-CLIENT-SECRET-DO-NOT-LOG' },
   apsProblem: null,
   apsNames: 'AUTODESK_*',
-  autodeskEnv: null,
+  serviceAccountEnv: null,
 };
 
 export interface SpikeFake {

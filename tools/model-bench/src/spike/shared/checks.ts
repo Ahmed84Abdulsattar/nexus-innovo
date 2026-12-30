@@ -242,5 +242,6 @@ export function isMetered(address: string): boolean {
 export function combine(...verdicts: (Verdict | undefined)[]): Verdict {
   if (verdicts.includes('FAIL')) return 'FAIL';
   if (verdicts.includes('PASS')) return 'PASS';
+  if (verdicts.includes('MEASURED')) return 'MEASURED';
   return 'UNKNOWN';
 }

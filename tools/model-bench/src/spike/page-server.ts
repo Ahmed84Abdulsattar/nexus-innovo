@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -21,9 +22,10 @@ import type {
  *   viewer needs, by directive (Q438). Report-Only: nothing is blocked, everything is reported.
  * - `GET /api/spike/config`: what the page needs of the measure (the URN, the levels, the sheets, the box, our
  *   outline) and the pinned viewer versions. No secret.
- * - `GET /api/spike/token?choice=`: a READ token of one of the choices the run allows, for the viewer, as
- *   `/api/aps/token` gives one: same origin only, never logged. `?seconds=` gives the viewer a SHORTER life than the
- *   token has, so its own refresh comes within minutes and its margin can be measured.
+ * - `GET /api/spike/token?run=<nonce>&choice=`: a READ token of the choice of the run, for the viewer, as
+ *   `/api/aps/token` gives one: same origin only, with the run's random nonce (in the page's address, so another page
+ *   of this machine cannot guess it), never logged. The run's `tokenSeconds` gives the viewer a SHORTER life than
+ *   the token has, so its own refresh comes within minutes and its margin can be measured.
  * - `POST /api/spike/results`: the page's results for one viewer; same origin, JSON, 1 MB at most.
  * - `POST /api/spike/csp`: the content security policy reports; 64 KB each at most.
  */
@@ -47,6 +49,7 @@ export function pageConfig(
     viewerVersion?: string;
     tokenChoice: PageTokenChoice;
     tokenSeconds: number | null;
+    format?: 'svf' | 'svf2';
   },
 ): PageConfig {
   const unitM = metresPerUnit(measure.svf.distanceUnit);
@@ -54,7 +57,8 @@ export function pageConfig(
     label: measure.label,
     urn: measure.target.urn,
     region: measure.target.region,
-    format: measure.manifest.outputTypes.includes('svf2') ? 'svf2' : 'svf',
+    // SVF first: it is the output the shape reader reads, so S10(a) compares the same file. `--format` overrides.
+    format: run.format ?? (measure.manifest.outputTypes.includes('svf') ? 'svf' : 'svf2'),
     viewerKey: run.viewerKey,
     viewerVersion: run.viewerVersion ?? VIEWER_VERSIONS[run.viewerKey],
     tokenChoice: run.tokenChoice,
@@ -113,7 +117,10 @@ export interface SpikeRoutesOptions {
     viewerVersion?: string;
     tokenChoice: PageTokenChoice;
     tokenSeconds: number | null;
+    format?: 'svf' | 'svf2';
   };
+  /** The run's random nonce: the token route answers only a request that carries it (`?run=`). */
+  nonce: string;
   /** A read token of a choice: `null` when the run does not allow it. */
   token(choice: PageTokenChoice): Promise<{ access_token: string; expires_in: number } | null>;
   onResults?(result: SpikePageResult): void;
@@ -129,7 +136,12 @@ export function spikeRoutes(options: SpikeRoutesOptions): SpikeRoutes {
   let run = options.run;
   const byDirective: Record<string, string[]> = {};
   let reports = 0;
-  let lastFresh = 0;
+  const nonce = Buffer.from(options.nonce, 'utf8');
+  if (nonce.length < 16) throw new Error('The run nonce is 16 bytes or more.');
+  const nonceOf = (given: string | null): boolean => {
+    const bytes = Buffer.from(given ?? '', 'utf8');
+    return bytes.length === nonce.length && timingSafeEqual(bytes, nonce);
+  };
 
   const json = (res: ServerResponse, status: number, body: unknown): void => {
     res.writeHead(status, {
@@ -164,18 +176,14 @@ export function spikeRoutes(options: SpikeRoutesOptions): SpikeRoutes {
         return true;
       }
       if (pathname === '/api/spike/token' && method === 'GET') {
+        if (!nonceOf(url.searchParams.get('run'))) {
+          json(res, 403, { error: 'not_this_run' });
+          return true;
+        }
         const choice = url.searchParams.get('choice') ?? run.tokenChoice;
         if (choice !== run.tokenChoice) {
           json(res, 403, { error: 'choice_not_of_this_run' });
           return true;
-        }
-        // A refused token is asked for again at most every ten seconds.
-        if (url.searchParams.get('fresh') === '1') {
-          if (Date.now() - lastFresh < 10_000) {
-            json(res, 429, { error: 'too_soon' });
-            return true;
-          }
-          lastFresh = Date.now();
         }
         try {
           const token = await options.token(run.tokenChoice);

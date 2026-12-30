@@ -10,13 +10,14 @@ import { fileURLToPath } from 'node:url';
  * `tools/model-bench`. This file runs from `.cli-build/src/lib/`, from a bundle of the spike in `.cli-build/spike/`
  * (P2-41a-PREP) or, in tests, from `src/lib/`. Built code: the folder that holds `.cli-build`.
  */
-function findPackageRoot(): string {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const built = here.indexOf(`${path.sep}.cli-build`);
-  return built >= 0 ? here.slice(0, built) : path.resolve(here, '../..');
+export function packageRootOf(here: string, sep: string = path.sep): string {
+  // A folder named exactly `.cli-build` (not `.cli-build-old`), the last one on the path.
+  const parts = here.split(sep);
+  const built = parts.lastIndexOf('.cli-build');
+  return built > 0 ? parts.slice(0, built).join(sep) : path.resolve(here, '../..');
 }
 
-export const PACKAGE_ROOT = findPackageRoot();
+export const PACKAGE_ROOT = packageRootOf(path.dirname(fileURLToPath(import.meta.url)));
 
 /** Downloaded sample files, one folder each. Their content is untrusted data: it is only read as bytes. */
 export const DOWNLOADS_DIR = path.join(PACKAGE_ROOT, 'models', 'downloads');
