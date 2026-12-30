@@ -1,28 +1,13 @@
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { Logger } from '@nestjs/common';
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
 import {
-  CLIENT_TIMING_CACHES,
-  CLIENT_TIMING_DEVICES,
-  CLIENT_TIMING_MARKS,
-  CLIENT_TIMING_MAX_BYTES,
-  CLIENT_TIMING_MAX_FPS,
-  CLIENT_TIMING_MAX_MEMORY_MB,
-  CLIENT_TIMING_MAX_MS,
-  CLIENT_TIMING_MAX_RESOURCE_VERSION,
-  CLIENT_TIMING_NETWORKS,
   CLIENT_TIMINGS_MAX_MARKS,
   CLIENT_TIMINGS_MAX_PER_USER_PER_MINUTE,
-  MODEL_DELIVERIES,
   type ClientTimingMark,
 } from '@nexus/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  CLIENT_TIMING_DROPPED_METRIC,
-  CLIENT_TIMING_METRIC,
-  metricLine,
-} from '../src/modules/client-timings/client-timings.sink.js';
+import { CLIENT_TIMING_METRIC } from '../src/modules/client-timings/client-timings.sink.js';
+import { alertHits, parseAlerts, readAlertsBicep } from './helpers/alert-texts.js';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
 
 /**
@@ -34,29 +19,12 @@ import { createDbApp, type DbApp } from './helpers/db-app.js';
 const URL = '/v1/client-timings';
 
 /**
- * Every text the log alerts search for (infra/modules/alerts.bicep, read here, not copied; review M1, Q718): the
- * `contains "…"` and `contains '…'` texts, the `matches regex @"…"` patterns, and the codes of `Code in (…)`. The
- * metric line goes to the API's console, which the alerts read, so no mark may carry one of them.
+ * Every text the log alerts search for (infra/modules/alerts.bicep, read there, not copied; review M1, Q718). The
+ * parser, its refusal of any form it does not handle, and the checks that need no database (no free field can hold
+ * a text, the widest line holds none) are in `client-timings-unit.test.ts` (P2-26). Here: a mark carrying one is a 422.
  */
-const alerts = readFileSync(
-  fileURLToPath(new globalThis.URL('../../../infra/modules/alerts.bicep', import.meta.url)),
-  'utf8',
-);
-const ALERT_TEXTS = [
-  ...[...alerts.matchAll(/\bcontains\s+(?:"([^"]+)"|'([^']+)')/g)].map(
-    (m) => (m[1] ?? m[2]) as string,
-  ),
-  ...[...alerts.matchAll(/\bCode in \(([^)]*)\)/g)].flatMap((m) =>
-    [...(m[1] as string).matchAll(/"([^"]+)"/g)].map((c) => c[1] as string),
-  ),
-];
-const ALERT_PATTERNS = [...alerts.matchAll(/matches regex @"([^"]+)"/g)].map(
-  (m) => new RegExp(m[1] as string),
-);
-const alertHits = (line: string): string[] => [
-  ...ALERT_TEXTS.filter((text) => line.includes(text)),
-  ...ALERT_PATTERNS.filter((pattern) => pattern.test(line)).map(String),
-];
+const ALERTS = parseAlerts(readAlertsBicep());
+const ALERT_TEXTS = ALERTS.texts;
 
 const mark = (
   over: Partial<Record<keyof ClientTimingMark, unknown>> = {},
@@ -167,7 +135,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('POST /v1/client-timings (P2
     expect(text).not.toContain('c0ffee00-1111-4222-8333-444455556666');
     // And no metric line written holds a text an alert searches for.
     for (const line of written.filter((l) => l.includes(CLIENT_TIMING_METRIC))) {
-      expect(alertHits(line), line).toEqual([]);
+      expect(alertHits(ALERTS, line), line).toEqual([]);
     }
   });
 
@@ -322,18 +290,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('POST /v1/client-timings (P2
     expect((await send({ marks: [mark()] }, 'viewer')).statusCode).toBe(204);
   });
   describe('no mark can set off a log alert (review M1, Q718)', () => {
-    it('reads the texts of the alerts from alerts.bicep', () => {
-      expect(ALERT_TEXTS).toEqual(
-        expect.arrayContaining([
-          'audit.write_failed',
-          'nexus.migrate.failed',
-          'nexus.worker.heartbeat',
-        ]),
-      );
-      expect(ALERT_TEXTS.length).toBeGreaterThanOrEqual(15);
-      expect(ALERT_PATTERNS.length).toBeGreaterThanOrEqual(2);
-    });
-
     it.each(ALERT_TEXTS)(
       'a mark whose app is %j is a 422, and nothing is written',
       async (text) => {
@@ -344,45 +300,5 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('POST /v1/client-timings (P2
         expect(metricLines()).toEqual([]);
       },
     );
-
-    it('no field of a metric line can hold one', () => {
-      // The fields a caller chooses freely are digits, dots, `+`, `-` and lower-case hex (app, resourceId, the
-      // numbers); every alert text has a character outside that set, so no free field can hold a whole one.
-      for (const text of ALERT_TEXTS) expect(/[^0-9a-f.+-]/.test(text), text).toBe(true);
-      // Every fixed value, with every free field at its widest, in the line as it is written.
-      const widest = {
-        bytes: CLIENT_TIMING_MAX_BYTES,
-        fps: CLIENT_TIMING_MAX_FPS,
-        usedMemoryMb: CLIENT_TIMING_MAX_MEMORY_MB,
-        quality: 0.999999,
-        resourceId: 'ffffffff-ffff-ffff-ffff-ffffffffffff',
-        resourceVersion: CLIENT_TIMING_MAX_RESOURCE_VERSION,
-        app: `99999.99999.99999+${'f'.repeat(40)}`,
-      };
-      let lines = 0;
-      for (const name of CLIENT_TIMING_MARKS)
-        for (const delivery of MODEL_DELIVERIES)
-          for (const cache of CLIENT_TIMING_CACHES)
-            for (const network of CLIENT_TIMING_NETWORKS)
-              for (const device of CLIENT_TIMING_DEVICES) {
-                const line = JSON.stringify(
-                  metricLine({
-                    mark: name,
-                    ms: CLIENT_TIMING_MAX_MS,
-                    delivery,
-                    cache,
-                    network,
-                    device,
-                    ...widest,
-                  }),
-                );
-                expect(alertHits(line), line).toEqual([]);
-                lines++;
-              }
-      expect(lines).toBeGreaterThan(500);
-      expect(
-        alertHits(JSON.stringify({ metric: CLIENT_TIMING_DROPPED_METRIC, dropped: 1_000_000 })),
-      ).toEqual([]);
-    });
   });
 });
