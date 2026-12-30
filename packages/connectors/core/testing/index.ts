@@ -21,6 +21,7 @@ export * from './contract/checks.js';
 export * from './contract/daily-fact.js';
 export * from './contract/camera.js';
 export * from './contract/model-source.js';
+export * from './contract/model-shape.js';
 export * from './synthetic-daily-fact-connector.js';
 export * from './synthetic-camera-connector.js';
 export * from './synthetic-model-source-connector.js';

@@ -1331,6 +1331,7 @@ describe('review of P2-29, Q505 option A: the bounding box from the SVF pack, wi
       max: [95.75, 60, 88.5],
       distanceUnit: 'foot',
       placement: {
+        worldUpVector: [0, 0, 1],
         positionLL84: [55.2708, 25.2048, 0],
         refPointLMV: [10, 20, 0],
         angleToTrueNorth: 12.5,
@@ -1396,6 +1397,7 @@ describe('review of P2-29, Q505 option A: the bounding box from the SVF pack, wi
     expect(mapSvfMetadata(SYNTHETIC_SVF_METADATA)).toEqual({
       boundingBox: { min: [-120.5, -80.25, -4], max: [95.75, 60, 88.5] },
       distanceUnit: 'foot',
+      worldUpVector: [0, 0, 1],
       positionLL84: [55.2708, 25.2048, 0],
       refPointLMV: [10, 20, 0],
       angleToTrueNorth: 12.5,
@@ -1406,6 +1408,7 @@ describe('review of P2-29, Q505 option A: the bounding box from the SVF pack, wi
       mapSvfMetadata({
         metadata: {
           'world bounding box': { minXYZ: [0, 0, 0], maxXYZ: [1, 1, 1] },
+          'world up vector': { XYZ: [0, 1] },
           georeference: { positionLL84: [55, 25] },
           'custom values': { angleToTrueNorth: 'north', refPointTransform: [1, 2, 3] },
           author: 'Synthetic Person',

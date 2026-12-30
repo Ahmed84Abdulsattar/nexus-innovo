@@ -1,5 +1,8 @@
 import { Logger, Module } from '@nestjs/common';
-import type { AutodeskFormaConnector } from '@nexus/connectors-autodesk-forma';
+import {
+  createAutodeskShapeReader,
+  type AutodeskFormaConnector,
+} from '@nexus/connectors-autodesk-forma';
 import { createDatomsConnector, datomsMode } from '@nexus/connectors-datoms';
 import type { Database } from '@nexus/db';
 import { SYNC_WARNING_METRIC } from '@nexus/shared';
@@ -33,6 +36,27 @@ import { WorkerConnector } from './worker-connector.js';
 
 /** Messages from the DATOMS client go to the Nest logger (endpoint, status, credits; never the token). */
 const connectorLogger = new Logger('DatomsClient');
+
+/**
+ * The production steps of `bim-source-sync` (createBimSourceSyncSteps), or none with no Autodesk source. P2-48c
+ * (Q764): the shape fill gets the Autodesk shape reader ONLY when the source is configured AND
+ * `AUTODESK_SHAPE_READER_ENABLED=true`. The setting stays false until the spike P2-41a has confirmed the transform to
+ * WGS 84 (`shape-transform.ts` of the connector, Q681); with it false the list is the one of P2-INTEG-W.
+ */
+export function workerBimSourceSyncSteps(
+  connector: AutodeskFormaConnector | null,
+  config: WorkerConfig,
+): BimSourceSyncSteps | null {
+  if (!connector) return null;
+  return createBimSourceSyncSteps(connector, {
+    ...(config.autodeskShapeReaderEnabled === true
+      ? { shapeReader: createAutodeskShapeReader(connector) }
+      : {}),
+    ...(config.spatialMaxShapeDistanceM !== undefined
+      ? { shape: { maxDistanceM: config.spatialMaxShapeDistanceM } }
+      : {}),
+  });
+}
 
 @Module({
   providers: [
@@ -118,22 +142,12 @@ const connectorLogger = new Logger('DatomsClient');
       useFactory: (connector: AutodeskFormaConnector | null): ModelSource | null =>
         connector ? autodeskModelSource(connector) : null,
     },
-    // The production steps in the order of one run (createBimSourceSyncSteps). No shape reader (Q681) and no room
-    // reader (Q506) exist yet, so the shape fill and the zones are not in the list.
+    // The production steps in the order of one run (workerBimSourceSyncSteps). The shape fill only with
+    // AUTODESK_SHAPE_READER_ENABLED=true (Q764); no room reader exists yet (Q506), so no zones step.
     {
       provide: BIM_SOURCE_SYNC_STEPS,
       inject: [AUTODESK_CONNECTOR, WORKER_CONFIG],
-      useFactory: (
-        connector: AutodeskFormaConnector | null,
-        config: WorkerConfig,
-      ): BimSourceSyncSteps | null =>
-        connector
-          ? createBimSourceSyncSteps(connector, {
-              ...(config.spatialMaxShapeDistanceM !== undefined
-                ? { shape: { maxDistanceM: config.spatialMaxShapeDistanceM } }
-                : {}),
-            })
-          : null,
+      useFactory: workerBimSourceSyncSteps,
     },
     BimSourceSyncJob,
   ],

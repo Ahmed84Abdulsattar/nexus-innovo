@@ -659,7 +659,7 @@ export const isHidden = (row: AutodeskResource): boolean => row.attributes?.hidd
 //
 // VERIFY IN P2-41a, ALL OF IT. No Autodesk reference page describes this file. The field names below are the
 // ones the SVF format is known by (the viewer reads them): `metadata["world bounding box"]` with `minXYZ` and
-// `maxXYZ`, `metadata["distance unit"].value`, `metadata.georeference` with `positionLL84` and `refPointLMV`, and
+// `maxXYZ`, `metadata["distance unit"].value`, `metadata["world up vector"].XYZ`, `metadata.georeference` with `positionLL84` and `refPointLMV`, and
 // `metadata["custom values"]` with `angleToTrueNorth` and `refPointTransform`. The fixtures are synthetic. The
 // spike confirms the names, the order of `positionLL84` (believed longitude, latitude, height), the unit of the
 // box and whether the box and the levels share one zero.
@@ -672,6 +672,11 @@ export interface AutodeskSvfMetadata {
   boundingBox?: { min: Triple; max: Triple };
   /** `distance unit`.value, as reported (for example `foot`). */
   distanceUnit?: string;
+  /**
+   * `world up vector`.XYZ, three numbers as reported (P2-48c): which model axis is up. The shape reader takes the
+   * box's heights from model Z only when this is absent or `[0, 0, 1]` (`shape-transform.ts`).
+   */
+  worldUpVector?: Triple;
   /** `georeference.positionLL84`, three numbers as reported. */
   positionLL84?: Triple;
   /** `georeference.refPointLMV`, three numbers as reported. */
@@ -701,6 +706,10 @@ export function mapSvfMetadata(body: unknown): AutodeskSvfMetadata {
     ? text(metadata['distance unit'].value)
     : undefined;
   if (unit !== undefined && unit.length <= 40) out.distanceUnit = unit;
+  const up = isRecord(metadata['world up vector'])
+    ? triple(metadata['world up vector'].XYZ)
+    : undefined;
+  if (up) out.worldUpVector = up;
   const georeference = isRecord(metadata.georeference) ? metadata.georeference : undefined;
   const position = triple(georeference?.positionLL84);
   if (position) out.positionLL84 = position;
