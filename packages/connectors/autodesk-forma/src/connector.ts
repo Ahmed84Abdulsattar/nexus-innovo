@@ -493,88 +493,138 @@ export class AutodeskFormaConnector
     version: AutodeskVersionRef,
     options: DownloadVersionOptions,
   ): Promise<NodeJS.ReadableStream> {
-    const { signal, maxBytes } = options;
-    signal?.throwIfAborted();
+    const { maxBytes, deadlineMs } = options;
+    options.signal?.throwIfAborted();
     if (!Number.isFinite(maxBytes) || maxBytes < 0) {
       throw new RangeError('maxBytes must be a number, 0 or more');
     }
-    const region = version.project.region;
-    const versionAnswer = await this.http.getJson(
-      autodeskUrls.version(version.project.externalId, version.externalId),
-      this.call('version', signal, region),
-    );
-    const storage = storageOf(resourceOf(versionAnswer.body));
-    if (!storage) throw new AutodeskRequestError('version', 'invalid_answer');
-    if (storage.sizeBytes !== undefined && storage.sizeBytes > maxBytes) {
-      throw new SourceFileTooLargeError();
+    if (deadlineMs !== undefined && (!Number.isFinite(deadlineMs) || deadlineMs <= 0)) {
+      throw new RangeError('deadlineMs must be a number above 0');
     }
-    const addressAnswer = await this.http.getJson<{
-      status?: unknown;
-      url?: unknown;
-      size?: unknown;
-      sha1?: unknown;
-    }>(
-      autodeskUrls.storedFileAddress(storage.bucketKey, storage.objectKey),
-      this.call('storage', signal, region),
-    );
-    const { status, url, size, sha1 } = addressAnswer.body ?? {};
-    if (typeof size === 'number' && size > maxBytes) throw new SourceFileTooLargeError();
-    // `complete` is the one status with a single address of the whole file. `chunked` (an upload still being
-    // put together) and `fallback` are not read: the file is taken on a later run.
-    if (status !== 'complete' || typeof url !== 'string') {
-      throw new AutodeskRequestError('storage', 'not_ready');
-    }
-    const { response } = await this.http.getSigned(url, {
-      ...this.call('storage', signal, region),
-      streaming: true,
-    });
-    const length = Number(response.headers.get('content-length'));
-    if (Number.isFinite(length) && length > maxBytes) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new SourceFileTooLargeError();
-    }
-    if (!response.body) return Readable.from([]);
-    // "sha1: a hash of the object data, if available": when it is given, the bytes must match it.
-    const expectedSha1 =
-      typeof sha1 === 'string' && /^[0-9a-f]{40}$/i.test(sha1) ? sha1 : undefined;
-    const hash = expectedSha1 !== undefined ? createHash('sha1') : undefined;
-    const idleMs = this.streamIdleTimeoutMs;
-    let passed = 0;
-    let idle: NodeJS.Timeout | undefined;
-    const cap = new Transform({
-      transform(chunk: Buffer, _encoding, done) {
-        arm();
-        passed += chunk.byteLength;
-        // The stream ends with an error once more bytes than allowed have passed.
-        if (passed > maxBytes) return done(new SourceFileTooLargeError());
-        hash?.update(chunk);
-        done(null, chunk);
-      },
-      flush(done) {
+    // The whole download, from this call to the last byte, ends at the deadline (P2-SEC, Q785), whatever the idle
+    // timeout says: a source that sends one byte just inside every idle window never holds the job for ever. The
+    // caller's signal ends it too, at any point. Both reach the requests and the stream.
+    const deadline = deadlineMs !== undefined ? new AbortController() : undefined;
+    const deadlineTimer =
+      deadline !== undefined
+        ? setTimeout(
+            () => deadline.abort(new AutodeskRequestError('storage', 'timeout')),
+            deadlineMs,
+          )
+        : undefined;
+    deadlineTimer?.unref?.();
+    const signal =
+      deadline === undefined
+        ? options.signal
+        : options.signal
+          ? AbortSignal.any([options.signal, deadline.signal])
+          : deadline.signal;
+    // The fixed error of a stream that was ended from outside: the deadline is a timeout, the caller's signal an
+    // abort.
+    const endedFromOutside = (): AutodeskRequestError =>
+      new AutodeskRequestError(
+        'storage',
+        deadline?.signal.aborted && !options.signal?.aborted ? 'timeout' : 'aborted',
+      );
+    let streamed = false;
+    try {
+      const region = version.project.region;
+      const versionAnswer = await this.http.getJson(
+        autodeskUrls.version(version.project.externalId, version.externalId),
+        this.call('version', signal, region),
+      );
+      const storage = storageOf(resourceOf(versionAnswer.body));
+      if (!storage) throw new AutodeskRequestError('version', 'invalid_answer');
+      if (storage.sizeBytes !== undefined && storage.sizeBytes > maxBytes) {
+        throw new SourceFileTooLargeError();
+      }
+      const addressAnswer = await this.http.getJson<{
+        status?: unknown;
+        url?: unknown;
+        size?: unknown;
+        sha1?: unknown;
+      }>(
+        autodeskUrls.storedFileAddress(storage.bucketKey, storage.objectKey),
+        this.call('storage', signal, region),
+      );
+      const { status, url, size, sha1 } = addressAnswer.body ?? {};
+      if (typeof size === 'number' && size > maxBytes) throw new SourceFileTooLargeError();
+      // `complete` is the one status with a single address of the whole file. `chunked` (an upload still being
+      // put together) and `fallback` are not read: the file is taken on a later run.
+      if (status !== 'complete' || typeof url !== 'string') {
+        throw new AutodeskRequestError('storage', 'not_ready');
+      }
+      const { response } = await this.http.getSigned(url, {
+        ...this.call('storage', signal, region),
+        streaming: true,
+      });
+      const length = Number(response.headers.get('content-length'));
+      if (Number.isFinite(length) && length > maxBytes) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new SourceFileTooLargeError();
+      }
+      if (!response.body) return Readable.from([]);
+      // "sha1: a hash of the object data, if available": when it is given, the bytes must match it.
+      const expectedSha1 =
+        typeof sha1 === 'string' && /^[0-9a-f]{40}$/i.test(sha1) ? sha1 : undefined;
+      const hash = expectedSha1 !== undefined ? createHash('sha1') : undefined;
+      const idleMs = this.streamIdleTimeoutMs;
+      let passed = 0;
+      let idle: NodeJS.Timeout | undefined;
+      const cap = new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          arm();
+          passed += chunk.byteLength;
+          // The stream ends with an error once more bytes than allowed have passed.
+          if (passed > maxBytes) return done(new SourceFileTooLargeError());
+          hash?.update(chunk);
+          done(null, chunk);
+        },
+        flush(done) {
+          clearTimeout(idle);
+          if (hash && hash.digest('hex') !== expectedSha1?.toLowerCase()) {
+            return done(new AutodeskRequestError('storage', 'checksum_mismatch'));
+          }
+          done();
+        },
+      });
+      // The request's own timeout ended when the answer started. From here: no byte for too long ends the stream,
+      // and so do the deadline and the caller's signal, also while nobody reads.
+      const arm = (): void => {
         clearTimeout(idle);
-        if (hash && hash.digest('hex') !== expectedSha1?.toLowerCase()) {
-          return done(new AutodeskRequestError('storage', 'checksum_mismatch'));
-        }
-        done();
-      },
-    });
-    // The request's own timeout ended when the answer started. From here: no byte for too long ends the stream.
-    const arm = (): void => {
-      clearTimeout(idle);
-      idle = setTimeout(() => cap.destroy(new AutodeskRequestError('storage', 'timeout')), idleMs);
-      idle.unref?.();
-    };
-    arm();
-    const source = Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>);
-    source.on('error', () =>
-      // The caller's own signal is reported as that, not as "Autodesk cannot be reached".
-      cap.destroy(new AutodeskRequestError('storage', signal?.aborted ? 'aborted' : 'unreachable')),
-    );
-    cap.on('close', () => {
-      clearTimeout(idle);
-      source.destroy();
-    });
-    return source.pipe(cap);
+        idle = setTimeout(
+          () => cap.destroy(new AutodeskRequestError('storage', 'timeout')),
+          idleMs,
+        );
+        idle.unref?.();
+      };
+      arm();
+      const onAbort = (): void => {
+        cap.destroy(endedFromOutside());
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      // Ended between the answer and here: an abort event already fired is not fired again.
+      if (signal?.aborted) onAbort();
+      const source = Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>);
+      source.on('error', () =>
+        // The caller's own signal is reported as that, and the deadline as a timeout, not as "Autodesk cannot be
+        // reached".
+        cap.destroy(
+          signal?.aborted ? endedFromOutside() : new AutodeskRequestError('storage', 'unreachable'),
+        ),
+      );
+      cap.on('close', () => {
+        clearTimeout(idle);
+        clearTimeout(deadlineTimer);
+        signal?.removeEventListener('abort', onAbort);
+        source.destroy();
+      });
+      streamed = true;
+      return source.pipe(cap);
+    } finally {
+      // Before the stream is handed over (an error, an empty body): the deadline has nothing left to end.
+      if (!streamed) clearTimeout(deadlineTimer);
+    }
   }
 
   /** One cheap read: the hub list. Never throws for "Autodesk is down": that is `ok: false` with a fixed code. */

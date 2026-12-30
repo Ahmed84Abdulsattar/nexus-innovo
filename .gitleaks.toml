@@ -111,9 +111,12 @@ secretGroup = 1
 entropy = 3.5
 keywords = ["bearer"]
 
+  # P2-SEC: the one made-up value (a JWT with no signature), not the whole file.
   [[rules.allowlists]]
   description = "A made-up token in one API test"
+  condition = "AND"
   paths = ['''^apps/api/test/qa-di-03-create\.test\.ts$''']
+  regexes = ['''^eyJhbGciOiJub25lIn0\.eyJzdWIiOiJ4In0\.$''']
 
 # Any long random text, whatever its name: an ArcGIS key, a storage key, a Web PubSub key, a JWT.
 # Hex text (commit ids, image digests) stays below this entropy and is left to the named rules.
@@ -124,13 +127,25 @@ regex = '''(?:^|[^A-Za-z0-9+/_-])([A-Za-z0-9+_-]{32,})={0,2}(?:$|[^A-Za-z0-9+/_-
 secretGroup = 1
 entropy = 4.5
 
+  # P2-SEC: the lockfiles by line, not whole. Only a line that is `resolution: {integrity: sha512-<88 characters>}`
+  # and nothing else is allowed, so another long text in a lockfile (a token in a tarball address) is a finding.
   [[rules.allowlists]]
-  description = "Package checksums of the two lockfiles (the product and the model bench), and a made-up id in one API test"
+  description = "Package checksums of the two lockfiles (the product and the model bench): the whole integrity line"
+  condition = "AND"
   paths = [
     '''^pnpm-lock\.yaml$''',
     '''^tools/model-bench/pnpm-lock\.yaml$''',
-    '''^apps/api/test/qa-di-02-data-issue-db\.test\.ts$''',
   ]
+  regexTarget = "line"
+  regexes = ['''^\s+resolution: \{integrity: sha512-[A-Za-z0-9+/]{86}==\}\s*$''']
+
+  # The alphabet and the ten digits, one text the test uses to build made-up values; written with an empty group
+  # so that this file holds no long text.
+  [[rules.allowlists]]
+  description = "A made-up character set in one API test"
+  condition = "AND"
+  paths = ['''^apps/api/test/qa-di-02-data-issue-db\.test\.ts$''']
+  regexes = ['''^abcdefghijklmnopqrstuvwxyz(?:)0123456789$''']
 
 # A database address with the password in it. In Azure the address holds no password (Key Vault).
 [[rules]]
@@ -140,8 +155,11 @@ regex = '''(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?)://[^\s
 secretGroup = 1
 keywords = ["postgres", "mysql", "mongodb", "redis", "amqp"]
 
+  # P2-SEC: by value, not whole files. These are every password the files hold (now and in their history); another
+  # password written into one of them is a finding. `5432` is a port that one test puts before the @ on purpose.
   [[rules.allowlists]]
   description = "Made-up passwords in these test files, which check that a password is never logged"
+  condition = "AND"
   paths = [
     '''^apps/api/test/audit-db\.test\.ts$''',
     '''^apps/api/test/audit-sanitize\.test\.ts$''',
@@ -156,6 +174,14 @@ keywords = ["postgres", "mysql", "mongodb", "redis", "amqp"]
     '''^db/test/entra-auth\.test\.ts$''',
     '''^db/test/urls\.test\.ts$''',
     '''^infra/scripts/release\.test\.mjs$''',
+  ]
+  regexes = [
+    '''^hunter2$''',
+    '''^secret$''',
+    '''^made-up-value$''',
+    '''^pw2$''',
+    '''^plain-key$''',
+    '''^5432$''',
   ]
 
   # One commit, not a path. Commit 5d67cd8 added db/test/entra-url-cases.json with a made-up password written
