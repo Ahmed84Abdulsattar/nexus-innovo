@@ -22,6 +22,13 @@ import { repeatedPeriodScans, repeatedProjectScans, sharedBuffers } from './help
 const P95_LIMIT_MS = 300;
 /** A quarter of the pool's `statement_timeout` (5 s). Measured: 465 to 628 ms for leadership (2026-12-25). */
 const FORCED_PLAN_LIMIT_MS = 1_250;
+/**
+ * The count's plan may touch at most this many shared buffers, as in `events-perf.test.ts` (P2-EVENTS-READ). With
+ * every bell event read one by one it hashes the caller's read rows (about 52,000 buffers, run 52704658887); a plan
+ * that probes `event_read` once per event took about 410,000 and 360 ms (run 52702929857), so it fails here on its
+ * shape, not only on its time.
+ */
+const MAX_UNREAD_COUNT_BUFFERS = 150_000;
 const EVENTS = 1_000_000;
 const PROJECTS = 500;
 const ASSETS_PER_PROJECT = 40;
@@ -109,14 +116,21 @@ describe.skipIf(!enabled)(
           [PM_GROUP],
         )
       ).rows.map((r) => r.project_id);
+      // VACUUM as well as ANALYZE (P2-EVENTS-READ): production has autovacuum, which sets the visibility map after a
+      // bulk write; without it every index-only probe also reads the heap, a cost production does not have. The
+      // statistics: autovacuum analyses the leaf partitions; maintenance analyses the parents daily (Q734).
+      const vacuumStarted = performance.now();
       for (const table of [
         'events.event',
         'core.asset',
         'core.asset_project_period',
         'core.project',
       ]) {
-        await admin.query(`ANALYZE ${table}`);
+        await admin.query(`VACUUM (ANALYZE) ${table}`);
       }
+      report.push(
+        `VACUUM (ANALYZE) in ${((performance.now() - vacuumStarted) / 1000).toFixed(1)} s`,
+      );
       t = await createDbApp(db.adminUrl);
       for (const user of USERS) {
         ids[user] = (await t.get('/v1/me', user)).json<{ id: string }>().id;
@@ -224,6 +238,10 @@ describe.skipIf(!enabled)(
         expect(repeatedProjectScans(countPlan), `${when}: unread count, ${user}`).toEqual([]);
         // The live projects are a hash read once (event-scope.ts, `inLiveProject`), never a join.
         expect(countPlan.join('\n'), `${when}: unread count, ${user}`).toContain('hashed SubPlan');
+        expect(
+          sharedBuffers(countPlan),
+          `${when}: unread count, ${user}: shared buffers`,
+        ).toBeLessThan(MAX_UNREAD_COUNT_BUFFERS);
         const listPlan = await explain(`${when}: unread list, ${user}`, await listStatement(user));
         expect(repeatedPeriodScans(listPlan), `${when}: unread list, ${user}`).toEqual([]);
         expect(repeatedProjectScans(listPlan), `${when}: unread list, ${user}`).toEqual([]);
@@ -292,7 +310,7 @@ describe.skipIf(!enabled)(
       report.push(
         `read one by one: leadership ${String(lead.rowCount)}, project manager ${String(pm.rowCount)}`,
       );
-      await admin.query('ANALYZE events.event_read');
+      await admin.query('VACUUM (ANALYZE) events.event_read');
       await bell('all read one by one', {
         leadership: { count: 0, capped: false, list: 0 },
         project_manager: { count: 0, capped: false, list: 0 },
