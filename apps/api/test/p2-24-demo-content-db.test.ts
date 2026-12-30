@@ -147,7 +147,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const names = [
         ...buildings.flatMap((b) => [
           b.name,
-          ...b.levels.flatMap((l) => [l.name, l.plan?.name ?? 'Synthetic']),
+          ...b.levels.flatMap((l) => (l.plan ? [l.name, l.plan.name] : [l.name])),
         ]),
         ...models.map((m) => m.name),
         ...zones.map((z) => z.name),
