@@ -10,6 +10,9 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkArcgis, basemapOf, ARCGIS_SETTINGS_FILE } from './arcgis.mjs';
 import { AUTODESK_STEP_CALLS, checkAutodesk } from './autodesk.mjs';
+// The Autodesk host by the connector's constant: no file outside the connector names an Autodesk host
+// (packages/config/test/no-conversion.guard.test.ts).
+import { AUTODESK_API_HOST as AD } from '../../packages/connectors/autodesk-forma/dist/index.js';
 import { checkDatoms, keyKindOf, refusesLatest } from './datoms.mjs';
 import { checkEntra, jwksUrlOf, issuerOf, PLACEHOLDER_IDS } from './entra.mjs';
 import {
@@ -584,11 +587,11 @@ test('N1: the transport sends https on the default port only, and autodesk and d
   const counter = new CallCounter(10);
   const send = guardedFetch({ fetch: async () => assert.fail('nothing may be sent'), counter, methods: ['GET'], redactor: new Redactor() });
   for (const bad of [
-    'http://developer.api.autodesk.com/project/v1/hubs',
-    'https://developer.api.autodesk.com:8443/project/v1/hubs',
-    'https://developer.api.autodesk.com:443x/',
-    'https://user:pw@developer.api.autodesk.com/',
-    'ftp://developer.api.autodesk.com/',
+    `http://${AD}/project/v1/hubs`,
+    `https://${AD}:8443/project/v1/hubs`,
+    `https://${AD}:443x/`,
+    `https://user:pw@${AD}/`,
+    `ftp://${AD}/`,
     'file:///etc/passwd',
   ]) {
     await assert.rejects(send(bad), RequestRefused, bad);
@@ -597,12 +600,12 @@ test('N1: the transport sends https on the default port only, and autodesk and d
   assert.ok(counter.refused);
   // `:443` is the default port: the URL drops it, so it is the same address.
   const ok = guardedFetch({ fetch: async () => json({}), counter: new CallCounter(1), methods: ['GET'], redactor: new Redactor() });
-  assert.equal((await ok('https://developer.api.autodesk.com:443/x')).status, 200);
+  assert.equal((await ok(`https://${AD}:443/x`)).status, 200);
 
-  // Autodesk: a hub list that answered from another host would still only reach developer.api.autodesk.com.
+  // Autodesk: a hub list that answered from another host would still only reach the connector host (AUTODESK_API_HOST).
   const autodesk = await run(['autodesk'], { env: autodeskEnv(), handler: autodeskHandler() });
   assert.ok(autodesk.calls.length > 0);
-  for (const call of autodesk.calls) assert.equal(call.url.hostname, 'developer.api.autodesk.com');
+  for (const call of autodesk.calls) assert.equal(call.url.hostname, `${AD}`);
   // DATOMS: every call went to the DATOMS host.
   const datoms = await run(['datoms', '--yes'], { env: datomsEnv(), handler: datomsHandler() });
   assert.ok(datoms.calls.length > 0);
@@ -613,8 +616,8 @@ test('N2: the transport refuses a Request object and anything that is not an add
   const counter = new CallCounter(10);
   const send = guardedFetch({ fetch: async () => assert.fail('nothing may be sent'), counter, methods: ['GET'], redactor: new Redactor() });
   for (const bad of [
-    new Request('https://developer.api.autodesk.com/project/v1/hubs', { method: 'DELETE' }),
-    { url: 'https://developer.api.autodesk.com/project/v1/hubs' },
+    new Request(`https://${AD}/project/v1/hubs`, { method: 'DELETE' }),
+    { url: `https://${AD}/project/v1/hubs` },
     42,
     undefined,
     'not an address',
@@ -624,7 +627,7 @@ test('N2: the transport refuses a Request object and anything that is not an add
   assert.equal(counter.count, 0);
   // A URL object is an address.
   const ok = guardedFetch({ fetch: async () => json({}), counter: new CallCounter(1), methods: ['GET'], redactor: new Redactor() });
-  assert.equal((await ok(new URL('https://developer.api.autodesk.com/x'))).status, 200);
+  assert.equal((await ok(new URL(`https://${AD}/x`))).status, 200);
 });
 
 test('N3: data/latest is refused in any case and with a trailing slash', async () => {
