@@ -76,7 +76,9 @@ describe('the worker reads the Autodesk service account (Q706)', () => {
       }) as string,
     };
     const config = loadWorkerConfig(env);
-    expect(Object.keys(config.autodesk!.env).sort()).toEqual([...AUTODESK_ENV_NAMES].sort());
+    // Every variable reads by name; the two secrets are not enumerable (P2-SEC, p2-sec-autodesk-env-redact.test.ts).
+    for (const name of AUTODESK_ENV_NAMES)
+      expect(config.autodesk!.env[name]).toBe((env as Record<string, string>)[name]);
     const connector = createWorkerAutodeskConnector(config.autodesk)!;
     expect(connector.sourceSystem).toBe(AUTODESK_SOURCE_SYSTEM);
     const source = autodeskModelSource(connector);

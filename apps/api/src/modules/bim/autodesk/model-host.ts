@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import {
+  AUTODESK_ENV,
   AutodeskConfigError,
   AutodeskRequestError,
   AutodeskScopeError,
@@ -40,10 +41,32 @@ export const VIEWER_TOKEN_CHOICE_ENV = 'AUTODESK_VIEWER_TOKEN_CHOICE';
 export const DEFAULT_VIEWER_TOKEN_CHOICE: ViewerTokenChoice = 'service_account_viewables';
 
 /**
- * The part of Autodesk's exchange limit (10 a minute for the whole application) the API may use. The worker has
- * the other half (`bim.source_budget_share`, default 0.5); it needs about one exchange an hour (Q430).
+ * The part of Autodesk's exchange limit (10 a minute for the whole application) ALL the API's replicas together may
+ * use. The worker has the other half (`bim.source_budget_share`, default 0.5); it needs about one exchange an hour
+ * (Q430). Each replica keeps its own count, so a replica uses this divided by `API_MAX_REPLICAS`
+ * (`apiExchangeBudgetShare`, Q780).
  */
 export const API_EXCHANGE_BUDGET_SHARE = 0.5;
+
+/** The environment variable that says how many API replicas may run at most (Q780). Not a secret. */
+export const MAX_REPLICAS_ENV = 'API_MAX_REPLICAS';
+
+/**
+ * One replica's share of Autodesk's exchange limit: the API's share divided by the largest number of API replicas,
+ * so N replicas that each use their whole share together never use more than the API's share (Q780). Not a whole
+ * number, below 1 or not finite: as 1 (config/env.ts already refuses such a value at start).
+ *
+ * The request budget never makes a limit lower than 1 a minute (`floor(10 x share)`, at least 1). So the sum holds
+ * up to `10 x API_EXCHANGE_BUDGET_SHARE` replicas (5): above that each replica still has 1 a minute, and a one-file
+ * choice then needs a count the replicas share (Q430, Q780). The default choice needs about one an hour a replica.
+ */
+export function apiExchangeBudgetShare(maxReplicas: number | undefined): number {
+  const replicas =
+    maxReplicas !== undefined && Number.isInteger(maxReplicas) && maxReplicas >= 1
+      ? maxReplicas
+      : 1;
+  return API_EXCHANGE_BUDGET_SHARE / replicas;
+}
 
 export interface ViewerToken {
   /** A credential. Never log it. */
@@ -89,6 +112,11 @@ export interface ModelHostConfig {
    * was forgotten shows in the logs (Q711). Left out (some tests): as outside `local`.
    */
   appEnv?: 'local' | 'dev' | 'prod';
+  /**
+   * `API_MAX_REPLICAS`: the largest number of API replicas that may run at once (Q780). This replica's share of the
+   * exchange limit is the API's share divided by it. Left out: 1.
+   */
+  maxReplicas?: number;
 }
 
 export interface ModelHostOptions {
@@ -170,7 +198,8 @@ export function createModelHost(
       serviceAccount: readAutodeskServiceAccount(config.env),
       // The longest the setting allows: a caller waits its own, shorter or equal, time.
       timeoutMs: AUTODESK_TOKEN_TIMEOUT_MS_MAX,
-      budgetShare: API_EXCHANGE_BUDGET_SHARE,
+      // This replica's part of the API's share (Q780): N replicas together keep to the API's share.
+      budgetShare: apiExchangeBudgetShare(config.maxReplicas),
       ...(options.fetch ? { fetch: options.fetch } : {}),
       ...(options.now ? { now: options.now } : {}),
     });
@@ -181,7 +210,11 @@ export function createModelHost(
       error instanceof AutodeskConfigError ? error.problems.join(', ') : 'unexpected error';
     // Error level when some variable is set (a half-made account), and outside local development whatever is set
     // (Q711): there, model access is meant to work. On a developer's machine with nothing set it is a plain line.
-    const set = Object.values(config.env).some((value) => value !== undefined && value !== '');
+    // By name: the secrets of config.env are not enumerable (Q795), so Object.values would not see them.
+    const set = Object.values(AUTODESK_ENV).some((name) => {
+      const value = config.env[name];
+      return value !== undefined && value !== '';
+    });
     const line = `Autodesk is not configured (${problems}): model access answers 503`;
     if (set || config.appEnv !== 'local') logger.error(line);
     else logger.log(line);

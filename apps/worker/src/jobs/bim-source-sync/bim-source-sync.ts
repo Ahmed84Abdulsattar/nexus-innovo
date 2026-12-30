@@ -480,6 +480,8 @@ export async function runBimSourceSync(
     let invalid = 0;
     /** The hubs the connector did not read, as its last page names them (P2-50c, Q692). */
     let hubsNotRead: BimSourceHubNotRead[] = [];
+    /** The hubs of the valid projects this list gave: each was read (P2-SEC item 11). */
+    const listedHubs = new Set<string>();
     const onProjectPage = async (page: SourceModelProjectPage): Promise<void> => {
       details.calls += page.attempts;
       invalid += page.invalidRows;
@@ -490,6 +492,7 @@ export async function runBimSourceSync(
           invalid += 1;
           continue;
         }
+        listedHubs.add(project.hubExternalId);
         const want = {
           hub_external_id: project.hubExternalId,
           hub_name: optionalText(project.hubName, MAX_NAME),
@@ -578,9 +581,16 @@ export async function runBimSourceSync(
     cursor.projectsListedAt = startedAt.toISOString();
     // The list is read once a day: what it says of the hubs it could not read is kept for the runs in between
     // (P2-50c, Q692). A list that names hubs replaces the stored ones; only a complete list clears them. A list that
-    // names none and is not complete (a page failed, a row was invalid) says nothing of the hubs: they stay.
+    // names none and is not complete (a page failed, a row was invalid) says nothing of the hubs it did not list:
+    // they stay. But a hub with a project in this list WAS read (P2-SEC item 11): the contract forbids listing a
+    // project of a hub not read, so such a hub is dropped from the stored ones.
     if (hubsNotRead.length > 0) cursor.hubsNotRead = hubsNotRead;
     else if (complete && invalid === 0) delete cursor.hubsNotRead;
+    else if (cursor.hubsNotRead) {
+      const left = cursor.hubsNotRead.filter((hub) => !listedHubs.has(hub.id));
+      if (left.length > 0) cursor.hubsNotRead = left;
+      else delete cursor.hubsNotRead;
+    }
     details.projects.listed = true;
     // A hub that was not read means its projects were not listed: never a complete list, so nothing is retired
     // (review L2; the connector says the same with `complete: false`).

@@ -172,6 +172,63 @@ describe('token validation (EntraJwtGuard)', () => {
   });
 });
 
+describe('guest accounts (Q781): refused by the optional claim acct only', () => {
+  const OTHER_TENANT = '22222222-3333-4444-8555-666666666666';
+  const FOREIGN_IDP = `https://sts.windows.net/${OTHER_TENANT}/`;
+
+  function expectGuestRefused(res: {
+    statusCode: number;
+    headers: Record<string, unknown>;
+    json(): unknown;
+  }) {
+    // The token is valid but the caller may not: 403, never 401 (the web does not renew and retry).
+    expectProblem(res, 403);
+    expect(res.json()).toMatchObject({
+      code: 'guest_account_refused',
+      detail: 'Guest accounts cannot sign in to Nexus.',
+    });
+  }
+
+  it('refuses acct = 1 (a guest) with no idp, as a number or a string, with 403 guest_account_refused', async () => {
+    for (const acct of [1, '1']) {
+      expectGuestRefused(
+        await t.get('/v1/test-auth/any', await t.token({ claims: { acct, idp: undefined } })),
+      );
+    }
+  });
+
+  it('refuses acct = 1 with a foreign idp too', async () => {
+    expectGuestRefused(
+      await t.get('/v1/test-auth/any', await t.token({ claims: { acct: 1, idp: FOREIGN_IDP } })),
+    );
+  });
+
+  it('accepts acct = 0 (a member) even with a foreign idp: an external MEMBER of a group company', async () => {
+    const res = await t.get(
+      '/v1/test-auth/any',
+      await t.token({ claims: { acct: 0, idp: FOREIGN_IDP } }),
+    );
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('accepts a token with no acct, whatever its idp', async () => {
+    // Without the optional claim the check cannot tell a guest from an external member (cross-tenant sync makes
+    // external MEMBERS by default, and both carry a foreign idp), so it does nothing and "assignment required" on
+    // the enterprise app stays the gate. Never lock out a member.
+    for (const idp of [undefined, FOREIGN_IDP, 'live.com', t.config.auth.issuer]) {
+      const res = await t.get('/v1/test-auth/any', await t.token({ claims: { idp } }));
+      expect(res.statusCode).toBe(200);
+    }
+  });
+
+  it('any other acct value is not a guest marker', async () => {
+    for (const acct of [0, '0', 2, true, null]) {
+      const res = await t.get('/v1/test-auth/any', await t.token({ claims: { acct } }));
+      expect(res.statusCode).toBe(200);
+    }
+  });
+});
+
 describe('groups claim (ADR 0008)', () => {
   it('refuses a token with a group overage marker with 403 and no Graph call', async () => {
     const res = await t.get(

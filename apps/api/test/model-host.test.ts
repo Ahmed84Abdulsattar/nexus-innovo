@@ -3,6 +3,8 @@ import { Logger } from '@nestjs/common';
 import { AUTODESK_SHAPED_RATE_LIMITED } from '@nexus/connectors-core/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  API_EXCHANGE_BUDGET_SHARE,
+  apiExchangeBudgetShare,
   createModelHost,
   DEFAULT_VIEWER_TOKEN_CHOICE,
   ModelHostUnavailableError,
@@ -16,6 +18,7 @@ import {
   syntheticAutodeskEnv,
   syntheticPrivateKey,
 } from './helpers/fake-model-host.js';
+import { MAX_REPLICAS_WITHOUT_SHARED_COUNT } from '../src/modules/bim/autodesk/viewer-token-choices.js';
 
 /**
  * P2-38: the model host, against a fake Autodesk. What Nexus asks for, how often, and what leaves this folder when
@@ -188,6 +191,55 @@ describe('the model host: the viewer token of a model version (P2-38)', () => {
     // A version that already has its token is still served.
     expect((await host.viewerToken(`${VERSION}0`, 5000)).token).toBe(SYNTHETIC_TOKEN);
   });
+
+  it('the API share is divided by API_MAX_REPLICAS, so N replicas together keep to it (Q780)', () => {
+    expect(API_EXCHANGE_BUDGET_SHARE).toBe(0.5);
+    // Autodesk's 10 exchanges a minute for the application: the start-up refusal of config/env.ts (Q780) allows a
+    // one-file choice on at most this many replicas, each with at least 1 a minute.
+    expect(MAX_REPLICAS_WITHOUT_SHARED_COUNT).toBe(Math.floor(10 * API_EXCHANGE_BUDGET_SHARE));
+    expect(apiExchangeBudgetShare(undefined)).toBe(0.5);
+    expect(apiExchangeBudgetShare(1)).toBe(0.5);
+    expect(apiExchangeBudgetShare(2)).toBe(0.25);
+    expect(apiExchangeBudgetShare(5)).toBe(0.1);
+    expect(apiExchangeBudgetShare(10)).toBeCloseTo(0.05, 12);
+    for (const replicas of [1, 2, 3, 4, 5, 7, 10, 100]) {
+      // The replicas' shares together are the API's share, never more.
+      expect(apiExchangeBudgetShare(replicas) * replicas).toBeLessThanOrEqual(
+        API_EXCHANGE_BUDGET_SHARE + 1e-12,
+      );
+    }
+    // Not a usable count (config/env.ts refuses these at start): as one replica, never a share above the API's.
+    for (const bad of [0, -3, 2.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(apiExchangeBudgetShare(bad)).toBe(0.5);
+    }
+  });
+
+  it.each([
+    // 10 a minute for the application, the API's half divided by the replicas: floor(10 x 0.5 / N).
+    [2, 2],
+    [5, 1],
+  ])(
+    'with API_MAX_REPLICAS=%i one replica makes at most %i new one-file exchanges a minute (Q780)',
+    async (maxReplicas, perReplica) => {
+      const autodesk = fakeAutodesk();
+      const host = fakeModelHost(autodesk, {
+        viewerTokenChoice: 'service_account_one_file',
+        maxReplicas,
+      });
+      const reasons: string[] = [];
+      for (let i = 0; i < 6; i++) {
+        try {
+          await host.viewerToken(`${VERSION}${i}`, 5000);
+        } catch (error) {
+          reasons.push((error as ModelHostUnavailableError).reason);
+        }
+      }
+      expect(autodesk.calls).toHaveLength(perReplica);
+      expect(reasons).toEqual(Array.from({ length: 6 - perReplica }, () => 'budget'));
+      // N replicas together: never more than the API's half of the application's 10 a minute.
+      expect(perReplica * maxReplicas).toBeLessThanOrEqual(5);
+    },
+  );
 
   it('a version id that cannot be a one-file scope is refused before anything is asked', async () => {
     const autodesk = fakeAutodesk();
