@@ -2,7 +2,7 @@
 
 **Style:** a modular monolith in a TypeScript monorepo. There are three deployable apps (web, api, worker) and one PostgreSQL 16 database (native partitioning + Nexus rollup tables). It runs on Azure UAE North.
 
-**Why:** two developers today, one data source, and fewer than 500 users. The fewest moving parts wins. Every module owns its own tables and talks to other modules only through their service interfaces, so any module can become its own service later without a rewrite. Decision record: `adr/0001-modular-monolith.md`.
+**Why:** two developers today, one data source, and fewer than 500 users. The fewest moving parts wins. Every module keeps its routes and queries in its own folder (section 3), so a module can be moved out later. The tables are shared by schema, not owned by one module. Decision record: `adr/0001-modular-monolith.md`.
 
 ## 1. System context
 ```mermaid
@@ -34,32 +34,58 @@ Key rules shown by the diagram:
 | `apps/web` | React 19 + Vite + TypeScript, ArcGIS Maps SDK for JS | Azure Static Web Apps (or Container App with nginx if private networking is required) | CDN, no servers | Static files only. No secrets except public client IDs. |
 | `apps/api` | NestJS 11 (Fastify) on Node 22 LTS | Azure Container Apps | 1→N replicas on HTTP load | Stateless. Any replica can serve any request. |
 | `apps/worker` | NestJS standalone application, same codebase | Azure Container Apps (min 1, max 1 for the poller) | Leader lock; split jobs later | The only DATOMS caller. Scheduled jobs plus a job runner. |
-| Database | Azure Database for PostgreSQL Flexible Server 16 | Managed, zone-redundant HA in prod | Vertical first, then read replica | Schemas: `core`, `access`, `telemetry`, `events`, `integration`, `audit` (see `06-database.md`) |
+| Database | Azure Database for PostgreSQL Flexible Server 16 | Managed, zone-redundant HA in prod | Vertical first, then read replica | Schemas: `core`, `access`, `telemetry`, `events`, `integration`, `audit`, and `bim` in phase 2 (see `06-database.md`) |
 | Live push | Azure Web PubSub | Managed | Units | **Not used in phase 1 (ADR 0017):** the resource may exist (S0-02) but nothing connects to it. When push is built: one hub `nexus`, one group per project, slim messages, joins done on the server after a scope check (ADR 0008). |
 | Files (later) | Azure Blob Storage | Managed | — | Private. Short-lived SAS links only. |
 
 ## 3. Modules inside the API and worker
-Each module has its own folder, its own tables (schema prefix or table list in `06-database.md`) and its own permission keys.
+Each API module is a folder of `apps/api/src/modules/`: a Nest module, its controllers and its Kysely repositories. The tables belong to the database schemas of `06-database.md`, not to a module, so several modules read the same tables. Sign-in, permissions and project scope are not a module: they live in `apps/api/src/common/auth/`. All routes are under `/v1` except health.
 
-| Module | Owns | Phase |
+| API module | Owns | Phase |
 |---|---|---|
-| `access` | users, roles, group mappings, project access, permission checks | 1 |
-| `audit` | audit log | 1 |
-| `portfolio` | organisations, projects/sites, districts, project state | 1 |
-| `spatial` | buildings, levels, zones, coordinates (BIM-ready) | 1 (tables), 3 (features) |
-| `assets` | assets, asset types, nameplate info, source links | 1 |
-| `telemetry` | parameter dictionary, latest packets, raw packets, rollups, status and location history | 1 |
-| `energy` | energy views over assets and telemetry (no data of its own) | 1 |
-| `equipment` | equipment views and counts (no data of its own) | 1 |
-| `events` | DATOMS Customer Events (ADR 0015), per-user read state | 1 |
-| `integrations` | connectors, sync runs, linking to-do, health, rate and credit budget | 1 |
-| `live` | Web PubSub tokens and publishing. **Not built in phase 1** (ADR 0017) | 2+ |
-| `admin` | admin endpoints that combine the above (projects, settings, feature flags) | 1 |
-| `materials`, `manpower`, `media`, `weather`, `bim`, `reporting` | future | 2+ |
+| `access` | `GET /v1/me`: the signed-in user, roles and permissions | 1 |
+| `admin-access` | admin users and their roles, group-role mappings, project access (S2-06); tells the access cache when access changes | 1 |
+| `admin-projects` | `/v1/admin/projects` with their DATOMS sites and equipment; the lookups `/admin/assets` and `/admin/districts` (S3-09, ADR 0012) | 1 |
+| `admin-link-todos` | the linking to-do: list, confirm, dismiss (S3-02); `/admin/source-sites`, with retire (D21-06g, D21-06j) | 1 |
+| `admin-integrations` | integration health per source system: job runs, lag, warnings, budget use (S3-06) | 1 |
+| `audit` | `GET /v1/admin/audit`: reads the audit log. The writer is `apps/api/src/common/audit/` | 1 |
+| `config` | `GET /v1/config`: feature flags, ArcGIS settings, display enums | 1 |
+| `health` | `/health/live`, `/health/ready` (database check) | 1 |
+| `projects` | the portfolio: project list, summary tiles, one project; each item carries the live fields of phase 2 | 1 (live fields: 2) |
+| `project-summary` | the live state of a project: equipment and energy summaries, energy assets, the project asset list (S4-03) | 1 |
+| `equipment` | the equipment table of a project (S6-01) | 1 |
+| `device-card` | `GET /v1/assets/{id}`: values, position and observed status timeline (S6-02) | 1 |
+| `trends` | `GET /v1/assets/{id}/trend` and the period-scoped rollup reader shared with `explorer` (S5-03) | 1 |
+| `explorer` | an asset's parameters, the explorer query and its CSV export (S7-01) | 1 |
+| `events` | DATOMS Customer Events as reported, unread count, per-user read state (ADR 0015) | 1 |
+| `data-issues` | "Report a data issue": the sender's reports and the recipients' list (ADR 0016) | 1 |
+| `modules` | `GET /v1/projects/{id}/modules` and `/overview`; the one stale and live rule (P2-03) | 2 |
+| `spatial` | buildings, levels and zones of a project, read only (P2-09, P2-31, P2-48a) | 2 (tables since 1) |
+| `bim` | the model registry, read only, and model access through Autodesk (P2-09, P2-38; ADR 0018, ADR 0025, ADR 0026) | 2 |
+| `client-timings` | `POST /v1/client-timings`: the viewer's timing marks as log lines; nothing stored (P2-36a) | 2 |
+| future: `live`, `materials`, `manpower`, `media`, `weather`, `reporting` | not built. `live` is the Web PubSub token, deferred by ADR 0017 | 2+ |
+
+`apps/api/src/dev/` is not a module of the app: the local sign-in, loaded only when `AUTH_MODE=dev` and never in a build (Q50).
+
+The worker has folders, not feature modules. The jobs are in `apps/worker/src/jobs/`; each job calls the code of its folder.
+
+| Worker folder | Owns | Phase |
+|---|---|---|
+| `leader`, `scheduler` | the advisory-lock leader election; the in-process scheduler (no overlap, leader check per run) | 1 |
+| `catalogue`, `linking` | the hourly catalogue sync of assets and sites; site linking and asset placement (S3-02) | 1 |
+| `poll`, `state` | the 60 s bulk poll (S3-03); status and location from the Asset List | 1 |
+| `rollup` | 5-minute, hourly and daily rollups by SQL, Dubai days (S4-01, ADR 0007) | 1 |
+| `events` | the DATOMS Customer Events sync (ADR 0015) | 1 |
+| `maintenance` | daily partition create and drop (S3-08), `sync_run` prune, then the step `analyze`: `ANALYZE` of the partitioned parents `events.event` and `events.event_read` (Q734, migration 0039) | 1 |
+| `budget` | the budget's memory of DATOMS calls (`integration.api_call`) | 1 |
+| `config`, `db`, `observability` | env check at start; database module and short transactions; metric log lines and the heartbeat | 1 |
+| `common` | `isolatedJob()` for the phase 2 sources (P2-04) | 2 |
+| `jobs/module-freshness.step.ts` | keeps `core.project_module` after each poll and catalogue sync (P2-03) | 2 |
+| `jobs/bim-*` | the model source sync of Autodesk (P2-28, P2-50); the shape fill (P2-48b) and zone sync (P2-51) are built but not wired | 2 |
 
 **Module rules:**
-- A module may read another module's data only through that module's exported service, never by querying its tables directly. The one exception is read-only SQL views made for that purpose.
-- No circular imports. `energy` and `equipment` depend on `assets` and `telemetry`, never the other way round.
+- A module that needs another module's rule imports that file, never a copy of it. For example `device-card` uses the equipment repository, and `projects` uses `modules/freshness.ts`.
+- Every project-data query goes through `withProjectScope` (hard rule 6), whatever module it is in.
 - Shared types live in `packages/shared`.
 
 ## 4. Data flows
@@ -168,20 +194,23 @@ A 403 from the events endpoint stops only this job (it retries now and then); a 
 packages/connectors/
   core/          → SourceConnector interface + shared types (SourceSite, SourceAsset, SourceReading, SourceEvent)
   datoms/        → DATOMS implementation (wraps packages/datoms-client)
+  autodesk-forma/ → Autodesk Forma / APS model source (phase 2, ADR 0025, ADR 0026); core/ also has the phase 2 interfaces (ADR 0020)
   <future>/      → e.g. hse-system, materials, weather
 ```
 ```ts
 interface SourceConnector {
   readonly sourceSystem: string;                  // 'datoms'
   // the complete catalogue walk; `complete` is true only when seen == the source's total (safe retire)
-  listAssets(): Promise<{ assets: SourceAsset[]; total?: number; complete: boolean }>;
+  listAssets(options?: { signal?: AbortSignal }): Promise<SourceCatalogue>;
   // batches; a reading carries values (and kind) when the source has them
-  readLatest(scope: { mode: 'fleet' } | { mode: 'ids'; externalIds: string[] }): AsyncIterable<SourceReadingBatch>;
-  listSites?(): Promise<SourceSite[]>;                             // only sources with a site list; DATOMS sites come in the bulk rows
-  readEvents?(window: { from: Date; to: Date }, options?: { signal?: AbortSignal; maxPages?: number }): AsyncIterable<SourceEventPage>; // DATOMS Customer Events (ADR 0015)
-  fetchHistory?(assetId: string, from: Date, to: Date): AsyncIterable<SourceReading>;  // DATOMS: on hold (ADR 0010)
+  readLatest(scope: ReadScope, options?: { signal?: AbortSignal }): AsyncIterable<SourceReadingBatch>;
+  // only sources with a site list (DATOMS: List Sites, D21-06); `complete` decides whether a site may retire
+  listSites?(options?: { signal?: AbortSignal }): Promise<SourceSiteCatalogue>;
+  // DATOMS Customer Events (ADR 0015)
+  readEvents?(window: SourceEventWindow, options?: { signal?: AbortSignal; maxPages?: number; startPage?: number }): AsyncIterable<SourceEventPage>;
 }
 ```
+The real interface is `packages/connectors/core/src/connector.ts` (the options are named types there). It has no history read: a DATOMS history feed is on hold (ADR 0010).
 The worker runs each registered connector on its own schedule, and every connector writes to the same tables. Adding a source adds a package and a schedule. The screens do not change.
 
 ## 6. Environments and deployment
@@ -190,7 +219,7 @@ Two cloud environments only (ADR 0008):
 | Env | Purpose | Data | Deploy |
 |---|---|---|---|
 | local | developer machines | fixtures (recorded DATOMS responses), docker-compose PostgreSQL 16 | `pnpm dev` |
-| dev | shared integration | fixtures, or a small id-mode subset of live DATOMS with a small `budget.max_share` (ADR 0005); a DATOMS test org if provided (Q7, Q10). The provisional test key (until 10 Nov 2026) is only in developers' local `.env`, so cloud dev stays on fixtures for now (`07` §3.1) | automatic on merge to `main` |
+| dev | shared integration | fixtures, or a small id-mode subset of live DATOMS with a small `budget.max_share` (ADR 0005); a DATOMS test org if provided (Q7, Q10). The provisional test key expired on 10 Nov 2026 (Q77 asks for a new one), so cloud dev stays on fixtures for now (`07` §3.1) | automatic on merge to `main` |
 | prod | all users, and the pilot (S9: only pilot users are assigned to the Entra app) | live DATOMS, full fleet; the only environment that polls the full fleet | manual approval |
 
 - All infrastructure is defined in Bicep (`infra/`). The same templates are used for every environment, with different parameter files (`dev`, `prod`).
@@ -200,7 +229,7 @@ Two cloud environments only (ADR 0008):
 
 ## 7. Cross-cutting
 - **Config:** env vars validated at start-up (zod). Secrets are read from Key Vault through the managed identity.
-- **Logging:** today the API and the worker use Nest's default logger (plain text on the console). Planned with S8-02: pino JSON logs → App Insights. Every request and DATOMS call has a correlation ID.
+- **Logging:** the API and the worker use Nest's logger on the console; pino is not used. Only the API sends OpenTelemetry request records to Application Insights, and only when `APPLICATIONINSIGHTS_CONNECTION_STRING` is set (`apps/api/src/common/observability/telemetry.ts`). The worker sends nothing there: its metrics are log lines, and it writes a heartbeat line once a minute (`nexus.worker.heartbeat`, `apps/worker/src/observability/heartbeat.ts`). Both are in Q292 and `04` "Logging / telemetry". Every request and DATOMS call has a correlation ID.
 - **Errors:** RFC 7807 problem+json from the API. Users never see stack traces.
 - **Time:** everything is stored in UTC (`timestamptz`). Display uses Asia/Dubai.
 - **IDs:** internal `uuid` (v7 where available). External IDs are kept as text in `external_id`.
