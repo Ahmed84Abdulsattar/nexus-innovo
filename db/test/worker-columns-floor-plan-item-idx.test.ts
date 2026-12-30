@@ -36,7 +36,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
                     has_table_privilege('nexus_worker', 'core.project_module', 'DELETE') AS table_delete,
                     to_regclass('bim.floor_plan_live_item_idx') IS NOT NULL AS item_idx,
                     to_regclass('bim.source_project_project_idx') IS NOT NULL AS project_idx,
-                    pg_get_viewdef('bim.api_source_item'::regclass) LIKE '%IS NOT DISTINCT FROM%' AS view_by_key`,
+                    -- PostgreSQL prints IS NOT DISTINCT FROM as NOT (... IS DISTINCT FROM ...).
+                    pg_get_viewdef('bim.api_source_item'::regclass) LIKE '%IS DISTINCT FROM%' AS view_by_key`,
           )
         ).rows[0];
       const narrowed = {

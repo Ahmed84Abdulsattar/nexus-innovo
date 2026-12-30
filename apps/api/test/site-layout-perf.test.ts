@@ -375,8 +375,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         const budget = planLinks ? planLinkMaxBuffers(models, links) : MAX_BUFFERS;
         expect(buffers, `${name}: pages read`).toBeLessThan(budget);
         if (planLinks) {
-          // The links are matched to the project's 2D views by a join filter: at most links x views rows are
-          // tried, and the views are those of the project only (Q677).
+          // The links are matched to the project's 2D views by a join filter: at most (links + models) x views
+          // rows are tried, and the views are those of the project only (Q677).
           const views = (
             await admin.query<{ n: number }>(
               `SELECT count(*)::int AS n FROM bim.api_source_view WHERE project_id = $1 AND dimension = '2d'`,
@@ -387,8 +387,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           report.push(
             `  ${name}: ${models} models, ${links} links, ${views} 2D views, ${buffers} pages (budget ${budget}), at most ${removed} rows removed by a join filter`,
           );
+          // A model with no link still brings one row (the left join), so the rows are the links and the models.
           expect(removed, `${name}: rows tried by a join filter`).toBeLessThanOrEqual(
-            Math.max(links, models) * Math.max(views, models),
+            (links + models) * Math.max(views, models),
           );
         }
         expect(repeatedSeqScans(plan), `${name}: no table is scanned once per row`).toEqual([]);
