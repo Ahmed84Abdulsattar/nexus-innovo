@@ -800,14 +800,26 @@ function readLockText(file) {
  */
 export function acquireLock(
   script,
-  { file = LOCK_FILE, alive = isAlive, readCommandLine = commandLineOf, beforeTakeover = () => {} } = {},
+  {
+    file = LOCK_FILE,
+    alive = isAlive,
+    readCommandLine = commandLineOf,
+    beforeTakeover = () => {},
+    open = openSync,
+    rename = renameSync,
+  } = {},
 ) {
   mkdirSync(dirname(file), { recursive: true });
   const raced = () =>
     new DemoRefusal(['another demo:start or demo:reset took .demo/lock at the same time; try again']);
+  // Windows: a virus scanner, an indexer or an editor holding the file gives EPERM, EBUSY or EACCES (Q759).
+  const inUse = (error) =>
+    ['EPERM', 'EBUSY', 'EACCES'].includes(error?.code)
+      ? new DemoRefusal([`.demo/lock is in use by another program (${error.code}); try again in a moment`])
+      : error;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      const fd = openSync(file, 'wx');
+      const fd = open(file, 'wx');
       try {
         writeFileSync(fd, `${JSON.stringify({ pid: process.pid, script, at: new Date().toISOString() })}\n`);
       } finally {
@@ -823,7 +835,7 @@ export function acquireLock(
       process.once('exit', release);
       return release;
     } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
+      if (error?.code !== 'EEXIST') throw inUse(error);
     }
     const seen = readLockText(file);
     if (seen === undefined) continue; // Its holder removed it just now: try again.
@@ -857,10 +869,10 @@ export function acquireLock(
     beforeTakeover();
     const aside = `${file}.stale-${process.pid}-${randomBytes(4).toString('hex')}`;
     try {
-      renameSync(file, aside);
+      rename(file, aside);
     } catch (error) {
       if (error?.code === 'ENOENT') continue; // Another script took it over (or its holder removed it) first.
-      throw error;
+      throw inUse(error);
     }
     const taken = readFileSync(aside, 'utf8');
     if (taken === seen) {

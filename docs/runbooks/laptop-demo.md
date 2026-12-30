@@ -181,6 +181,7 @@ The demo runs on the laptop: the API, the worker, the database and the web app k
 | `PostgreSQL does not answer` | Start it: `powershell -ExecutionPolicy Bypass -File scripts/pg-local.ps1 start` or `docker compose up -d`. |
 | `port 3710 is in use` (or 5710) | Another program, or a demo started from another folder, uses it. Stop it, or set `DEMO_API_PORT` / `DEMO_WEB_PORT` in `.env.demo`. |
 | `a demo is already running` | `pnpm demo:stop`, then start again. |
+| `.demo/lock is in use by another program` | A virus scanner, an indexer or an editor has the lock file open. Wait a moment and run the command again. |
 | `could not verify pid` and a number (from stop, start or reset) | Windows did not answer the question "which program is this process id now". Nothing was stopped and `.demo/state.json` is kept. Run `pnpm demo:stop` again after a minute. If it says the same: Task Manager, Details, add the "Command line" column; if that process id has `nexus-demo-` in its command line, end it; then delete `.demo/state.json`. |
 | `stopped (pid N), but its child process ... still runs` | A process the demo started had a helper (Vite's esbuild) that did not end with it. Task Manager, Details: end the process with that number if its name is `node.exe` or `esbuild.exe`. |
 | `another demo:start runs` (or `demo:reset`) | Another terminal is starting or resetting the demo. Wait for it to end. If no other terminal runs one, the message names the process id: check it in Task Manager, then delete `.demo/lock`. |
