@@ -11,6 +11,8 @@ import {
 } from '../src/jobs/bim-shape-fill/bim-shape-plan.js';
 import {
   BIM_SHAPE_FILL_STEP,
+  BimShapeFillStep,
+  createShapeFillStep,
   notShownOf,
   SHAPE_STEP_RUNS_AFTER,
   withShapeStep,
@@ -389,6 +391,16 @@ describe('the order of the steps', () => {
       'levels-plans',
       'shape-fill',
     ]);
+  });
+});
+
+describe('the step is self-contained', () => {
+  it('createShapeFillStep makes the step with its own name, for the factory of bim-source-sync', () => {
+    const step = createShapeFillStep({
+      reader: { readShape: () => Promise.resolve({ found: false, reason: 'x' }) },
+    });
+    expect(step).toBeInstanceOf(BimShapeFillStep);
+    expect(step.name).toBe(BIM_SHAPE_FILL_STEP);
   });
 });
 

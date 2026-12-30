@@ -323,6 +323,14 @@ export class BimShapeFillStep implements BimSourceSyncStep {
 }
 
 /**
+ * The shape-fill step, self-contained: the steps' factory of `bim-source-sync` places it after `model-sync`, beside
+ * the zones (`SHAPE_STEP_RUNS_AFTER`). Not called until a real `ModelShapeReader` exists (Q678, Q681).
+ */
+export function createShapeFillStep(options: BimShapeFillOptions): BimSourceSyncStep {
+  return new BimShapeFillStep(options);
+}
+
+/**
  * The step's FULL current list for `notShown[]`: one `building_shape` line per live building whose current outline
  * is not on the map, with the reason of its last read, or else the stored reason. The job sorts and cuts the lists.
  */
