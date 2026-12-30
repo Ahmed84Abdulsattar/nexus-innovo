@@ -22,6 +22,13 @@ import { repeatedPeriodScans, repeatedProjectScans, sharedBuffers } from './help
 const P95_LIMIT_MS = 300;
 /** A quarter of the pool's `statement_timeout` (5 s). Measured: 465 to 628 ms for leadership (2026-12-25). */
 const FORCED_PLAN_LIMIT_MS = 1_250;
+/**
+ * The count's plan may touch at most this many shared buffers, as in `events-perf.test.ts` (P2-EVENTS-READ). With
+ * every bell event read one by one it hashes the caller's read rows (about 52,000 buffers, run 52704658887); a plan
+ * that probes `event_read` once per event took about 410,000 and 360 ms (run 52702929857), so it fails here on its
+ * shape, not only on its time.
+ */
+const MAX_UNREAD_COUNT_BUFFERS = 150_000;
 const EVENTS = 1_000_000;
 const PROJECTS = 500;
 const ASSETS_PER_PROJECT = 40;
@@ -230,6 +237,10 @@ describe.skipIf(!enabled)(
         expect(repeatedProjectScans(countPlan), `${when}: unread count, ${user}`).toEqual([]);
         // The live projects are a hash read once (event-scope.ts, `inLiveProject`), never a join.
         expect(countPlan.join('\n'), `${when}: unread count, ${user}`).toContain('hashed SubPlan');
+        expect(
+          sharedBuffers(countPlan),
+          `${when}: unread count, ${user}: shared buffers`,
+        ).toBeLessThan(MAX_UNREAD_COUNT_BUFFERS);
         const listPlan = await explain(`${when}: unread list, ${user}`, await listStatement(user));
         expect(repeatedPeriodScans(listPlan), `${when}: unread list, ${user}`).toEqual([]);
         expect(repeatedProjectScans(listPlan), `${when}: unread list, ${user}`).toEqual([]);
@@ -299,17 +310,6 @@ describe.skipIf(!enabled)(
         `read one by one: leadership ${String(lead.rowCount)}, project manager ${String(pm.rowCount)}`,
       );
       await admin.query('VACUUM (ANALYZE) events.event_read');
-      // TEMPORARY (P2-EVENTS-READ measurement run 2): other forms of the count, removed before review.
-      for (const user of USERS) {
-        const stmt = await countStatement(user);
-        const unbounded = {
-          ...stmt,
-          sql: stmt.sql.replace(/\s+AND r\.occurred_at >= \$\d+::timestamptz/g, ''),
-        };
-        report.push(`diag ${user}: bound removed ${String(unbounded.sql !== stmt.sql)}`);
-        await explain(`diag ${user}: as built, nestloop off`, stmt, ['enable_nestloop = off']);
-        await explain(`diag ${user}: no r.occurred_at bound`, unbounded);
-      }
       await bell('all read one by one', {
         leadership: { count: 0, capped: false, list: 0 },
         project_manager: { count: 0, capped: false, list: 0 },
