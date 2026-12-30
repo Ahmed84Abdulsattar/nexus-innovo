@@ -17,7 +17,7 @@ export const SOURCES = /** @type {const} */ (['autodesk', 'datoms', 'arcgis', 'e
 export const EXIT = /** @type {const} */ ({ ok: 0, fail: 1, misuse: 2 });
 
 /** The most requests one run may send to each source. Fixed, so a run's cost is known before it starts. */
-export const CALL_CAPS = /** @type {const} */ ({ autodesk: 20, datoms: 4, arcgis: 1, entra: 2 });
+export const CALL_CAPS = /** @type {const} */ ({ autodesk: 24, datoms: 4, arcgis: 1, entra: 2 });
 
 export const USAGE = [
   'usage: pnpm keys:check [autodesk|datoms|arcgis|entra|all]... [--yes]',

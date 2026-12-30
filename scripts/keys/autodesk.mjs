@@ -1,6 +1,7 @@
 // `pnpm keys:check autodesk`: the APS application and its Secure Service Account (docs/07b section 8), through the
 // connector's own code (`packages/connectors/autodesk-forma`): its sign-in client for the tokens, and
-// `AutodeskFormaConnector` for the hubs, the projects, one folder walk and one manifest, as the worker reads them.
+// `AutodeskFormaConnector` for the hubs, the projects, one folder walk and one manifest, as the worker reads them;
+// with AUTODESK_OSS_BUCKETS set, one page of objects of each of those buckets (the connector's address, counts only).
 //
 // At most CALL_CAPS.autodesk requests (token exchanges included), no retry, no download, nothing written: the
 // transport sends a POST only for the sign-in client (the token exchange) and a GET only for the connector.
@@ -10,20 +11,38 @@ import {
   AutodeskConfigError,
   AutodeskFormaConnector,
   AutodeskRequestError,
+  OSS_BUCKET_KEY,
   SCOPE_DATA_READ,
   SCOPE_VIEWABLES_READ,
   createAutodeskSignInClient,
   isViewerTokenChoice,
   VIEWER_TOKEN_CHOICES,
+  autodeskUrls,
 } from '../../packages/connectors/autodesk-forma/dist/index.js';
 import { CALL_CAPS, describeError, guardedFetch, readEnv } from './lib.mjs';
 
 const NAMES = Object.values(AUTODESK_ENV);
 const CHOICE = 'AUTODESK_VIEWER_TOKEN_CHOICE';
+/** The OSS buckets the models are uploaded to (P2-OSS, Q815). Their names are values: never printed. */
+const BUCKETS = 'AUTODESK_OSS_BUCKETS';
 const SECRETS = [AUTODESK_ENV.clientSecret, AUTODESK_ENV.privateKey];
 
 /** The calls each step may send at most. Their sum (with the token exchanges) stays within CALL_CAPS.autodesk. */
-export const AUTODESK_STEP_CALLS = { list: 6, walk: 8, versions: 1, manifest: 1, viewerToken: 1 };
+export const AUTODESK_STEP_CALLS = { list: 6, walk: 8, versions: 1, manifest: 1, viewerToken: 1, buckets: 3 };
+/** Objects asked per bucket: one page; more is said as "at least". */
+const BUCKET_PAGE = 100;
+
+/**
+ * The bucket keys of AUTODESK_OSS_BUCKETS: separated by commas, semicolons or spaces. Q815: the format is the one of
+ * P2-OSS's config; when that lands, its own parser replaces this one.
+ */
+export function bucketKeysOf(raw) {
+  const entries = String(raw ?? '')
+    .split(/[\s,;]+/)
+    .filter(Boolean);
+  const invalid = entries.map((e, i) => (OSS_BUCKET_KEY.test(e) ? undefined : i + 1)).filter(Boolean);
+  return { keys: [...new Set(entries.filter((e) => OSS_BUCKET_KEY.test(e)))], invalid };
+}
 /** The model types the folder walk looks for (`bim.source_file_types` without the drawings). */
 export const MODEL_FILE_TYPES = ['rvt', 'ifc', 'nwd'];
 /** How deep the walk opens folders to find one model (the worker's default is 12; one model is enough here). */
@@ -87,7 +106,7 @@ function scopeProblem(token, wanted) {
 export async function checkAutodesk({ env, fetch, report, redactor, counter, explicit }) {
   const view = readEnv(
     env,
-    { names: [...NAMES, CHOICE], secretNames: SECRETS, valueNames: NAMES },
+    { names: [...NAMES, CHOICE, BUCKETS], secretNames: SECRETS, valueNames: [...NAMES, BUCKETS] },
     redactor,
   );
   const isSet = (name) => view[name] !== undefined;
@@ -149,6 +168,7 @@ export async function checkAutodesk({ env, fetch, report, redactor, counter, exp
   else report.pass('autodesk.config', 'all five AUTODESK_* are set; the private key is an RSA key in PEM form');
 
   // 2. The two-legged token (the APS application alone).
+  let appToken;
   if (!app) {
     report.skip('autodesk.token.two-legged', `${AUTODESK_ENV.clientId} and ${AUTODESK_ENV.clientSecret} are needed`);
   } else {
@@ -156,6 +176,7 @@ export async function checkAutodesk({ env, fetch, report, redactor, counter, exp
       counter.step(1);
       const token = await signIn.getToken({ grant: 'two_legged', scopes: [SCOPE_DATA_READ] });
       redactor.add(token.accessToken);
+      appToken = token;
       const { missing: lacking, readable } = scopeProblem(token, [SCOPE_DATA_READ]);
       if (lacking.length > 0) report.fail('autodesk.token.two-legged', `the token lacks the scope ${lacking.join(', ')}`);
       else
@@ -167,6 +188,9 @@ export async function checkAutodesk({ env, fetch, report, redactor, counter, exp
       report.fail('autodesk.token.two-legged', whyFailed(error, counter));
     }
   }
+
+  // 2a. The OSS buckets the models are uploaded to, with the application's token (counts only).
+  await checkBuckets({ view, report, redactor, counter, readFetch, appToken, app });
 
   // 3. The service account's tokens: data:read (the worker) and viewables:read (the API's default viewer token).
   if (!serviceAccount) {
@@ -311,6 +335,61 @@ export async function checkAutodesk({ env, fetch, report, redactor, counter, exp
     }
   }
   return finish(report, counter);
+}
+
+/** One page of objects of each configured bucket (at most AUTODESK_STEP_CALLS.buckets buckets), counts only. */
+async function checkBuckets({ view, report, redactor, counter, readFetch, appToken, app }) {
+  const id = 'autodesk.oss';
+  if (view[BUCKETS] === undefined) return report.skip(id, `${BUCKETS} is not set`);
+  const { keys, invalid } = bucketKeysOf(view[BUCKETS]);
+  for (const key of keys) redactor.add(key);
+  if (invalid.length > 0) {
+    return report.fail(
+      id,
+      `${BUCKETS}: entry ${invalid.join(', ')} is not a bucket key (3 to 128 of a-z, 0-9, -, _ and .)`,
+    );
+  }
+  if (keys.length === 0) return report.fail(id, `${BUCKETS} names no bucket`);
+  if (!app || !appToken) return report.skip(id, 'needs the two-legged token of the APS application');
+  const checked = keys.slice(0, AUTODESK_STEP_CALLS.buckets);
+  const counts = [];
+  const failures = [];
+  for (const [i, key] of checked.entries()) {
+    counter.step(1);
+    try {
+      const response = await readFetch(autodeskUrls.bucketObjects(key, BUCKET_PAGE), {
+        method: 'GET',
+        headers: { authorization: `Bearer ${appToken.accessToken}`, accept: 'application/json' },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        const why =
+          response.status === 404
+            ? 'no such bucket'
+            : response.status === 403
+              ? "not allowed: the bucket is not this application's, or the token lacks data:read"
+              : response.status === 401
+                ? 'the token was refused'
+                : 'unexpected answer';
+        failures.push(`bucket ${i + 1}: HTTP ${response.status}, ${why}`);
+        continue;
+      }
+      const body = await response.json().catch(() => undefined);
+      if (!Array.isArray(body?.items)) {
+        failures.push(`bucket ${i + 1}: the answer is not an object list`);
+        continue;
+      }
+      counts.push(`bucket ${i + 1}: ${typeof body.next === 'string' ? 'at least ' : ''}${body.items.length} objects`);
+    } catch (error) {
+      failures.push(
+        `bucket ${i + 1}: ${counter.hit ? 'the call cap was reached' : counter.refused ? 'refused' : `no answer (${describeError(error)})`}`,
+      );
+    }
+  }
+  const more = keys.length > checked.length ? `; ${keys.length - checked.length} more not read (the first ${checked.length} only)` : '';
+  if (failures.length > 0) report.fail(id, `${failures.join('; ')}${counts.length ? `; ${counts.join(', ')}` : ''}${more}`);
+  else report.pass(id, `the buckets of ${BUCKETS} were read: ${counts.join(', ')}${more}`);
 }
 
 function finish(report, counter) {

@@ -90,9 +90,21 @@ function autodeskEnv({ oneLinePem = false } = {}) {
 const VERSION_URN = 'urn:adsk.wipprod:fs.file:vf.model1?version=3';
 
 /** A small Forma: one hub, one project, Project Files > Tower.rvt, version 3 with a manifest. */
-function autodeskHandler({ tokenStatus = 200, scopesOf = (asked) => asked, tokens = [], projectsPaged = false } = {}) {
+function autodeskHandler({
+  tokenStatus = 200,
+  scopesOf = (asked) => asked,
+  tokens = [],
+  projectsPaged = false,
+  bucketStatus = 200,
+} = {}) {
   return (url, init) => {
     const path = url.pathname;
+    const bucket = /^\/oss\/v2\/buckets\/([^/]+)\/objects$/.exec(path);
+    if (bucket && init.method === 'GET') {
+      assert.match(String(init.headers.authorization), /^Bearer /);
+      if (bucketStatus !== 200) return json({ reason: 'echo' }, bucketStatus);
+      return json({ items: [{ bucketKey: bucket[1], objectKey: 'a.rvt' }, { bucketKey: bucket[1], objectKey: 'b.rvt' }], next: 'https://example.invalid/next' });
+    }
     if (init.method === 'POST' && path === '/authentication/v2/token') {
       if (tokenStatus !== 200) return json({ developerMessage: 'echo of the request' }, tokenStatus);
       const asked = new URLSearchParams(String(init.body)).get('scope').split(' ');
@@ -232,8 +244,36 @@ test('autodesk: a list with no end stops at the step cap and the run stays withi
   assert.match(lineOf(out, 'autodesk.projects'), /projects at least 5,.*cap of 6 calls/);
   const gets = calls.filter((c) => c.method === 'GET');
   // The list step sends at most its share; the walk then finds the model.
-  assert.ok(gets.filter((c) => c.url.pathname.startsWith('/project/v1/hubs')).length <= AUTODESK_STEP_CALLS.list);
+  assert.ok(gets.filter((c) => /^\/project\/v1\/hubs(\/[^/]+\/projects)?$/.test(c.url.pathname)).length <= AUTODESK_STEP_CALLS.list);
   assert.ok(calls.length <= CALL_CAPS.autodesk);
+});
+
+test('autodesk: AUTODESK_OSS_BUCKETS unset is a SKIP line; set, each bucket is read once, counts only', async () => {
+  const unset = await run(['autodesk'], { env: autodeskEnv(), handler: autodeskHandler() });
+  assert.equal(statusOf(unset.out, 'autodesk.oss'), 'SKIP');
+  assert.match(lineOf(unset.out, 'autodesk.oss'), /AUTODESK_OSS_BUCKETS is not set/);
+  const buckets = [plant('nexus-models'), plant('nexus-drawings')];
+  const env = { ...autodeskEnv(), AUTODESK_OSS_BUCKETS: buckets.join(', ') };
+  const { code, out, calls } = await run(['autodesk'], { env, handler: autodeskHandler() });
+  assert.equal(code, EXIT.ok, out);
+  assert.equal(statusOf(out, 'autodesk.oss'), 'PASS');
+  assert.match(lineOf(out, 'autodesk.oss'), /bucket 1: at least 2 objects, bucket 2: at least 2 objects/);
+  assert.equal(calls.filter((c) => c.url.pathname.startsWith('/oss/')).length, 2);
+  assert.ok(calls.length <= CALL_CAPS.autodesk);
+  assertNoneShown(out, [...buckets, ...Object.values(env)]);
+});
+
+test('autodesk: more buckets than the step cap are not read; a bad entry or a 403 fails', async () => {
+  const many = Array.from({ length: 5 }, (_, i) => `nexus-bucket-${i}-${randomBytes(4).toString('hex')}`);
+  const capped = await run(['autodesk'], { env: { ...autodeskEnv(), AUTODESK_OSS_BUCKETS: many.join(' ') }, handler: autodeskHandler() });
+  assert.equal(capped.calls.filter((c) => c.url.pathname.startsWith('/oss/')).length, AUTODESK_STEP_CALLS.buckets);
+  assert.match(lineOf(capped.out, 'autodesk.oss'), /2 more not read/);
+  const bad = await run(['autodesk'], { env: { ...autodeskEnv(), AUTODESK_OSS_BUCKETS: 'good-bucket,Bad Bucket!' }, handler: autodeskHandler() });
+  assert.equal(statusOf(bad.out, 'autodesk.oss'), 'FAIL');
+  assert.match(lineOf(bad.out, 'autodesk.oss'), /entry 2, 3 is not a bucket key/);
+  const denied = await run(['autodesk'], { env: { ...autodeskEnv(), AUTODESK_OSS_BUCKETS: 'nexus-models' }, handler: autodeskHandler({ bucketStatus: 403 }) });
+  assert.equal(denied.code, EXIT.fail);
+  assert.match(lineOf(denied.out, 'autodesk.oss'), /bucket 1: HTTP 403, not allowed/);
 });
 
 test('autodesk: nothing configured is SKIP under all and FAIL when named', async () => {
