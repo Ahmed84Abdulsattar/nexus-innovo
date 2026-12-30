@@ -25,6 +25,8 @@
     "keys:build": "turbo run build --filter=@nexus/connectors-autodesk-forma --filter=@nexus/datoms-client --output-logs=errors-only",
     "keys:check": "pnpm -s keys:build && node --env-file-if-exists=.env scripts/keys/check.mjs",
     "keys:test": "pnpm -s keys:build && node --test scripts/keys/keys.test.mjs",
+    "docs:links": "node scripts/check-doc-links.mjs",
+    "docs:links:test": "node --test scripts/check-doc-links.test.mjs",
     "db:migrate": "pnpm --filter @nexus/db migrate",
     "db:check": "pnpm --filter @nexus/db check",
     "db:seed": "pnpm --filter @nexus/db seed",
