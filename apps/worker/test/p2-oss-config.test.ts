@@ -48,7 +48,10 @@ const autodeskEnv = (): Record<string, string> => {
 
 const ossSteps = (config: WorkerConfig): string[] | null => {
   const signIn = createWorkerAutodeskSignIn(config.autodesk, config.autodeskOss !== undefined);
-  const steps = workerOssBimSourceSyncSteps(createWorkerOssConnector(signIn, config.autodeskOss), config);
+  const steps = workerOssBimSourceSyncSteps(
+    createWorkerOssConnector(signIn, config.autodeskOss),
+    config,
+  );
   return steps ? steps.afterVersions!.map((step) => step.name) : null;
 };
 
@@ -59,7 +62,10 @@ describe('the Forge bucket source of the worker (P2-OSS)', () => {
     expect(MODEL_SOURCE_SYSTEMS).toContain('autodesk_oss');
     expect(isSiteLinkSource('autodesk_oss')).toBe(false);
     expect(INTEGRATION_HEALTH_JOBS.autodesk_oss).toEqual(['bim_source_sync']);
-    expect(AUTODESK_OSS_ENV).toEqual({ buckets: 'AUTODESK_OSS_BUCKETS', region: 'AUTODESK_OSS_REGION' });
+    expect(AUTODESK_OSS_ENV).toEqual({
+      buckets: 'AUTODESK_OSS_BUCKETS',
+      region: 'AUTODESK_OSS_REGION',
+    });
   });
 
   it('no buckets: no bucket source, and Forma has its steps as before', () => {
@@ -67,9 +73,10 @@ describe('the Forge bucket source of the worker (P2-OSS)', () => {
     expect(config.autodeskOss).toBeUndefined();
     expect(ossSteps(config)).toBeNull();
     expect(
-      workerBimSourceSyncSteps(createWorkerAutodeskConnector(config.autodesk), config)!.afterVersions!.map(
-        (s) => s.name,
-      ),
+      workerBimSourceSyncSteps(
+        createWorkerAutodeskConnector(config.autodesk),
+        config,
+      )!.afterVersions!.map((s) => s.name),
     ).toEqual(['levels-plans', 'model-sync']);
   });
 
@@ -88,7 +95,12 @@ describe('the Forge bucket source of the worker (P2-OSS)', () => {
       AUTODESK_OSS_BUCKETS: 'synthetic-a',
       AUTODESK_SHAPE_READER_ENABLED: 'true',
     });
-    expect(ossSteps(shapes)).toEqual(['model-translate', 'levels-plans', 'model-sync', 'shape-fill']);
+    expect(ossSteps(shapes)).toEqual([
+      'model-translate',
+      'levels-plans',
+      'model-sync',
+      'shape-fill',
+    ]);
     const connector = createWorkerOssConnector(
       createWorkerAutodeskSignIn(config.autodesk, true),
       config.autodeskOss,
@@ -115,7 +127,11 @@ describe('the Forge bucket source of the worker (P2-OSS)', () => {
   });
 
   it('the Forma connector and the bucket connector share one sign-in client', () => {
-    const config = loadWorkerConfig({ ...base, ...autodeskEnv(), AUTODESK_OSS_BUCKETS: 'synthetic-a' });
+    const config = loadWorkerConfig({
+      ...base,
+      ...autodeskEnv(),
+      AUTODESK_OSS_BUCKETS: 'synthetic-a',
+    });
     const signIn = createWorkerAutodeskSignIn(config.autodesk, true);
     expect(signIn).not.toBeNull();
     expect(createWorkerAutodeskConnector(config.autodesk, signIn)).not.toBeNull();
