@@ -172,70 +172,59 @@ describe('token validation (EntraJwtGuard)', () => {
   });
 });
 
-describe('guest accounts (Q781): Nexus users are Innovo employees only', () => {
+describe('guest accounts (Q781): refused by the optional claim acct only', () => {
   const OTHER_TENANT = '22222222-3333-4444-8555-666666666666';
+  const FOREIGN_IDP = `https://sts.windows.net/${OTHER_TENANT}/`;
 
   function expectGuestRefused(res: {
     statusCode: number;
     headers: Record<string, unknown>;
     json(): unknown;
   }) {
-    expectProblem(res, 401);
+    // The token is valid but the caller may not: 403, never 401 (the web does not renew and retry).
+    expectProblem(res, 403);
     expect(res.json()).toMatchObject({
       code: 'guest_account_refused',
       detail: 'Guest accounts cannot sign in to Nexus.',
     });
   }
 
-  it.each([
-    ['another Entra tenant (v1 STS form)', `https://sts.windows.net/${OTHER_TENANT}/`],
-    ['another Entra tenant (v2 form)', `https://login.microsoftonline.com/${OTHER_TENANT}/v2.0`],
-    ['a personal Microsoft account', 'live.com'],
-    [
-      'the Microsoft account tenant',
-      'https://sts.windows.net/9188040d-6c67-4c5b-b112-36a304b66dad/',
-    ],
-    ['a Google account', 'google.com'],
-    ['an empty idp', ''],
-  ])('refuses a valid token whose idp is %s with 401 guest_account_refused', async (_case, idp) => {
-    expectGuestRefused(await t.get('/v1/test-auth/any', await t.token({ claims: { idp } })));
-  });
-
-  it('refuses an idp that is not text (fail closed)', async () => {
-    for (const idp of [1, true, ['live.com'], { iss: 'x' }, null]) {
-      expectGuestRefused(await t.get('/v1/test-auth/any', await t.token({ claims: { idp } })));
-    }
-  });
-
-  it('refuses the optional claim acct = 1 (guest), as a number or a string', async () => {
+  it('refuses acct = 1 (a guest) with no idp, as a number or a string, with 403 guest_account_refused', async () => {
     for (const acct of [1, '1']) {
-      expectGuestRefused(await t.get('/v1/test-auth/any', await t.token({ claims: { acct } })));
+      expectGuestRefused(
+        await t.get('/v1/test-auth/any', await t.token({ claims: { acct, idp: undefined } })),
+      );
     }
   });
 
-  it("accepts a member: no idp, or this tenant's own issuer in either form, any case", async () => {
-    const own = [
-      undefined,
-      t.config.auth.issuer,
-      `https://login.microsoftonline.com/${TENANT_ID}/v2.0`,
-      `https://sts.windows.net/${TENANT_ID}/`,
-      `HTTPS://STS.WINDOWS.NET/${TENANT_ID.toUpperCase()}/`,
-    ];
-    for (const idp of own) {
+  it('refuses acct = 1 with a foreign idp too', async () => {
+    expectGuestRefused(
+      await t.get('/v1/test-auth/any', await t.token({ claims: { acct: 1, idp: FOREIGN_IDP } })),
+    );
+  });
+
+  it('accepts acct = 0 (a member) even with a foreign idp: an external MEMBER of a group company', async () => {
+    const res = await t.get(
+      '/v1/test-auth/any',
+      await t.token({ claims: { acct: 0, idp: FOREIGN_IDP } }),
+    );
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('accepts a token with no acct, whatever its idp', async () => {
+    // Without the optional claim the check cannot tell a guest from an external member (cross-tenant sync makes
+    // external MEMBERS by default, and both carry a foreign idp), so it does nothing and "assignment required" on
+    // the enterprise app stays the gate. Never lock out a member.
+    for (const idp of [undefined, FOREIGN_IDP, 'live.com', t.config.auth.issuer]) {
       const res = await t.get('/v1/test-auth/any', await t.token({ claims: { idp } }));
       expect(res.statusCode).toBe(200);
     }
-    const member = await t.get('/v1/test-auth/any', await t.token({ claims: { acct: 0 } }));
-    expect(member.statusCode).toBe(200);
   });
 
-  it("an idp that only starts like this tenant's issuer is a guest", async () => {
-    for (const idp of [
-      `https://sts.windows.net/${TENANT_ID}/extra`,
-      `https://sts.windows.net/${TENANT_ID}`,
-      `https://evil.example/${TENANT_ID}/v2.0`,
-    ]) {
-      expectGuestRefused(await t.get('/v1/test-auth/any', await t.token({ claims: { idp } })));
+  it('any other acct value is not a guest marker', async () => {
+    for (const acct of [0, '0', 2, true, null]) {
+      const res = await t.get('/v1/test-auth/any', await t.token({ claims: { acct } }));
+      expect(res.statusCode).toBe(200);
     }
   });
 });
