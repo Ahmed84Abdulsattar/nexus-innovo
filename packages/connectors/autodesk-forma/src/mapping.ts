@@ -666,7 +666,7 @@ export const isHidden = (row: AutodeskResource): boolean => row.attributes?.hidd
 //
 // VERIFY IN P2-41a, ALL OF IT. No Autodesk reference page describes this file. The field names below are the
 // ones the SVF format is known by (the viewer reads them): `metadata["world bounding box"]` with `minXYZ` and
-// `maxXYZ`, `metadata["distance unit"].value`, `metadata.georeference` with `positionLL84` and `refPointLMV`, and
+// `maxXYZ`, `metadata["distance unit"].value`, `metadata["world up vector"].XYZ`, `metadata.georeference` with `positionLL84` and `refPointLMV`, and
 // `metadata["custom values"]` with `angleToTrueNorth` and `refPointTransform`. The fixtures are synthetic. The
 // spike confirms the names, the order of `positionLL84` (believed longitude, latitude, height), the unit of the
 // box and whether the box and the levels share one zero.
@@ -679,14 +679,23 @@ export interface AutodeskSvfMetadata {
   boundingBox?: { min: Triple; max: Triple };
   /** `distance unit`.value, as reported (for example `foot`). */
   distanceUnit?: string;
+  /**
+   * `world up vector`.XYZ, three numbers as reported (P2-48c): which model axis is up. `'unreadable'` when the key
+   * is there and its value is not three numbers (review L1): only an absent key is read as Z up. The shape reader
+   * takes the box's heights from model Z only when this is absent or `[0, 0, 1]` (`shape-transform.ts`).
+   */
+  worldUpVector?: Triple | 'unreadable';
   /** `georeference.positionLL84`, three numbers as reported. */
   positionLL84?: Triple;
   /** `georeference.refPointLMV`, three numbers as reported. */
   refPointLMV?: Triple;
   /** `custom values`.angleToTrueNorth, as reported (believed degrees). */
   angleToTrueNorth?: number;
-  /** `custom values`.refPointTransform, 12 numbers as reported. */
-  refPointTransform?: number[];
+  /**
+   * `custom values`.refPointTransform, 12 numbers as reported. `'unreadable'` when the key is there and its value
+   * is not 12 numbers (review L2): the shape reader then places nothing, and never falls back to `refPointLMV`.
+   */
+  refPointTransform?: number[] | 'unreadable';
 }
 
 const triple = (value: unknown): Triple | undefined =>
@@ -708,6 +717,12 @@ export function mapSvfMetadata(body: unknown): AutodeskSvfMetadata {
     ? text(metadata['distance unit'].value)
     : undefined;
   if (unit !== undefined && unit.length <= 40) out.distanceUnit = unit;
+  if (metadata['world up vector'] !== undefined) {
+    const up = isRecord(metadata['world up vector'])
+      ? triple(metadata['world up vector'].XYZ)
+      : undefined;
+    out.worldUpVector = up ?? 'unreadable';
+  }
   const georeference = isRecord(metadata.georeference) ? metadata.georeference : undefined;
   const position = triple(georeference?.positionLL84);
   if (position) out.positionLL84 = position;
@@ -717,12 +732,13 @@ export function mapSvfMetadata(body: unknown): AutodeskSvfMetadata {
   const angle = finite(custom?.angleToTrueNorth);
   if (angle !== undefined) out.angleToTrueNorth = angle;
   const transform = custom?.refPointTransform;
-  if (
-    Array.isArray(transform) &&
-    transform.length === 12 &&
-    transform.every((n) => finite(n) !== undefined)
-  ) {
-    out.refPointTransform = transform as number[];
+  if (transform !== undefined) {
+    out.refPointTransform =
+      Array.isArray(transform) &&
+      transform.length === 12 &&
+      transform.every((n) => finite(n) !== undefined)
+        ? (transform as number[])
+        : 'unreadable';
   }
   return out;
 }

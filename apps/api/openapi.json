@@ -17865,7 +17865,8 @@
                             "no_georeference",
                             "outline_not_readable",
                             "geometry_invalid",
-                            "too_far_from_project"
+                            "too_far_from_project",
+                            "no_project_point"
                           ]
                         },
                         {

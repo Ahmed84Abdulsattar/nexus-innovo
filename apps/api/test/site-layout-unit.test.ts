@@ -195,6 +195,7 @@ describe('buildingShapeOf: the stored shape of a building, and its slices (P2-48
       'outline_not_readable',
       'geometry_invalid',
       'too_far_from_project',
+      'no_project_point',
     ] as const) {
       const { shape } = buildingShapeOf(
         {

@@ -42,10 +42,18 @@ const envSchema = z.object({
     z.coerce.number().int().min(1).max(100).default(10),
   ),
   // P2-48b (05 section 7.2a): a building outline whose centroid is farther than this many metres from its project's
-  // boundary (or point) is not stored (too_far_from_project). Whole metres, 100 to 100,000. Blank: 5000.
+  // boundary (or point) is not stored (too_far_from_project); a project with neither stores none (no_project_point,
+  // Q767). Whole metres, 100 to 100,000. Blank: 5000.
   SPATIAL_MAX_SHAPE_DISTANCE_M: z.preprocess(
     blankToUndefined,
     z.coerce.number().int().min(100).max(100_000).default(5000),
+  ),
+  // P2-48c (Q764): the Autodesk shape reader is built only with the Autodesk source AND this set to 'true'. It stays
+  // 'false' until the spike P2-41a has confirmed the transform to WGS 84 (Q681). Strict: 'true' or 'false' (blank
+  // counts as unset = 'false'); any other value fails the boot.
+  AUTODESK_SHAPE_READER_ENABLED: z.preprocess(
+    blankToUndefined,
+    z.enum(['true', 'false']).default('false'),
   ),
 });
 
@@ -92,6 +100,12 @@ export interface WorkerConfig {
    * `loadWorkerConfig` (5000 unless the variable says otherwise); optional only for configs built by hand in tests.
    */
   spatialMaxShapeDistanceM?: number;
+  /**
+   * `AUTODESK_SHAPE_READER_ENABLED=true` (P2-48c, Q764): with the Autodesk source configured, the shape fill reads
+   * through the Autodesk shape reader. False (the default) until the spike confirms the transform; ignored with no
+   * Autodesk source. Optional only for configs built by hand in tests (absent = false).
+   */
+  autodeskShapeReaderEnabled?: boolean;
 }
 
 export class WorkerConfigError extends Error {}
@@ -183,6 +197,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
     monthlyCreditAllowance: parsed.data.DATOMS_MONTHLY_CREDIT_ALLOWANCE,
     eventsNonProd: parsed.data.DATOMS_EVENTS_NONPROD === 'true',
     spatialMaxShapeDistanceM: parsed.data.SPATIAL_MAX_SHAPE_DISTANCE_M,
+    autodeskShapeReaderEnabled: parsed.data.AUTODESK_SHAPE_READER_ENABLED === 'true',
     appEnv: parsed.data.APP_ENV,
     logLevel: parsed.data.LOG_LEVEL,
     database: {
