@@ -86,7 +86,7 @@ export class MaintenanceJob implements OnModuleInit {
       `maintenance done: created ${details.created.reduce((n, c) => n + c.count, 0)} partitions, ` +
         `dropped ${details.dropped.reduce((n, d) => n + d.partitions.length, 0)}, ` +
         `clamped ${details.clamped.length}, sync_run pruned ${details.syncRunsPruned}, ` +
-        `analyzed ${details.analyzed?.join(' and ') ?? 'nothing'}, ` +
+        `analyzed ${details.analyzed?.join(' and ') ?? 'nothing'} in ${details.analyzeMs ?? 0} ms, ` +
         `warnings ${details.warnings.length}`,
     );
     return details;
