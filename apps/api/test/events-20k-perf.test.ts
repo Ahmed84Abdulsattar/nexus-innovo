@@ -276,25 +276,19 @@ describe.skipIf(!enabled)(
     }, 600_000);
 
     it('every bell event of the window read one by one, no marker', async () => {
-      // Leadership: every bell event. The project manager: the bell events of the 20 projects (asset and site events).
-      const lead = await admin.query(
-        `INSERT INTO events.event_read (user_id, event_id, occurred_at)
-         SELECT $1::uuid, e.id, e.occurred_at FROM events.event e
-          WHERE e.occurred_at > now() - interval '31 days'
-            AND e.category IN (SELECT jsonb_array_elements_text(value) FROM core.setting
-                                WHERE key = 'events.bell_categories')
-         ON CONFLICT DO NOTHING`,
-        [ids['leadership']],
-      );
-      const pm = await admin.query(
-        `INSERT INTO events.event_read (user_id, event_id, occurred_at)
-         SELECT $1::uuid, e.id, e.occurred_at FROM events.event e
-           LEFT JOIN core.asset a ON a.id = e.asset_id
-          WHERE e.occurred_at > now() - interval '31 days'
-            AND COALESCE(e.project_id, a.project_id) = ANY($2::uuid[])
-         ON CONFLICT DO NOTHING`,
-        [ids['project_manager'], pmProjects],
-      );
+      // Both users: every bell event. ADR 0024: every signed-in user sees every project, the project manager too.
+      const readAll = (userId: string | undefined) =>
+        admin.query(
+          `INSERT INTO events.event_read (user_id, event_id, occurred_at)
+           SELECT $1::uuid, e.id, e.occurred_at FROM events.event e
+            WHERE e.occurred_at > now() - interval '31 days'
+              AND e.category IN (SELECT jsonb_array_elements_text(value) FROM core.setting
+                                  WHERE key = 'events.bell_categories')
+           ON CONFLICT DO NOTHING`,
+          [userId],
+        );
+      const lead = await readAll(ids['leadership']);
+      const pm = await readAll(ids['project_manager']);
       report.push(
         `read one by one: leadership ${String(lead.rowCount)}, project manager ${String(pm.rowCount)}`,
       );

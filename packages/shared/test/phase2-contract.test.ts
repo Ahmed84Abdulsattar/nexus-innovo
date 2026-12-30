@@ -1565,6 +1565,8 @@ describe('coverage of the YAML', () => {
       shared.materialDetailSchema,
     'GET /v1/projects/{projectId}/materials/{materialId} 200#sourceHistory':
       shared.materialDetailSchema,
+    'POST /v1/client-timings request': shared.clientTimingsBodySchema,
+    'POST /v1/client-timings 429': shared.problemDetailsSchema,
   };
 
   it('has a schema for every example of the YAML, and no entry for an example that is gone', () => {
@@ -1581,12 +1583,14 @@ describe('coverage of the YAML', () => {
         }
       }
     }
-    // What is left: asking for access or a ticket, ending a session, two app settings of a camera, and the
-    // gateway's own question on its private listener.
+    // What is left: asking for access or a ticket, ending a session, two app settings of a camera, the
+    // gateway's own question on its private listener, and the viewer's timing marks (P2-36a: written to the
+    // log only, never to project data).
     expect(writes.sort()).toEqual([
       'DELETE /v1/projects/{projectId}/cameras/{cameraId}/stream-sessions/{sessionId}',
       'PATCH /v1/admin/projects/{projectId}/cameras/{cameraId}',
       'POST /internal/media/authorize',
+      'POST /v1/client-timings',
       'POST /v1/projects/{projectId}/cameras/{cameraId}/stream-tickets',
       'POST /v1/projects/{projectId}/models/{modelId}/access',
     ]);
@@ -2097,5 +2101,90 @@ describe('fixes from the review of P2-01', () => {
       expect(typeof ours).toBe('number');
       expect(ours).toBe(theirs);
     }
+  });
+});
+
+describe('client timings (P2-36a, 06 section 8.5)', () => {
+  it('accepts the example of the YAML and refuses it with an unknown field', () => {
+    const body = example('POST /v1/client-timings request');
+    strictCase(shared.clientTimingsBodySchema, body);
+    const mark = (body['marks'] as Json[])[1] as Json;
+    strictCase(shared.clientTimingMarkSchema, mark);
+  });
+
+  it('keeps the marks, the enums and the required fields equal to the YAML', () => {
+    expect([...shared.CLIENT_TIMING_MARKS]).toEqual(
+      enumOf('ClientTimingMark', 'properties', 'mark'),
+    );
+    expect([...shared.CLIENT_TIMING_CACHES]).toEqual(
+      enumOf('ClientTimingMark', 'properties', 'cache'),
+    );
+    expect([...shared.CLIENT_TIMING_NETWORKS]).toEqual(
+      enumOf('ClientTimingMark', 'properties', 'network'),
+    );
+    expect([...shared.CLIENT_TIMING_DEVICES]).toEqual(
+      enumOf('ClientTimingMark', 'properties', 'device'),
+    );
+    expect(component('ClientTimingMark', 'properties', 'delivery', '$ref')).toBe(
+      '#/components/schemas/ModelDelivery',
+    );
+    expect([...(component('ClientTimingMark', 'required') as string[])].sort()).toEqual([
+      'app',
+      'cache',
+      'delivery',
+      'device',
+      'mark',
+      'ms',
+      'network',
+    ]);
+    expect(Object.keys(component('ClientTimingMark', 'properties') as Json).sort()).toEqual(
+      Object.keys(shared.clientTimingMarkSchema.shape).sort(),
+    );
+    expect(component('ClientTimingsBody', 'properties', 'marks', 'maxItems')).toBe(
+      shared.CLIENT_TIMINGS_MAX_MARKS,
+    );
+    expect(bodySchema('/v1/client-timings', 'post')).toEqual({
+      $ref: '#/components/schemas/ClientTimingsBody',
+    });
+  });
+
+  it('holds every number to the bound of the YAML', () => {
+    const bounds: [string, number, number][] = [
+      ['ms', 0, shared.CLIENT_TIMING_MAX_MS],
+      ['bytes', 0, shared.CLIENT_TIMING_MAX_BYTES],
+      ['fps', 0, shared.CLIENT_TIMING_MAX_FPS],
+      ['usedMemoryMb', 0, shared.CLIENT_TIMING_MAX_MEMORY_MB],
+      ['quality', 0, 1],
+      ['resourceVersion', 1, shared.CLIENT_TIMING_MAX_RESOURCE_VERSION],
+    ];
+    const base = (example('POST /v1/client-timings request')['marks'] as Json[])[1] as Json;
+    for (const [field, min, max] of bounds) {
+      expect(component('ClientTimingMark', 'properties', field, 'minimum'), field).toBe(min);
+      expect(component('ClientTimingMark', 'properties', field, 'maximum'), field).toBe(max);
+      accepts(shared.clientTimingMarkSchema, { ...base, [field]: min });
+      accepts(shared.clientTimingMarkSchema, { ...base, [field]: max });
+      refuses(shared.clientTimingMarkSchema, { ...base, [field]: min - 1 });
+      refuses(shared.clientTimingMarkSchema, { ...base, [field]: max + 1 });
+    }
+    refuses(shared.clientTimingMarkSchema, { ...base, ms: 1.5 });
+    // The build stamp (Q719): the package version, and optionally the commit; nothing else.
+    for (const app of ['0.0.0', '1.4.0+3f999ed', `99999.99999.99999+${'f'.repeat(40)}`]) {
+      accepts(shared.clientTimingMarkSchema, { ...base, app });
+    }
+    for (const app of [
+      '1.4',
+      '1.4.0-beta',
+      '1.4.0+3f999e',
+      '1.4.0+3F999ED',
+      `1.4.0+${'a'.repeat(41)}`,
+      '123456.0.0',
+      'audit.write_failed',
+      'nexus.migrate.failed',
+    ]) {
+      refuses(shared.clientTimingMarkSchema, { ...base, app });
+    }
+    expect(component('ClientTimingMark', 'properties', 'app', 'pattern')).toBe(
+      shared.CLIENT_TIMING_APP_PATTERN.source,
+    );
   });
 });

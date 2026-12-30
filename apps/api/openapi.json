@@ -6568,6 +6568,100 @@
           "bim"
         ]
       }
+    },
+    "/v1/client-timings": {
+      "post": {
+        "operationId": "sendClientTimings",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientTimingsBodyDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "The marks were written as metrics."
+          },
+          "401": {
+            "description": "Missing, expired or invalid token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Valid token, but missing the access_as_user scope or the required permission.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "This user sent more than 10 calls in a minute; the marks of this call were not written. Always carries `Retry-After` (seconds). The flood guards (per address, per user) answer 429 without `code`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemDetails"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "client_timings_rate_limited"
+                          ],
+                          "description": "Stable machine-readable case (docs/10 \"Errors\"). Tell the cases apart by `code`, never by parsing `detail`."
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "entra": []
+          }
+        ],
+        "summary": "Timing marks of the model and sheet viewer (no user data).",
+        "tags": [
+          "client-timings"
+        ]
+      }
     }
   },
   "info": {
@@ -18291,6 +18385,120 @@
             "additionalProperties": false
           }
         ]
+      },
+      "ClientTimingsBodyDto": {
+        "type": "object",
+        "properties": {
+          "marks": {
+            "minItems": 1,
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "mark": {
+                  "type": "string",
+                  "enum": [
+                    "model.open",
+                    "model.access",
+                    "model.first_visible",
+                    "model.full_detail",
+                    "model.level",
+                    "plan.open",
+                    "plan.first_view",
+                    "plan.zoom"
+                  ]
+                },
+                "ms": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 600000
+                },
+                "delivery": {
+                  "type": "string",
+                  "enum": [
+                    "aps_viewable",
+                    "arcgis_scene_layer"
+                  ]
+                },
+                "cache": {
+                  "type": "string",
+                  "enum": [
+                    "cold",
+                    "warm",
+                    "first_3d_use"
+                  ]
+                },
+                "network": {
+                  "type": "string",
+                  "enum": [
+                    "slow-2g",
+                    "2g",
+                    "3g",
+                    "4g",
+                    "unknown"
+                  ]
+                },
+                "device": {
+                  "type": "string",
+                  "enum": [
+                    "phone",
+                    "tablet",
+                    "desktop"
+                  ]
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 2147483647
+                },
+                "fps": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 240
+                },
+                "usedMemoryMb": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 16384
+                },
+                "quality": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "resourceId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "resourceVersion": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000000
+                },
+                "app": {
+                  "type": "string",
+                  "pattern": "^\\d{1,5}\\.\\d{1,5}\\.\\d{1,5}(?:\\+[0-9a-f]{7,40})?$"
+                }
+              },
+              "required": [
+                "mark",
+                "ms",
+                "delivery",
+                "cache",
+                "network",
+                "device",
+                "app"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "marks"
+        ],
+        "additionalProperties": false
       },
       "ProblemFieldError": {
         "type": "object",

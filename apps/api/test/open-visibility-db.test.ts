@@ -268,8 +268,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('open visibility (ADR 0024)'
         }
         expect(checked, p.key).toBeGreaterThan(12);
         // Model access (P2-38) is a read made with POST: it needs `project.read`, which everyone holds
-        // (ADR 0024), and it writes nothing in Nexus.
+        // (ADR 0024), and it writes nothing in Nexus. The timing marks (P2-36a) are `@AnySignedIn`: they write a
+        // metric line and nothing in the database, and the empty body here is a 422.
         expect(notRefused.sort(), p.key).toEqual([
+          'POST /client-timings',
           'POST /data-issues',
           'POST /projects/:projectId/models/:modelId/access',
         ]);

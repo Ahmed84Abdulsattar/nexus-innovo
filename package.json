@@ -27,6 +27,8 @@
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "test:perf": "turbo run test:perf",
+    "perf:check": "turbo run perf:check --filter=@nexus/api",
+    "perf:full": "turbo run perf:full --filter=@nexus/api",
     "prepare": "husky"
   },
   "lint-staged": {
