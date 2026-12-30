@@ -63,7 +63,8 @@ db/
   src/, scripts/, test/, bench/   the @nexus/db package, its tools, tests and benchmarks
 scripts/                 dev-local.mjs (pnpm dev:local), pg-local.ps1 (Windows PostgreSQL),
                          gen-backlog.py, check-api-dist.mjs, check-doc-links.mjs (+ its test and
-                         allow file), mock-api/ (the phase 2 mock API, a developer tool)
+                         allow file), mock-api/ (the phase 2 mock API, a developer tool), demo/ (the laptop
+                         demo, P2-24: `pnpm demo:*`, `runbooks/laptop-demo.md`)
 tests/                   load tests (k6)
 tools/model-bench/       the model route bake-off bench (P2-60): a project of its own, outside the workspace
 infra/                   Bicep for Azure dev and prod (runbooks/azure-environment.md); not deployed yet

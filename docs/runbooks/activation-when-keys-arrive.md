@@ -69,8 +69,8 @@ How the code behaves (`docs/04-tech-stack.md`, the rows for these names; Q706, Q
 1. Create the Server-to-Server application on the free tier and one Secure Service Account (`docs/07b-other-sources.md` section 8, the sign-in client in 8.2 and the access model in 8.6).
    - Nexus itself needs only the scope `data:read`.
    - Note the Client ID and the service account's email. They are not secrets, and they go into the Forma request in 1.3.
-2. Put the five values into **your own** git-ignored `.env` on the demo laptop.
-   - `docs/04` says `.env` or `.env.demo`, but no script reads `.env.demo` yet (Q779).
+2. Put the five values into **your own** git-ignored `.env` on the demo laptop, and test them with `pnpm dev:local` (step 3).
+   - Not in `.env.demo`: the demo scripts of P2-24 read that file, but take only the names on their allow-list and refuse every `AUTODESK_*` name and any DATOMS key, in the file or in the environment (`scripts/demo/lib.mjs`). The real-content mode of P2-25 (`--real`, section 5) is the demo's way to use them.
    - Leave `AUTODESK_VIEWER_TOKEN_CHOICE` blank until 1.4 has proved a one-file choice.
 3. Start Nexus locally: `pnpm dev:local`. It passes the `AUTODESK_*` names only to the API and the worker. It never passes them to the build, the database steps or the web app (`scripts/dev-local.mjs`, `HIDE`).
 4. **Check:**
@@ -246,7 +246,7 @@ The references have no version, and a reference without a version reads the late
    Do not record fixtures with it unless someone asked for that.
 2. **Locally and on the demo laptop:** use the **non-prod** DATOMS key (Q77) in your git-ignored `.env` as `DATOMS_TOKEN`.
    - Use the contract (prod) key on a laptop only with Ahmed's go (Q359), and never while prod polls with it: the request limits and the events quota are per key (`runbook.md` section 12).
-   - `pnpm dev:local` forces `DATOMS_LIVE=false` for the worker (`scripts/dev-local.mjs`), and so do the demo scripts of P2-24, so a token there is not used. For live data in the demo, use the live mode of P2-25 (section 5).
+   - `pnpm dev:local` forces `DATOMS_LIVE=false` for the worker (`scripts/dev-local.mjs`), so a token there is not used. The demo scripts of P2-24 refuse `DATOMS_LIVE` other than `false` and any DATOMS key (Q758). For live data in the demo, use the real-content mode of P2-25 (section 5).
    - Outside prod, a live run without `poll.subset_external_ids` is refused, and the dev seed sets a small share and subset (`db/seeds/dev-datoms-scope.sql`).
 3. **Prod:** only after S7-05, which adds `'prod'` back to `main.bicep`; today it allows only `dev`.
    - The first run passes `arcgis-api-key,datoms-token` to `deploy-with-placeholders.sh`.
@@ -327,6 +327,20 @@ The BIM team also has to add each floor plan view to the Revit publish set. By d
 
 ## 5. Real content for the rehearsal (P2-25)
 
+**Today: the laptop demo runs on synthetic content (P2-24, merged).** The details are in `docs/runbooks/laptop-demo.md`. The commands, from the repository root on the demo laptop:
+
+| Command | What it does |
+|---|---|
+| `pnpm demo:start` | Creates `nexus_demo` if needed, loads the synthetic content once, starts the API (port 3710), the worker and the web app (5710) in the background (`laptop-demo.md` section 5) |
+| `pnpm demo:check` | Twelve checks, each `PASS` or `FAIL`: API, database, worker, web, sign-in, portfolio, site layout, integration health (section 6) |
+| `pnpm demo:stop` | Stops only the three processes that start started; the database is kept (section 7) |
+| `pnpm demo:reset` | Deletes and rebuilds only `nexus_demo` (asks for the name; `--yes` in a script), with the demo stopped (section 8) |
+| `pnpm demo:test` | The scripts' own tests (`scripts/demo/lib.test.mjs`, `process.test.mjs`) |
+
+The demo scripts refuse every `AUTODESK_*` name, `DATOMS_LIVE` other than `false` and any DATOMS key (Q754, Q758), so no key can be used through them today.
+
+**Being prepared now: the real-content mode (P2-25).** A `--real` mode of the demo scripts is coming in a separate PR. It will take the Autodesk keys and, with Ahmed's go (Q359), live DATOMS, and it starts from `pnpm demo:reset`, so no synthetic model is ever shown next to a real one (`laptop-demo.md` section 9). Until it has merged, test new keys with `pnpm dev:local` (sections 1.1 and 2), not with the demo. Its own PR says the exact commands; this section is updated with it.
+
 **What arrives.** Real content only, from the sources:
 
 - the models through Forma (sections 1 and 3);
@@ -340,17 +354,18 @@ Since ADR 0026, nothing is loaded by hand. A source that brought nothing is not 
 - Ahmed: the go for live DATOMS, in the database `nexus_demo` only (Q359).
 - The Forma hub admin: Q357.
 - The BIM team: Q356, Q490 and Q491.
-- An admin: the project codes.
+- An admin: the project codes (each real demo project's code equals its Forma job number, `laptop-demo.md` section 11).
 
-**Steps and check:** two full rehearsals, one of them with live DATOMS. Before each one, run `pnpm perf:full` (`docs/14-testing-quality.md`, "Loading performance") and warm up the models.
+**Steps and check:** two full rehearsals, one of them with live DATOMS. Before each one:
 
-**Blocked (Q778):** P2-25 depends on P2-24, which is not on `p2-main` at b226005 (it is in review, PR #49, Q750 to Q760).
+- `pnpm demo:start`, then `pnpm demo:check`: every line `PASS`;
+- `pnpm perf:full` (`docs/14-testing-quality.md`, "Loading performance");
+- open every project and model you will show once, to warm them up;
+- the rest of the pre-demo checklist, `laptop-demo.md` section 11.
 
-- On `p2-main` there is no demo script, no `demo:*` command in `package.json`, no demo env example and no laptop demo runbook. Use the commands of P2-24's runbook once it has merged.
-- P2-25's row still names P2-33 (dropped) and Q355 (superseded).
-- Its acceptance text still names admin loading, which goes against ADR 0026.
+P2-25's row in `docs/sprints/P2.md` still names P2-33 (dropped) and Q355 (superseded), and its acceptance text still names admin loading, against ADR 0026 (Q778).
 
-**Go back:** do not switch `nexus_demo` to `DATOMS_LIVE=false` during the rehearsal. Stop the worker instead: the screens keep showing the last value with its time. Then use `demo:stop` or `demo:reset` of P2-24. After the demo, rotate the secrets used on the laptop (P2-24's checklist), **the DATOMS key included**.
+**Go back:** do not switch `nexus_demo` to `DATOMS_LIVE=false` during the rehearsal. Stop with `pnpm demo:stop`: the database is kept, and after a start the screens show the last values with their times. `pnpm demo:reset` goes back to a clean demo database. After the demo, follow `laptop-demo.md` section 13 and rotate the secrets used on the laptop, **the Autodesk keys and the DATOMS key included**.
 
 ## 6. GitHub: secret scanning, branch protection, private again
 
@@ -485,7 +500,7 @@ These were added to `docs/open-questions.md` on 2026-12-30 (P2-DOCS):
 - Q775: no command tests the Autodesk keys.
 - Q776: what the first run's call count is compared with.
 - Q777: the name of the materials system.
-- Q778: P2-25 waits on P2-24 (in review, PR #49).
-- Q779: `.env.demo`, and secret scanning on GitHub.
+- Q778 (answered): P2-24 merged at c6e4d0a; section 5 uses its commands. The real-content mode (`--real`) comes in its own PR.
+- Q779: `.env.demo` (answered by P2-24: it takes an allow-list only, no keys), and secret scanning on GitHub (open).
 - Q786: the list of required checks.
 - Q787: the ingress transport `http`, and HTTP/2.

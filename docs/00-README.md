@@ -25,6 +25,7 @@ These docs are the single source of truth for people **and** for Claude Code age
 | — | `guide/user-guide.md` | Plain-English guide for Innovo staff: roles, pages, labels, FAQ (S8-06) |
 | — | `runbooks/runbook.md` | Operations runbook: environments, jobs, DATOMS limits, incidents, deploy, go-live checklist (S9-01) |
 | — | `runbooks/azure-environment.md` | Azure dev and prod from the Bicep in `infra/`: what must exist first, deploy commands, Key Vault secrets, checks, cost-relevant SKUs (S0-02, S7-05) |
+| — | `runbooks/laptop-demo.md` | The laptop demo (P2-24): prerequisites, first set-up, `pnpm demo:start`, `demo:check`, `demo:stop`, `demo:reset`, what is synthetic and what is real, the pre-demo checklist, troubleshooting |
 | — | `runbooks/handover.md` | First day for a new team member: repo map, rules, how work is done, open questions (S9-01). Written before phase 2: read the phase 2 path below as well |
 | — | `runbooks/release.md`, `runbooks/alerts.md` | How a release goes and the way back; what each alert means and the restore test |
 | — | `runbooks/entra-app-registration.md`, `runbooks/database-entra-auth.md`, `runbooks/arcgis-key.md` | Set-up steps for Innovo IT and the owner: the Entra apps, the database sign-in by managed identity, the ArcGIS key (no secret values) |

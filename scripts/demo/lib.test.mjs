@@ -1,0 +1,496 @@
+// pnpm demo:test (node --test). The safety rules of the laptop demo (P2-24): the database name guard, the
+// environment refusals, the allow-list of .env.demo, the ports, the environment each child gets, the three-way
+// process check (ours, not ours, unknown), the state file's shape and the lock.
+// Nothing is started, no port is bound and no database is touched; the state and lock files are made in a
+// temporary folder. process.test.mjs starts real processes.
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import {
+  acquireLock,
+  assertDemoDatabase,
+  assertNothingRecordedRuns,
+  classifyProcesses,
+  commandLineOf,
+  baseEnv,
+  childEnvs,
+  databaseNameRefusal,
+  databaseUrl,
+  DEFAULT_PORTS,
+  DemoRefusal,
+  demoUrls,
+  DEMO_FILE_NAMES,
+  environmentRefusals,
+  hasPasswordOrRemoteHost,
+  loadDemoConfig,
+  parseDemoFile,
+  processOwnership,
+  processSpecs,
+  readState,
+  reservedPortReason,
+  secondsFromEnv,
+  stateFileProblems,
+  stopRecorded,
+} from './lib.mjs';
+
+/** A config from nothing but the given environment and demo file. */
+const configOf = (env = {}, demoFileText = '') => loadDemoConfig({ env, demoFileText });
+const refusalsOf = (fn) => {
+  try {
+    fn();
+  } catch (error) {
+    assert.ok(error instanceof DemoRefusal, `expected a DemoRefusal, got ${error}`);
+    return error.lines;
+  }
+  assert.fail('expected a refusal');
+};
+
+// ---- The database name guard ----
+
+test('the guard refuses the development and the preview database, in any case', () => {
+  for (const name of ['nexus', 'nexus_preview', 'NEXUS', 'Nexus_Preview']) {
+    const reason = databaseNameRefusal(name);
+    assert.ok(reason, name);
+    assert.match(reason, /never touches nexus or nexus_preview/);
+  }
+});
+
+test('the guard accepts nexus_demo and nexus_demo_<suffix> only', () => {
+  for (const name of ['nexus_demo', 'nexus_demo_ci', 'nexus_demo_2', 'nexus_demo_laptop01']) {
+    assert.equal(databaseNameRefusal(name), undefined, name);
+    assert.equal(assertDemoDatabase(name), name);
+  }
+  for (const name of [
+    '',
+    undefined,
+    'postgres',
+    'template1',
+    'nexus_demo2',
+    'nexus_demo_',
+    'nexus_demo_CI',
+    'nexus_demo-ci',
+    'nexus_demo_a"; DROP DATABASE nexus; --',
+    'nexus_test_abc',
+    'xnexus_demo',
+    `nexus_demo_${'a'.repeat(33)}`,
+  ]) {
+    assert.ok(databaseNameRefusal(name), String(name));
+    assert.throws(() => assertDemoDatabase(name), DemoRefusal);
+  }
+});
+
+test('no address is made for a protected database', () => {
+  const config = configOf();
+  for (const name of ['nexus', 'nexus_preview']) {
+    assert.throws(() => databaseUrl(config, 'nexus', name), DemoRefusal);
+  }
+});
+
+test('DEMO_DB_NAME naming a protected database stops the scripts before anything runs', () => {
+  for (const name of ['nexus', 'nexus_preview']) {
+    const lines = refusalsOf(() => configOf({ DEMO_DB_NAME: name }));
+    assert.ok(lines.some((l) => l.startsWith('DEMO_DB_NAME:')));
+  }
+  assert.equal(configOf({ DEMO_DB_NAME: 'nexus_demo_ci' }).database, 'nexus_demo_ci');
+  assert.equal(configOf().database, 'nexus_demo');
+});
+
+// ---- The environment refusals ----
+
+test('an empty environment, or one with only local settings, may start', () => {
+  assert.deepEqual(environmentRefusals({}), []);
+  assert.deepEqual(
+    environmentRefusals({
+      APP_ENV: 'local',
+      DATOMS_LIVE: 'false',
+      DATOMS_TOKEN: '',
+      AUTODESK_CLIENT_ID: '  ',
+      ARCGIS_API_KEY: 'bkey',
+      DATABASE_URL: 'postgres://nexus_api_local@localhost:5432/nexus',
+      PATH: '/usr/bin',
+      // Names of other tools are none of the demo's business.
+      GITHUB_TOKEN: 'x',
+      NPM_TOKEN: 'x',
+    }),
+    [],
+  );
+});
+
+test('APP_ENV other than local is refused, and so is a production NODE_ENV', () => {
+  for (const value of ['dev', 'prod', 'demo', 'test']) {
+    assert.deepEqual(
+      environmentRefusals({ APP_ENV: value }).map((l) => l.split(':')[0]),
+      ['APP_ENV'],
+    );
+  }
+  assert.deepEqual(environmentRefusals({ NODE_ENV: 'production' }).map((l) => l.split(':')[0]), ['NODE_ENV']);
+});
+
+test('every real secret or live switch is refused, by name, never by value', () => {
+  const secret = 'S3cr3t-value-that-must-never-be-printed';
+  const cases = {
+    DATOMS_TOKEN: secret,
+    DATOMS_API_KEY: secret,
+    DATOMS_LIVE: 'true',
+    AUTODESK_CLIENT_ID: secret,
+    AUTODESK_CLIENT_SECRET: secret,
+    AUTODESK_SERVICE_ACCOUNT_ID: secret,
+    AUTODESK_SERVICE_ACCOUNT_KEY_ID: secret,
+    AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: secret,
+    autodesk_client_secret: secret,
+    ENTRA_CLIENT_SECRET: secret,
+    ENTRA_API_CLIENT_SECRET: secret,
+    AZURE_CLIENT_SECRET: secret,
+    AZURE_CLIENT_CERTIFICATE_PATH: secret,
+    AZURE_FEDERATED_TOKEN_FILE: secret,
+    APPLICATIONINSIGHTS_CONNECTION_STRING: secret,
+    WEB_PUBSUB_ENDPOINT: 'https://example.invalid',
+    WEB_PUBSUB_CONNECTION_STRING: secret,
+    DATABASE_AUTH: 'entra',
+    DATABASE_URL: `postgres://nexus_api:${secret}@localhost:5432/nexus`,
+    DATABASE_ADMIN_URL: 'postgres://admin@prod.postgres.database.azure.com:5432/nexus',
+    WORKER_DATABASE_URL: 'not a url',
+    NEXUS_SIGNING_KEY: secret,
+    VITE_DEV_ARCGIS_API_KEY: secret,
+  };
+  for (const [name, value] of Object.entries(cases)) {
+    const lines = environmentRefusals({ [name]: value });
+    assert.equal(lines.length, 1, `${name} must be refused once, got ${JSON.stringify(lines)}`);
+    assert.ok(lines[0].startsWith(`${name}:`), lines[0]);
+    assert.ok(!lines[0].includes(secret), `${name}: the message must not hold the value`);
+  }
+  // All at once: one line each.
+  assert.equal(environmentRefusals(cases).length, Object.keys(cases).length);
+});
+
+test('a refusal from the environment stops loadDemoConfig with every reason at once', () => {
+  const lines = refusalsOf(() =>
+    configOf({ APP_ENV: 'prod', DATOMS_TOKEN: 'x', AUTODESK_CLIENT_SECRET: 'y', DEMO_API_PORT: '3000' }),
+  );
+  assert.deepEqual(lines.map((l) => l.split(':')[0]).sort(), [
+    'APP_ENV',
+    'AUTODESK_CLIENT_SECRET',
+    'DATOMS_TOKEN',
+    'DEMO_API_PORT',
+  ]);
+});
+
+// ---- .env.demo ----
+
+test('.env.demo takes only the demo settings', () => {
+  const text = 'DEMO_API_PORT=3720\nDEMO_WEB_PORT=5720\nARCGIS_API_KEY=bkey\n# a comment\n';
+  assert.deepEqual(parseDemoFile(text).refused, []);
+  const config = configOf({}, text);
+  assert.deepEqual(config.ports, { api: 3720, web: 5720 });
+  assert.equal(config.arcgisApiKey, 'bkey');
+  assert.ok(DEMO_FILE_NAMES.every((n) => /^(DEMO_|ARCGIS_API_KEY$)/.test(n)));
+});
+
+test('a secret or any other name in .env.demo is refused, by name only', () => {
+  for (const name of ['DATOMS_TOKEN', 'AUTODESK_CLIENT_SECRET', 'APP_ENV', 'DATABASE_URL', 'SOMETHING_ELSE']) {
+    const lines = refusalsOf(() => configOf({}, `${name}=hidden-value-123\n`));
+    assert.ok(lines.some((l) => l.startsWith(`${name} (in .env.demo)`)), name);
+    assert.ok(lines.every((l) => !l.includes('hidden-value-123')));
+  }
+});
+
+test('the terminal wins over .env.demo for the same name', () => {
+  assert.equal(configOf({ DEMO_API_PORT: '3730' }, 'DEMO_API_PORT=3720\n').ports.api, 3730);
+});
+
+// ---- Ports ----
+
+test('the default ports are free of every reserved port', () => {
+  assert.deepEqual(DEFAULT_PORTS, { api: 3710, web: 5710 });
+  for (const port of Object.values(DEFAULT_PORTS)) assert.equal(reservedPortReason(port), undefined);
+});
+
+test('the reserved ports are refused for the API and the web app', () => {
+  for (const port of ['3000', '3300', '4010', '5173', '5273', '5432', '5671', '5672', '5673', '55439']) {
+    for (const name of ['DEMO_API_PORT', 'DEMO_WEB_PORT']) {
+      const lines = refusalsOf(() => configOf({ [name]: port }));
+      assert.ok(lines.some((l) => l.startsWith(`${name}:`)), `${name}=${port}`);
+    }
+  }
+  for (const port of ['80', '70000', 'abc', '3710.5']) {
+    assert.ok(refusalsOf(() => configOf({ DEMO_API_PORT: port })).length > 0, port);
+  }
+  assert.ok(refusalsOf(() => configOf({ DEMO_API_PORT: '3720', DEMO_WEB_PORT: '3720' })).length > 0);
+});
+
+test('the database must be on this machine', () => {
+  assert.ok(refusalsOf(() => configOf({ DEMO_PG_HOST: 'db.example.com' })).some((l) => l.startsWith('DEMO_PG_HOST')));
+  assert.equal(configOf({ DEMO_PG_HOST: '127.0.0.1' }).pg.host, '127.0.0.1');
+  assert.ok(refusalsOf(() => configOf({ DEMO_PG_ADMIN_USER: 'x; drop' })).length > 0);
+  assert.equal(configOf({ DEMO_PG_HOST: 'LOCALHOST' }).pg.host, 'localhost');
+  assert.ok(refusalsOf(() => configOf({ DEMO_PG_HOST: '127.0.0.2' })).some((l) => l.startsWith('DEMO_PG_HOST')));
+});
+
+test('a database address in the terminal: the edge cases of hasPasswordOrRemoteHost', () => {
+  const remote = 'names a database that is not on this machine';
+  const notAddress = 'is not a database address';
+  const cases = [
+    // Another loopback address is still not one of the names the dev sign-in accepts (docs/08 section 7).
+    ['postgres://nexus@127.0.0.2:5432/nexus_demo', remote],
+    // A Unix socket folder is on this machine.
+    ['postgres:///nexus_demo?host=/tmp', undefined],
+    ['postgres:///nexus_demo?user=nexus&host=%2Fvar%2Frun%2Fpostgresql', undefined],
+    // A login with an empty host is not a URL Node can read: refused, never guessed.
+    ['postgres://nexus@/nexus_demo?host=/tmp', notAddress],
+    // ?host= is read too, and every host must be local.
+    ['postgres://nexus@localhost/nexus_demo?host=db.example.com', remote],
+    ['postgres://nexus@localhost/nexus_demo?host=localhost,db.example.com', remote],
+    ['postgres://nexus@[::1]:5432/nexus_demo', undefined],
+    ['postgres://nexus@LOCALHOST:5432/nexus_demo', undefined],
+    ['postgresql://nexus@127.0.0.1/nexus_demo', undefined],
+    ['postgres://nexus@localhost/nexus_demo?password=x', 'holds a password'],
+    ['postgres://nexus:x@localhost/nexus_demo', 'holds a password'],
+    // A libpq key=value string is not parsed: it may hold anything, so it is refused.
+    ['host=localhost dbname=nexus', notAddress],
+    ['host=localhost dbname=nexus_demo user=nexus', notAddress],
+    ['https://localhost/nexus_demo', notAddress],
+  ];
+  for (const [value, expected] of cases) assert.equal(hasPasswordOrRemoteHost(value), expected, value);
+  assert.deepEqual(environmentRefusals({ DATABASE_URL: 'postgres://nexus@LOCALHOST/nexus_demo' }), []);
+  assert.equal(environmentRefusals({ DATABASE_URL: 'host=localhost dbname=nexus' }).length, 1);
+});
+
+test('the wait times fall back to their default when they are not a finite number above 0', () => {
+  for (const value of [undefined, '', '  ', 'abc', 'Infinity', '-Infinity', 'NaN', '0', '-5', '1e999']) {
+    assert.equal(secondsFromEnv(value, 180), 180, String(value));
+  }
+  assert.equal(secondsFromEnv('30', 180), 30);
+  assert.equal(secondsFromEnv('2.5', 120), 2.5);
+});
+
+// ---- The children ----
+
+test('every demo address points at the demo database and holds no password', () => {
+  const urls = demoUrls(configOf({ DEMO_PG_ADMIN_USER: 'postgres' }));
+  assert.equal(urls.admin, 'postgres://postgres@localhost:5432/nexus_demo');
+  assert.equal(urls.api, 'postgres://nexus_api_local@localhost:5432/nexus_demo');
+  assert.equal(urls.worker, 'postgres://nexus_worker_local@localhost:5432/nexus_demo');
+  assert.equal(urls.maintenance, 'postgres://postgres@localhost:5432/postgres');
+  for (const url of Object.values(urls)) assert.equal(new URL(url).password, '');
+});
+
+test('a child gets only what the scripts chose: no secret of the terminal reaches it', () => {
+  const terminal = {
+    PATH: '/usr/bin',
+    Path: 'C:\\Windows',
+    SystemRoot: 'C:\\Windows',
+    DATOMS_TOKEN: 'leak',
+    AUTODESK_CLIENT_SECRET: 'leak',
+    ENTRA_CLIENT_SECRET: 'leak',
+    DATABASE_URL: 'postgres://someone@localhost/nexus',
+    SOME_OTHER_TOOL_TOKEN: 'leak',
+  };
+  assert.deepEqual(Object.keys(baseEnv(terminal)).sort(), ['PATH', 'Path', 'SystemRoot']);
+  const envs = childEnvs(configOf({}, 'ARCGIS_API_KEY=bkey\n'), terminal);
+  for (const [name, env] of Object.entries(envs)) {
+    for (const value of Object.values(env)) assert.notEqual(value, 'leak', name);
+    for (const key of Object.keys(env)) {
+      assert.ok(!/^(AUTODESK_|ENTRA_|AZURE_)/.test(key), `${name} got ${key}`);
+      if (key.startsWith('DATOMS_')) assert.ok(name === 'worker' && key !== 'DATOMS_TOKEN', `${name} got ${key}`);
+    }
+  }
+  assert.equal(envs.worker.DATOMS_LIVE, 'false');
+  assert.equal(envs.worker.APP_ENV, 'local');
+  assert.equal(envs.api.APP_ENV, 'local');
+  assert.equal(envs.api.AUTH_MODE, 'dev');
+  assert.equal(envs.api.PORT, '3710');
+  assert.equal(envs.api.CORS_ALLOWED_ORIGINS, 'http://localhost:5710');
+  assert.equal(envs.api.DATABASE_URL, 'postgres://nexus_api_local@localhost:5432/nexus_demo');
+  assert.equal(envs.api.ARCGIS_API_KEY, 'bkey');
+  assert.equal(envs.worker.ARCGIS_API_KEY, undefined);
+  assert.equal(envs.web.ARCGIS_API_KEY, undefined);
+  assert.equal(envs.web.VITE_API_BASE_URL, 'http://localhost:3710');
+  assert.equal(envs.web.VITE_AUTH_MODE, 'dev');
+  assert.equal(envs.web.VITE_USE_MOCKS, 'false');
+  // Blocks the old map key name of a developer's .env, which Vite would otherwise read itself.
+  assert.equal(envs.web.VITE_DEV_ARCGIS_API_KEY, '');
+  for (const env of Object.values(envs)) {
+    for (const [key, value] of Object.entries(env)) {
+      if (/URL$/.test(key) && value.startsWith('postgres')) {
+        assert.equal(new URL(value).password, '');
+        assert.equal(new URL(value).pathname, '/nexus_demo');
+      }
+    }
+  }
+});
+
+test('each process carries the run title stop looks for, and only demo ports', () => {
+  const specs = processSpecs(configOf(), 'abcd1234');
+  assert.deepEqual(
+    specs.map((s) => [s.name, s.title, s.port]),
+    [
+      ['api', 'nexus-demo-abcd1234-api', 3710],
+      ['worker', 'nexus-demo-abcd1234-worker', undefined],
+      ['web', 'nexus-demo-abcd1234-web', 5710],
+    ],
+  );
+  for (const spec of specs) assert.equal(spec.args[0], `--title=${spec.title}`);
+  // The apps run without --env-file: no .env file is read by the API or the worker.
+  for (const spec of specs) assert.ok(!spec.args.some((a) => a.includes('env-file')));
+});
+
+// ---- The processes: ours, not ours, unknown ----
+
+const entry = { name: 'api', pid: 4242, title: 'nexus-demo-0a1b2c3d-api' };
+const alive = () => true;
+const dead = () => false;
+
+test('commandLineOf answers null when the query fails, times out or cannot start, and the text otherwise', () => {
+  const calls = [];
+  const run = (result) => (command, args, options) => (calls.push({ command, args, options }), result);
+  for (const platform of ['win32', 'linux']) {
+    assert.equal(commandLineOf(4242, { platform, run: run({ status: 1, stdout: '' }) }), null, `${platform} exit 1`);
+    assert.equal(commandLineOf(4242, { platform, run: run({ status: null, signal: 'SIGTERM', stdout: '' }) }), null);
+    assert.equal(commandLineOf(4242, { platform, run: run({ error: new Error('ETIMEDOUT'), status: null }) }), null);
+    assert.equal(commandLineOf(4242, { platform, run: run({ status: 0, stdout: ' node --title=x \n' }) }), 'node --title=x');
+    assert.equal(commandLineOf(4242, { platform, run: run({ status: 0, stdout: '' }) }), '');
+  }
+  assert.ok(calls.every((c) => c.options.timeout === 10_000), 'every query has a 10 s timeout');
+  assert.equal(calls.find((c) => c.command === 'powershell.exe').args.at(-1).includes('Get-CimInstance Win32_Process'), true);
+  assert.equal(commandLineOf(0, { run: () => assert.fail('no query for pid 0') }), null);
+});
+
+test('processOwnership: ours, another program, unknown and gone', () => {
+  const read = (line) => () => line;
+  assert.equal(processOwnership(entry, { alive, readCommandLine: read('node --title=nexus-demo-0a1b2c3d-api x') }), 'ours');
+  assert.equal(processOwnership(entry, { alive, readCommandLine: read('C:\\Windows\\notepad.exe') }), 'other');
+  assert.equal(processOwnership(entry, { alive, readCommandLine: read('') }), 'other');
+  assert.equal(processOwnership(entry, { alive, readCommandLine: read('nexus-demo-ffffffff-api') }), 'other');
+  assert.equal(processOwnership(entry, { alive, readCommandLine: read(null) }), 'unknown');
+  assert.equal(processOwnership(entry, { alive: dead, readCommandLine: () => assert.fail('not read') }), 'gone');
+  // Alive at first, gone by the time the query failed: gone, not unknown.
+  let first = true;
+  const aliveOnce = () => (first ? ((first = false), true) : false);
+  assert.equal(processOwnership(entry, { alive: aliveOnce, readCommandLine: read(null) }), 'gone');
+});
+
+test('start and reset refuse while a recorded process is ours or unknown, and go on when all are gone or another program', () => {
+  const state = { runId: '0a1b2c3d', processes: [entry] };
+  const deps = (line) => ({ alive, readCommandLine: () => line });
+  const ours = refusalsOf(() => assertNothingRecordedRuns(state, deps('x nexus-demo-0a1b2c3d-api')));
+  assert.match(ours[0], /already running/);
+  const unknown = refusalsOf(() => assertNothingRecordedRuns(state, deps(null)));
+  assert.match(unknown[0], /could not verify pid 4242/);
+  assert.doesNotThrow(() => assertNothingRecordedRuns(state, deps('notepad.exe')));
+  assert.doesNotThrow(() => assertNothingRecordedRuns(state, { alive: dead }));
+  assert.doesNotThrow(() => assertNothingRecordedRuns(undefined));
+  const sorted = classifyProcesses(
+    { processes: [entry, { ...entry, pid: 7 }, { ...entry, pid: 8 }] },
+    { alive: (pid) => pid !== 8, readCommandLine: (pid) => (pid === 7 ? null : 'x nexus-demo-0a1b2c3d-api') },
+  );
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(sorted).map(([k, v]) => [k, v.map((e) => e.pid)])),
+    { ours: [4242], other: [], unknown: [7], gone: [8] },
+  );
+});
+
+test('stop: stops ours, leaves another program alone, and keeps the state with exit 1 on an unknown pid', async () => {
+  const processes = [
+    { name: 'api', pid: 11, title: 'nexus-demo-0a1b2c3d-api' },
+    { name: 'worker', pid: 12, title: 'nexus-demo-0a1b2c3d-worker' },
+    { name: 'web', pid: 13, title: 'nexus-demo-0a1b2c3d-web' },
+  ];
+  const stopped = [];
+  const stop = async (e) => (stopped.push(e.pid), true);
+  const of = (map) => (e) => map[e.pid];
+
+  const allOurs = await stopRecorded({ processes }, { ownership: () => 'ours', stop });
+  assert.deepEqual(stopped.splice(0), [13, 12, 11], 'last started first');
+  assert.deepEqual([allOurs.exitCode, allOurs.keepState], [0, false]);
+
+  const mixed = await stopRecorded({ processes }, { ownership: of({ 11: 'ours', 12: 'other', 13: 'gone' }), stop });
+  assert.deepEqual(stopped.splice(0), [11]);
+  assert.deepEqual([mixed.exitCode, mixed.keepState], [0, false]);
+  assert.ok(mixed.lines.some((l) => l.includes('pid 12 now belongs to another program; left alone')));
+
+  const unknown = await stopRecorded({ processes }, { ownership: of({ 11: 'ours', 12: 'unknown', 13: 'ours' }), stop });
+  assert.deepEqual(stopped.splice(0), [13, 11], 'the unknown pid is never stopped');
+  assert.deepEqual([unknown.exitCode, unknown.keepState], [1, true]);
+  assert.ok(unknown.lines.some((l) => l.includes('could not verify pid 12')));
+
+  const stuck = await stopRecorded({ processes: [processes[0]] }, { ownership: () => 'ours', stop: async () => false });
+  assert.deepEqual([stuck.exitCode, stuck.keepState], [1, true]);
+});
+
+// ---- The state file and the lock ----
+
+const scratch = () => mkdtempSync(join(tmpdir(), 'nexus-demo-test-'));
+
+test('a state file is accepted only in the shape start writes', () => {
+  const good = {
+    runId: '0a1b2c3d',
+    ports: { api: 3710, web: 5710 },
+    processes: [
+      { name: 'api', pid: 11, title: 'nexus-demo-0a1b2c3d-api' },
+      { name: 'web', pid: 13, title: 'nexus-demo-0a1b2c3d-web' },
+    ],
+  };
+  assert.deepEqual(stateFileProblems(good), []);
+  assert.deepEqual(stateFileProblems({ ...good, processes: [] }), []);
+  const bad = (change) => stateFileProblems({ ...good, ...change });
+  const withEntry = (e) => bad({ processes: [{ ...good.processes[0], ...e }] });
+  assert.ok(bad({ runId: 'xyz' }).length > 0);
+  assert.ok(bad({ processes: undefined }).length > 0);
+  assert.ok(bad({ ports: { api: 'x', web: 1 } }).length > 0);
+  assert.ok(withEntry({ title: 'nexus-demo-ffffffff-api' }).some((p) => p.includes('runId')));
+  assert.ok(withEntry({ title: 'nexus-demo-0a1b2c3d-worker' }).some((p) => p.includes('its name')));
+  assert.ok(withEntry({ title: 'nexus-demo-0a1b2c3d-api; rm' }).length > 0);
+  assert.ok(withEntry({ title: 'explorer' }).length > 0);
+  assert.ok(withEntry({ name: 'db', title: 'nexus-demo-0a1b2c3d-db' }).length > 0);
+  for (const pid of [0, -1, 1.5, '11', null, Number.MAX_SAFE_INTEGER + 2]) {
+    assert.ok(withEntry({ pid }).some((p) => p.includes('pid')), String(pid));
+  }
+  assert.ok(stateFileProblems(null).length > 0);
+  assert.ok(stateFileProblems([]).length > 0);
+});
+
+test('readState refuses a state file it did not write, and leaves the file where it is', () => {
+  const dir = scratch();
+  try {
+    const file = join(dir, 'state.json');
+    assert.equal(readState(file), undefined);
+    for (const text of ['not json', '{"runId":"0a1b2c3d","processes":[{"name":"api","pid":4,"title":"cmd.exe"}]}']) {
+      writeFileSync(file, text);
+      const lines = refusalsOf(() => readState(file));
+      assert.match(lines[0], /not a state file demo:start wrote/);
+      assert.equal(readFileSync(file, 'utf8'), text, 'nothing touched');
+    }
+    writeFileSync(file, JSON.stringify({ runId: '0a1b2c3d', processes: [{ name: 'api', pid: 4, title: 'nexus-demo-0a1b2c3d-api' }] }));
+    assert.equal(readState(file).processes[0].pid, 4);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the lock: taken once, refused while its holder runs, taken over when its holder is gone, removed on release', () => {
+  const dir = scratch();
+  try {
+    const file = join(dir, 'lock');
+    const release = acquireLock('start', { file });
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, process.pid);
+    // This process holds it and runs: a second start or reset is refused.
+    assert.match(refusalsOf(() => acquireLock('reset', { file }))[0], /another demo:start runs/);
+    release();
+    assert.equal(existsSync(file), false);
+
+    // A stale lock (its holder is gone) is taken over.
+    writeFileSync(file, JSON.stringify({ pid: 999999, script: 'reset' }));
+    const again = acquireLock('start', { file, alive: (pid) => pid !== 999999 });
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, process.pid);
+    again();
+
+    // A lock that names no pid is refused, not taken over.
+    writeFileSync(file, 'garbage');
+    assert.match(refusalsOf(() => acquireLock('start', { file }))[0], /delete \.demo\/lock/);
+    assert.equal(readFileSync(file, 'utf8'), 'garbage');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
