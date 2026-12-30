@@ -82,8 +82,13 @@ export interface ModelHost {
 export interface ModelHostConfig {
   /** The process environment's Autodesk variables, by name. Values are secrets. */
   env: Readonly<Record<string, string | undefined>>;
-  /** The raw value of `AUTODESK_VIEWER_TOKEN_CHOICE`, or undefined. */
+  /** The value of `AUTODESK_VIEWER_TOKEN_CHOICE` (config/env.ts checks it at start), or undefined. */
   viewerTokenChoice: string | undefined;
+  /**
+   * `APP_ENV`. Outside `local` a host with no service account is logged at error level, so a Key Vault wiring that
+   * was forgotten shows in the logs (Q711). Left out (some tests): as outside `local`.
+   */
+  appEnv?: 'local' | 'dev' | 'prod';
 }
 
 export interface ModelHostOptions {
@@ -174,9 +179,11 @@ export function createModelHost(
     // AutodeskConfigError lists variable names and fixed reasons, never a value. Anything else is not repeated.
     const problems =
       error instanceof AutodeskConfigError ? error.problems.join(', ') : 'unexpected error';
+    // Error level when some variable is set (a half-made account), and outside local development whatever is set
+    // (Q711): there, model access is meant to work. On a developer's machine with nothing set it is a plain line.
     const set = Object.values(config.env).some((value) => value !== undefined && value !== '');
     const line = `Autodesk is not configured (${problems}): model access answers 503`;
-    if (set) logger.error(line);
+    if (set || config.appEnv !== 'local') logger.error(line);
     else logger.log(line);
     return new UnconfiguredModelHost();
   }

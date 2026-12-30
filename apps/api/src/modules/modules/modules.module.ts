@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import {
   AssetCountSummaryProvider,
   MODULE_SUMMARY_PROVIDERS,
+  SiteLayoutSummaryProvider,
   type ModuleSummaryProvider,
 } from './module-summaries.js';
 import { ModulesController } from './modules.controller.js';
@@ -24,6 +25,7 @@ import { ModulesService } from './modules.service.js';
       provide: MODULE_SUMMARY_PROVIDERS,
       inject: [MODULES_REPOSITORY],
       useFactory: (repository: ModulesRepository): ModuleSummaryProvider[] => [
+        new SiteLayoutSummaryProvider(repository),
         new AssetCountSummaryProvider('equipment', repository),
         new AssetCountSummaryProvider('energy', repository),
       ],

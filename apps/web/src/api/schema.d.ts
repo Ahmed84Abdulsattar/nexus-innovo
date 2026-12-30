@@ -187,7 +187,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["ModulesController_modules"];
+        /** The modules connected to a project, with source name and freshness. */
+        get: operations["listProjectModules"];
         put?: never;
         post?: never;
         delete?: never;
@@ -203,7 +204,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["ModulesController_overview"];
+        /** One request for the panel under the map and the Overview tab. */
+        get: operations["getProjectOverview"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1303,6 +1305,8 @@ export interface components {
                 clientName: string | null;
                 consultantName: string | null;
                 managerName: string | null;
+                type?: string | null;
+                districtId?: string | null;
                 latitude?: number | null;
                 longitude?: number | null;
                 equipmentCount?: number;
@@ -3311,7 +3315,7 @@ export interface operations {
             };
         };
     };
-    ModulesController_modules: {
+    listProjectModules: {
         parameters: {
             query?: never;
             header?: never;
@@ -3360,7 +3364,7 @@ export interface operations {
             };
         };
     };
-    ModulesController_overview: {
+    getProjectOverview: {
         parameters: {
             query?: never;
             header?: never;
@@ -6595,6 +6599,10 @@ export interface operations {
             /** @description Buildings with levels. */
             200: {
                 headers: {
+                    /** @description A strong tag of the bytes of this answer. Send it back in `If-None-Match` to get 304 while it is unchanged. */
+                    ETag?: string;
+                    /** @description `private, no-cache`: keep the answer for this user only, and ask before every use. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -6657,6 +6665,10 @@ export interface operations {
             /** @description Zones. */
             200: {
                 headers: {
+                    /** @description A strong tag of the bytes of this answer. Send it back in `If-None-Match` to get 304 while it is unchanged. */
+                    ETag?: string;
+                    /** @description `private, no-cache`: keep the answer for this user only, and ask before every use. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -6725,6 +6737,10 @@ export interface operations {
             /** @description Models with their current version. */
             200: {
                 headers: {
+                    /** @description A strong tag of the bytes of this answer. Send it back in `If-None-Match` to get 304 while it is unchanged. */
+                    ETag?: string;
+                    /** @description `private, no-cache`: keep the answer for this user only, and ask before every use. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {

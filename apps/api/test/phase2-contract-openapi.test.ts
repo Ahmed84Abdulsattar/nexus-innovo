@@ -16,6 +16,9 @@ import { parse } from 'yaml';
  * A task that builds a phase 2 route adds its path to BUILT.
  */
 const BUILT: readonly string[] = [
+  // P2-03: the modules list and the overview (ids and paths added by P2-INTEG-A).
+  '/v1/projects/{projectId}/modules',
+  '/v1/projects/{projectId}/overview',
   '/v1/projects/{projectId}/buildings',
   '/v1/projects/{projectId}/models',
   '/v1/projects/{projectId}/zones',
