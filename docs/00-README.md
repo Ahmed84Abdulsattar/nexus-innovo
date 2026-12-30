@@ -26,10 +26,15 @@ These docs are the single source of truth for people **and** for Claude Code age
 | — | `runbooks/runbook.md` | Operations runbook: environments, jobs, DATOMS limits, incidents, deploy, go-live checklist (S9-01) |
 | — | `runbooks/azure-environment.md` | Azure dev and prod from the Bicep in `infra/`: what must exist first, deploy commands, Key Vault secrets, checks, cost-relevant SKUs (S0-02, S7-05) |
 | — | `runbooks/laptop-demo.md` | The laptop demo (P2-24): prerequisites, first set-up, `pnpm demo:start`, `demo:check`, `demo:stop`, `demo:reset`, what is synthetic and what is real, the pre-demo checklist, troubleshooting |
-| — | `runbooks/handover.md` | First day for a new team member: repo map, rules, how work is done, open questions (S9-01) |
+| — | `runbooks/handover.md` | First day for a new team member: repo map, rules, how work is done, open questions (S9-01). Written before phase 2: read the phase 2 path below as well |
+| — | `runbooks/release.md`, `runbooks/alerts.md` | How a release goes and the way back; what each alert means and the restore test |
+| — | `runbooks/entra-app-registration.md`, `runbooks/database-entra-auth.md`, `runbooks/arcgis-key.md` | Set-up steps for Innovo IT and the owner: the Entra apps, the database sign-in by managed identity, the ArcGIS key (no secret values) |
+| — | `runbooks/activation-when-keys-arrive.md` | The owner's checklist for the day each outside input arrives: the Autodesk keys, the DATOMS production key, the BIM team's answers, the materials system, the rehearsal content, GitHub and the Azure stage (P2-DOCS) |
+| — | `sprints/P2.md` | **Phase 2 build plan** (to the demo of 15 January 2027). Its section 0 (ADR 0026) wins over older text. The phase 1 sprint notes are `sprints/S0.md` to `S2.md`, `D21-*.md` and `Q64-data-issue.md` |
+| — | `proposals/phase2/` | Phase 2 research and design: `01` benchmark and brief, `02` 3D / BIM, `03` other sources, `04` security and privacy, `05` architecture, `06` model loading, `08` the Autodesk viewer, `model-route-bakeoff.md`, and `openapi-phase2.yaml` (the API the frontend's mock serves). Where they differ from ADR 0026, the ADR wins |
 | — | `adr/` | Decisions and their reasons (list below) |
 | — | `source/` | Client brief, structure sheet, DATOMS API reference, DATOMS parameter list, sprint sheet (inputs; read-only; `source/README.md` says which file is current). Agents read the markdown copies: `brief.md`, `structure.md`, `datoms-api-v4.md` (the 21 Oct 2026 reference), `datoms-parameters.md`, `backlog.md`. |
-| — | `open-questions.md` | Questions for Innovo, DATOMS, Ahmed or the orchestrator, with their answers (Q1–Q836 on 2026-12-30, with gaps in the numbers; phase 2 starts at Q496). Never guess these into code. |
+| — | `open-questions.md` | Questions for Innovo, DATOMS, Ahmed or the orchestrator, with their answers (Q1–Q836 on 2026-12-30, with gaps in the numbers; phase 2 questions start at Q342, the plan review, and its build questions at Q496). Never guess these into code. |
 
 ## Decision records (`adr/`)
 | ADR | Decision |
@@ -51,7 +56,31 @@ These docs are the single source of truth for people **and** for Claude Code age
 | 0015 | DATOMS Customer Events are the source of Notifications (worker-only, 60 s poll + hourly 24 h sweep, stored as reported, scoped by period; supersedes ADR 0014 for Notifications) |
 | 0016 | Report a data issue: in-app reports by users, stored apart from DATOMS events, recipients by permission and scope (Q64) |
 | 0017 | Phase 1 live updates: a 60 s refresh from Nexus's database; Web PubSub push deferred (amends ADR 0008 item 5) |
+| 0018 | BIM in phase 2: models read from Autodesk Forma, one model registry (proposed; amended by 0023, 0025 and 0026) |
+| 0019 | CCTV through a media gateway, a fourth deployable (proposed; after the demo) |
+| 0020 | Daily facts get module tables, and three connector interfaces are added (proposed) |
+| 0021 | Materials: an admin upload of the store's list (proposed; paused by ADR 0026, the source comes with P2-49) |
+| 0022 | Two roles for the phase 2 modules: viewers and admins, no new permission keys (proposed) |
+| 0023 | Model and floor plan delivery: budgets, a checked cache, a worker step that scans (accepted) |
 | 0024 | Open visibility: every signed-in user sees every project, read-only; done by data (`all_projects` on every role, a default viewer role), the scope code stays (amends R-03) |
+| 0025 | Models and floor plans are streamed from Autodesk, in the Autodesk viewer, on the project page (accepted) |
+| 0026 | Automation first: no manual data entry in phase 2, and Nexus records nothing of its own (accepted; wins over older phase 2 text) |
+
+## A new hire's first day, by role
+
+Everyone, first (about two hours): `../CLAUDE.md`, this file, `01`, `runbooks/handover.md` sections 1 to 4 (run Nexus locally and run the checks), then the ADR list above. Then the path of your role. **Phase 2** (everyone, about an hour): `sprints/P2.md` section 0, ADR 0026, ADR 0025, and `07b` sections 1 and 8. The status of every task is in the task table of `sprints/P2.md`; `git log` is newer than any doc.
+
+| Role | Then read, in this order (the rest of the day) |
+|---|---|
+| Backend (api) | `03`, `05`, `06` sections 1 to 3, `08`, `10`, `14`; phase 2: `07b` section 8 (Autodesk), ADR 0024 |
+| Backend (worker, sources) | `03`, `07`, `07b`, `06` sections 1 to 4, `12`, `14`; `runbooks/runbook.md` sections 4 to 7 |
+| Database | `06` and `../db/schema.sql`, `03`, `07` section 5 (worker jobs), `12`, `14`; `../db/README.md` |
+| Frontend | `02`, `09`, `10`, `11`, `14`; phase 2: `11` "Phase 2 mock API", "Model panel" and "Building shapes", and `proposals/phase2/openapi-phase2.yaml` |
+| QA | `02`, `10`, `14`, `12` section 3, `guide/user-guide.md`; phase 2: the acceptance lines of `sprints/P2.md` |
+| DevOps | `03` section 6, `04`, `12`, `runbooks/azure-environment.md`, `runbooks/release.md`, `runbooks/alerts.md`, `runbooks/runbook.md`, `runbooks/activation-when-keys-arrive.md` |
+| UX | `01`, `02`, `11`, `09`, `guide/user-guide.md`; phase 2: `proposals/phase2/01-benchmark-and-design-brief.md` and the phase 2 sections of `11` |
+| BIM | ADRs 0018, 0023, 0025 and 0026, `proposals/phase2/02-3d-bim-autodesk-arcgis.md`, `08-autodesk-viewer-drawings-captures.md`, `07b` section 8, `06` section 3 (items 20 on: modules, spatial tables, `bim`); the questions Q356 and Q490 to Q492 |
+| Data | `06`, `07`, `07b`, `12`, `scope/api-availability.md`, `source/datoms-parameters.md` |
 
 ## Which docs each agent must read
 | Agent | Must read |

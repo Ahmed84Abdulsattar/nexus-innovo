@@ -12,10 +12,12 @@
 -- 00000000-0000-4000-8000-00000000e0NN, so project_access rows can name them and a re-run changes
 -- nothing. A row an admin later edits is never overwritten (ON CONFLICT DO NOTHING).
 --
--- Scope for the demo roles of dev-roles.sql (admin and leadership see everything without grants):
+-- Visibility: since ADR 0024 (migration 0027) every role holds all_projects, so every signed-in user, the
+-- demo viewer included, sees all ten. The project_access grants below are kept for when per-project access
+-- comes back; today they change nothing:
 --   Demo: Nexus-ProjectManagers  (a003)  ->  samples 01, 02, 03, 04
 --   Demo: Nexus-SiteUsers        (a004)  ->  samples 02, 05
---   Demo: Nexus-Viewers          (a005)  ->  none (a user with no project sees nothing)
+--   Demo: Nexus-Viewers          (a005)  ->  no grant (sees all ten through all_projects)
 -- Sample 10 has no code, type or district on purpose: the UI must show "—" for missing data.
 -- Safe to run again.
 -- =====================================================================
