@@ -12,6 +12,10 @@
       "types": "./vitest/index.d.ts",
       "default": "./vitest/index.js"
     },
+    "./hard-rules/roles-grants": {
+      "types": "./hard-rules/roles-grants.d.ts",
+      "default": "./hard-rules/roles-grants.js"
+    },
     "./tsconfig/*": "./tsconfig/*"
   },
   "scripts": {
