@@ -18,6 +18,7 @@ import {
   syntheticAutodeskEnv,
   syntheticPrivateKey,
 } from './helpers/fake-model-host.js';
+import { MAX_REPLICAS_WITHOUT_SHARED_COUNT } from '../src/modules/bim/autodesk/viewer-token-choices.js';
 
 /**
  * P2-38: the model host, against a fake Autodesk. What Nexus asks for, how often, and what leaves this folder when
@@ -193,6 +194,9 @@ describe('the model host: the viewer token of a model version (P2-38)', () => {
 
   it('the API share is divided by API_MAX_REPLICAS, so N replicas together keep to it (Q780)', () => {
     expect(API_EXCHANGE_BUDGET_SHARE).toBe(0.5);
+    // Autodesk's 10 exchanges a minute for the application: the start-up refusal of config/env.ts (Q780) allows a
+    // one-file choice on at most this many replicas, each with at least 1 a minute.
+    expect(MAX_REPLICAS_WITHOUT_SHARED_COUNT).toBe(Math.floor(10 * API_EXCHANGE_BUDGET_SHARE));
     expect(apiExchangeBudgetShare(undefined)).toBe(0.5);
     expect(apiExchangeBudgetShare(1)).toBe(0.5);
     expect(apiExchangeBudgetShare(2)).toBe(0.25);

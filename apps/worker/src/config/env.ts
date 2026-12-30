@@ -7,8 +7,7 @@ import {
   type DatabaseAuth,
 } from '@nexus/db';
 import { AUTODESK_ENV } from '@nexus/connectors-autodesk-forma';
-import { logLevelEnvSchema, type LogLevel } from '@nexus/shared';
-import { inspect } from 'node:util';
+import { hideSecretValues, logLevelEnvSchema, REDACTED, type LogLevel } from '@nexus/shared';
 import { z } from 'zod';
 
 /**
@@ -125,33 +124,18 @@ export const AUTODESK_SECRET_ENV_NAMES: readonly string[] = [
   AUTODESK_ENV.privateKey,
 ];
 
-/** What a logged config shows in place of a secret. */
-export const REDACTED = '[redacted]';
+/** What a logged config shows in place of a secret (the shared redactor's word). */
+export { REDACTED };
 
 /**
  * The five variables, readable by name (`env.AUTODESK_CLIENT_SECRET`, as the connector's factory reads them), but a
- * logged config never prints the two secrets (P2-SEC, like the private fields of `AutodeskSignInClient`): they are
- * not enumerable getters over a closure, so `JSON.stringify`, `util.inspect`, `console.log`, `Object.keys` and a
- * spread (`{ ...env }`) leave them out, and `toJSON` and `util.inspect.custom` show `[redacted]` in their place.
- * The three ids are not secrets and stay plain values.
+ * logged config never prints the two secrets (P2-SEC, Q795; like the private fields of `AutodeskSignInClient`):
+ * `hideSecretValues` of `@nexus/shared`, the same redactor the API uses for its `config.autodesk.env`.
  */
 function redactedAutodeskEnv(env: NodeJS.ProcessEnv): Readonly<Record<string, string>> {
-  const out: Record<string, string> = {};
-  const shown: Record<string, string> = {};
-  for (const name of AUTODESK_ENV_NAMES) {
-    const value = env[name]!;
-    if (AUTODESK_SECRET_ENV_NAMES.includes(name)) {
-      Object.defineProperty(out, name, { get: () => value, enumerable: false });
-      shown[name] = REDACTED;
-    } else {
-      out[name] = value;
-      shown[name] = value;
-    }
-  }
-  const view = (): Record<string, string> => ({ ...shown });
-  Object.defineProperty(out, 'toJSON', { value: view, enumerable: false });
-  Object.defineProperty(out, inspect.custom, { value: view, enumerable: false });
-  return Object.freeze(out);
+  const values: Record<string, string> = {};
+  for (const name of AUTODESK_ENV_NAMES) values[name] = env[name]!;
+  return hideSecretValues<string>(values, AUTODESK_SECRET_ENV_NAMES);
 }
 
 export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {

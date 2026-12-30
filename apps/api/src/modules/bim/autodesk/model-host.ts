@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import {
+  AUTODESK_ENV,
   AutodeskConfigError,
   AutodeskRequestError,
   AutodeskScopeError,
@@ -209,7 +210,11 @@ export function createModelHost(
       error instanceof AutodeskConfigError ? error.problems.join(', ') : 'unexpected error';
     // Error level when some variable is set (a half-made account), and outside local development whatever is set
     // (Q711): there, model access is meant to work. On a developer's machine with nothing set it is a plain line.
-    const set = Object.values(config.env).some((value) => value !== undefined && value !== '');
+    // By name: the secrets of config.env are not enumerable (Q795), so Object.values would not see them.
+    const set = Object.values(AUTODESK_ENV).some((name) => {
+      const value = config.env[name];
+      return value !== undefined && value !== '';
+    });
     const line = `Autodesk is not configured (${problems}): model access answers 503`;
     if (set || config.appEnv !== 'local') logger.error(line);
     else logger.log(line);
