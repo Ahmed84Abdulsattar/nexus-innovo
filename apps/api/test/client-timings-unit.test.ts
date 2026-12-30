@@ -22,7 +22,7 @@ import {
   LogClientTimingsSink,
   metricLine,
 } from '../src/modules/client-timings/client-timings.sink.js';
-import { alertHits, alertQueries, parseAlerts, readAlertsBicep } from './helpers/alert-texts.js';
+import { alertHits, blankStrings, parseAlerts, readAlertsBicep } from './helpers/alert-texts.js';
 
 /**
  * P2-36a review L3: the cap of the whole process on the timing lines. The per-user limit (10 calls of 20 marks a
@@ -165,20 +165,21 @@ describe('the texts and patterns of the log alerts (alerts.bicep)', () => {
     expect(alerts.patterns.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('parses every Log operator of the queries, and each is a form it handles (L-a)', () => {
-    // Counted here on their own, with the pattern of the review: every `Log <word>` of the KQL.
-    const kql = alertQueries(bicep).join('\n');
-    const operators = [...kql.matchAll(/\bLog\s+(!?\w+)/g)].map((m) => m[1]);
-    expect(operators.length).toBeGreaterThan(0);
-    expect([...new Set(operators)].sort()).toEqual(['contains', 'matches']);
-    const containsCount = operators.filter((o) => o === 'contains').length;
-    const matchesCount = operators.filter((o) => o === 'matches').length;
-    const codes = alerts.texts.length - containsCount;
-    expect(codes).toBeGreaterThan(0);
-    expect(alerts.patterns).toHaveLength(matchesCount);
-    expect(alerts.operators).toEqual(operators);
-    // The comments of the file are not queries: "Log Analytics" and "Log rules" are not operators.
-    expect([...bicep.matchAll(/\bLog\s+(!?\w+)/g)].length).toBeGreaterThan(operators.length);
+  it('accounts for every Log of the queries: a parsed search, or an extract after one (L-a, L1)', () => {
+    // Counted here on their own: every `Log` token outside a string, and every `extract(@"…", N, Log)`.
+    const tokens = alerts.queries.flatMap((q) => [...blankStrings(q).matchAll(/\bLog\b/g)]);
+    const extracts = alerts.queries.flatMap((q) => [
+      ...blankStrings(q).matchAll(/extract\(\s*@(["'])_*\1\s*,\s*\d+\s*,\s*Log\s*\)/g),
+    ]);
+    expect(extracts.length).toBeGreaterThan(0);
+    expect(alerts.operators.length + extracts.length).toBe(tokens.length);
+    expect([...new Set(alerts.operators)].sort()).toEqual(['contains', 'matches']);
+    const containsCount = alerts.operators.filter((o) => o === 'contains').length;
+    expect(alerts.patterns).toHaveLength(alerts.operators.length - containsCount);
+    // The codes of `Code in (…)` are texts too.
+    expect(alerts.texts.length - containsCount).toBeGreaterThan(0);
+    // The comments of the file are not queries: "Log Analytics" and "Log rules" are not read.
+    expect([...bicep.matchAll(/\bLog\b/g)].length).toBeGreaterThan(tokens.length);
   });
 
   it.each([
@@ -191,6 +192,15 @@ describe('the texts and patterns of the log alerts (alerts.bicep)', () => {
     ['a backslash escape', `| where Log contains "a\\"b"`],
     ['a verbatim contains', `| where Log contains @"x"`],
     ['a pattern not verbatim', `| where Log matches regex "x+"`],
+    ['in', `| where Log in ("x")`],
+    ['tolower(Log) contains', `| where tolower(Log) contains "x"`],
+    ['indexof(Log, …)', `| where indexof(Log, "x") >= 0`],
+    ['parse_json(Log).x ==', `| where parse_json(Log).x == "y"`],
+    ['| search', `| search "x"`],
+    ['find', `find "x"`],
+    ['a * column', `| where * contains "x"`],
+    ['an extract before any search', `| extend C = extract(@"(x)", 1, Log)`],
+    ['an extract not verbatim', `| where Log contains "a"\n| extend C = extract("(x)", 1, Log)`],
   ])('refuses %s', (_name, line) => {
     const rule = `query: '''\nContainerAppConsoleLogs\n${line}\n| summarize Hits = count()\n'''`;
     expect(() => parseAlerts(rule)).toThrow(/alerts\.bicep/);
@@ -208,6 +218,19 @@ describe('the texts and patterns of the log alerts (alerts.bicep)', () => {
     expect(parsed.patterns.map(String)).toEqual([String(/say "hi" \d+/)]);
     expect(parsed.texts).toEqual(['"leader":"true"']);
     expect(alertHits(parsed, 'they say "hi" 42')).toEqual([String(/say "hi" \d+/)]);
+  });
+
+  it('takes an extract after a search, and reads no Log inside a text (L1)', () => {
+    const rule = [
+      "query: '''",
+      '| where Log contains "Log in failed"',
+      `| extend Code = extract(@'"code":"([a-z_]+)"', 1, Log)`,
+      "'''",
+    ].join('\n');
+    const parsed = parseAlerts(rule);
+    expect(parsed.operators).toEqual(['contains']);
+    expect(parsed.texts).toEqual(['Log in failed']);
+    expect(blankStrings(`x "a b" @"c ""d" 'e\\'f'`)).toBe(`x "___" @"_____" '____'`);
   });
 
   it('matches a text in any case, as KQL contains does (Q740)', () => {

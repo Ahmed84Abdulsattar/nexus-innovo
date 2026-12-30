@@ -75,6 +75,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     let annexId: string;
     let shapes: SyntheticModelShapeReader;
     let rooms: SyntheticModelZoneReader;
+    /** One run of the job, as the worker runs it. */
+    let runSync: () => Promise<{ status: string }>;
 
     const rows = async <T extends pg.QueryResultRow>(text: string, params: unknown[] = []) =>
       (await admin.query<T>(text, params)).rows;
@@ -200,28 +202,30 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         sessionRole: 'nexus_worker',
         poolMax: 2,
       });
-      const controller = new AbortController();
-      const outcome = await runBimSourceSync(
-        {
-          db: worker,
-          source: { connector },
-          steps: createBimSourceSyncSteps(connector, {
-            shapeReader: shapes,
-            zoneReader: rooms,
-            shape: { log: () => undefined },
-            zones: { log: () => undefined },
-          }),
-          memory: { budgetRestored: false },
-        },
-        {
-          signal: controller.signal,
-          deadlineAt: Date.now() + 600_000,
-          remainingMs: () => 600_000,
-          timedOut: false,
-          call: async (fn) => fn(controller.signal),
-        },
-      );
-      expect(outcome.status).toBe('ok');
+      runSync = async () => {
+        const controller = new AbortController();
+        return runBimSourceSync(
+          {
+            db: worker,
+            source: { connector },
+            steps: createBimSourceSyncSteps(connector, {
+              shapeReader: shapes,
+              zoneReader: rooms,
+              shape: { log: () => undefined },
+              zones: { log: () => undefined },
+            }),
+            memory: { budgetRestored: false },
+          },
+          {
+            signal: controller.signal,
+            deadlineAt: Date.now() + 600_000,
+            remainingMs: () => 600_000,
+            timedOut: false,
+            call: async (fn) => fn(controller.signal),
+          },
+        );
+      };
+      expect((await runSync()).status).toBe('ok');
 
       t = await createDbApp(
         testDb.adminUrl,
@@ -237,7 +241,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await testDb?.drop();
     });
 
-    it('the readers were asked once per version, never per user (hard rule 4)', () => {
+    it('the readers were asked once per version (hard rule 4: what callers read comes from the stored rows)', () => {
       expect(shapes.calls).toHaveLength(2);
       expect(rooms.calls).toHaveLength(2);
     });
@@ -613,6 +617,19 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         await admin.query(`UPDATE core.project SET retired_at = NULL WHERE id = $1`, [projectId]);
       }
       expect((await t.get(`/v1/projects/${projectId}/buildings`, 'viewer')).statusCode).toBe(200);
+    });
+
+    // The last test: it adds a second run, which the run list and health above count as one.
+    it('P2-26: a second run reads no version again and changes no answer (once per version, hard rule 4)', async () => {
+      const urls = ['buildings', 'zones', 'models'].map((r) => `/v1/projects/${projectId}/${r}`);
+      const before = await Promise.all(
+        urls.map(async (url) => (await t.get(url, 'viewer')).json()),
+      );
+      expect((await runSync()).status).toBe('ok');
+      expect(shapes.calls).toHaveLength(2);
+      expect(rooms.calls).toHaveLength(2);
+      const after = await Promise.all(urls.map(async (url) => (await t.get(url, 'viewer')).json()));
+      expect(after).toEqual(before);
     });
   },
 );

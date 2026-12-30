@@ -9,19 +9,22 @@ import { fileURLToPath } from 'node:url';
  *   - `Log contains "…"` and `Log contains '…'`: a text. KQL `contains` IGNORES CASE, so `alertHits` does too
  *     (P2-26, Q740): a free field of lower-case hex would match a text written in upper case;
  *   - `Log matches regex @"…"`: a pattern, in a KQL verbatim string, where `""` stands for one `"` (P2-26, Nit-2);
+ *   - `extract(@"…", N, Log)` (a verbatim pattern): it reads a part of a line a search above it in the same query
+ *     has already chosen, so it chooses no line itself;
  *   - `Code in ("…", …)`: the codes a rule looks for (each is a text of the line too).
  *
- * ANY OTHER WAY OF SEARCHING `Log` IS REFUSED (P2-26, L-a of the P2-36a review): `has`, `startswith`,
- * `contains_cs`, `!contains`, `==`, `=~`, a `contains` text with a backslash escape or in a verbatim string, a
- * pattern not in `@"…"`. `parseAlerts` counts every `Log <operator>` of the queries and throws unless each one is a
- * form above and the parsed texts and patterns add up to that count, so a new rule can never search for a text the
- * client timing checks do not know.
+ * IT FAILS CLOSED (P2-26, L-a of the P2-36a review and L1 of the P2-26 review). Every `Log` token of the queries,
+ * outside a string, must be one of the three forms above, or `parseAlerts` throws. So `has`, `startswith`,
+ * `contains_cs`, `!contains`, `==`, `=~`, `in`, `tolower(Log) contains`, `indexof(Log, …)`, `parse_json(Log).x`, a
+ * `contains` text with a backslash escape or in a verbatim string, a pattern not in `@"…"` and an `extract` before
+ * any search are all refused. So are the `search` and `find` operators and a `*` column (they search `Log` without
+ * naming it). A new rule can therefore never search for a text the client timing checks do not know.
  */
 
 export interface AlertSearches {
   /** The KQL of each rule, comment lines left out. */
   queries: string[];
-  /** Every `Log <word>` of the queries: the operator word, `!` included. */
+  /** The operator of every search of `Log` parsed, in order: `contains` or `matches`. */
   operators: string[];
   /** The texts of `Log contains`, then the codes of `Code in (…)`. */
   texts: string[];
@@ -50,33 +53,93 @@ export function alertQueries(bicep: string): string[] {
 /** KQL verbatim string: `""` is one `"`. */
 const unverbatim = (body: string): string => body.replace(/""/g, '"');
 
-/** Parses the searches of the alert rules, and throws on any form of searching `Log` it does not handle. */
+/**
+ * The KQL with the inside of every string literal replaced by `_` (same length, quotes kept), so a word inside a
+ * text (`"Log in failed"`) is never read as KQL. Verbatim strings (`@"…"`, `@'…'`) double their quote to hold one;
+ * other strings escape with a backslash.
+ */
+export function blankStrings(kql: string): string {
+  let out = '';
+  let i = 0;
+  while (i < kql.length) {
+    const c = kql[i] as string;
+    const verbatim = c === '@' && (kql[i + 1] === '"' || kql[i + 1] === "'");
+    if (!verbatim && c !== '"' && c !== "'") {
+      out += c;
+      i++;
+      continue;
+    }
+    const quote = verbatim ? (kql[i + 1] as string) : c;
+    const open = verbatim ? 2 : 1;
+    let j = i + open;
+    for (;;) {
+      if (j >= kql.length || kql[j] === '\n') {
+        throw new Error(`alerts.bicep has a string that does not end: ${kql.slice(i, i + 40)}`);
+      }
+      if (verbatim && kql[j] === quote && kql[j + 1] === quote) j += 2;
+      else if (!verbatim && kql[j] === '\\') j += 2;
+      else if (kql[j] === quote) break;
+      else j++;
+    }
+    out += kql.slice(i, i + open) + '_'.repeat(j - i - open) + quote;
+    i = j + 1;
+  }
+  return out;
+}
+
+/** The KQL operators that search every column, `Log` among them, without naming it. */
+const ALL_COLUMNS = /(^|\|)\s*(search|find)\b|\*\s*(?:!?\w+|[=!~<>]=?|=~|!~)\s*["'@(]/m;
+
+/** Parses the searches of the alert rules, and throws on any use of `Log` it does not handle. */
 export function parseAlerts(bicep: string): AlertSearches {
   const queries = alertQueries(bicep);
+  const operators: string[] = [];
+  const containsTexts: string[] = [];
+  const patterns: RegExp[] = [];
+  const refuse = (what: string): never => {
+    throw new Error(
+      `alerts.bicep searches Log with a form the client timing checks do not parse: ${what}`,
+    );
+  };
+  for (const kql of queries) {
+    const code = blankStrings(kql);
+    const all = ALL_COLUMNS.exec(code);
+    if (all) refuse(kql.slice(all.index, all.index + 40).trim());
+    let searched = false;
+    for (const token of code.matchAll(/\bLog\b/g)) {
+      const at = token.index;
+      const after = code.slice(at);
+      const contains = /^Log\s+contains\s+(["'])/.exec(after);
+      if (contains) {
+        const from = at + contains[0].length;
+        const body = kql.slice(from, from + code.slice(from).indexOf(contains[1] as string));
+        if (body.includes('\\')) refuse(`a contains text with an escape: ${body}`);
+        containsTexts.push(body);
+        operators.push('contains');
+        searched = true;
+        continue;
+      }
+      const matches = /^Log\s+matches\s+regex\s+@"/.exec(after);
+      if (matches) {
+        const from = at + matches[0].length;
+        let to = from;
+        while (code[to] === '_') to++;
+        patterns.push(new RegExp(unverbatim(kql.slice(from, to))));
+        operators.push('matches');
+        searched = true;
+        continue;
+      }
+      const extract = /extract\(\s*@(["'])_*\1\s*,\s*\d+\s*,\s*$/.test(code.slice(0, at));
+      if (extract && /^Log\s*\)/.test(after) && searched) continue;
+      refuse(
+        kql
+          .slice(Math.max(0, at - 20), at + 30)
+          .replace(/\s+/g, ' ')
+          .trim(),
+      );
+    }
+  }
   const kql = queries.join('\n');
-  const operators = [...kql.matchAll(/\bLog\s+(!?\w+)/g)].map((m) => m[1] as string);
-  // A comparison has no word after `Log`: `Log == "x"`, `Log != "x"`, `Log =~ "x"`, `Log in (…)` is a word.
-  const comparisons = [...kql.matchAll(/\bLog\s*(?:[=!~<>]=?|=~|!~)/g)].map((m) => m[0]);
-  const unknown = operators.filter((o) => o !== 'contains' && o !== 'matches');
-  if (unknown.length > 0 || comparisons.length > 0) {
-    throw new Error(
-      `alerts.bicep searches Log with a form the client timing checks do not parse: ${[...unknown, ...comparisons].join(', ')}`,
-    );
-  }
-  // A text with no backslash (KQL would unescape one) in double or single quotes.
-  const containsTexts = [...kql.matchAll(/\bLog\s+contains\s+(?:"([^"\\]*)"|'([^'\\]*)')/g)].map(
-    (m) => (m[1] ?? m[2]) as string,
-  );
-  const patterns = [...kql.matchAll(/\bLog\s+matches\s+regex\s+@"((?:[^"]|"")*)"/g)].map(
-    (m) => new RegExp(unverbatim(m[1] as string)),
-  );
-  const parsed = containsTexts.length + patterns.length;
-  if (parsed !== operators.length) {
-    throw new Error(
-      `alerts.bicep has ${operators.length} Log searches and ${parsed} were parsed: a contains text with an escape, ` +
-        'a verbatim contains or a pattern not in @"…" is not handled',
-    );
-  }
   const codes = [...kql.matchAll(/\bCode in \(([^)]*)\)/g)].flatMap((m) =>
     [...(m[1] as string).matchAll(/"([^"]+)"/g)].map((c) => c[1] as string),
   );

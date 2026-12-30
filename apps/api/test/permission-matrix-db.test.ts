@@ -713,10 +713,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
     ];
 
     it('P2-26: the list below holds every GET of a project, so a new one is tested for a retired project too', () => {
-      const projectGets = Object.keys(ROUTE_SPECS).filter((k) =>
-        /^GET \/projects\/:projectId(\/[a-z/-]+)?$/.test(k),
+      // Every GET under the project, whatever its segments (camelCase, digits, parameters: review L3).
+      const underProject = (k: string): boolean => /^GET \/projects\/:projectId(?:\/|$)/.test(k);
+      const projectGets = Object.keys(ROUTE_SPECS).filter(underProject);
+      // A GET with a parameter after the project (`…/models/:modelId`) needs a sample id the URL below cannot make:
+      // none exists today, and a new one fails here until this test is given one.
+      const parameterised = projectGets.filter(
+        (k) => k.indexOf('/:', 'GET /projects/:projectId'.length) !== -1,
       );
+      expect(parameterised, 'give this test a sample id for these').toEqual([]);
       expect([...projectGets].sort()).toEqual([...RETIRED_GETS].sort());
+      // The filter sees what it is for.
+      expect(underProject('GET /projects/:projectId/floorPlans')).toBe(true);
+      expect(underProject('GET /projects/:projectId/models/:modelId/v2')).toBe(true);
+      expect(underProject('GET /projects/:projectIdX')).toBe(false);
     });
 
     it.each(RETIRED_GETS)(

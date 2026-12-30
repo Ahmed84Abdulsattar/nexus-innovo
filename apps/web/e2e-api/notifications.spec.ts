@@ -193,18 +193,18 @@ async function checkPage(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
-  // Every button, link and select in the main area is at least 44 px high. Asked again for a moment (as in
-  // e2e-nav/notifications.spec.ts): a button React takes away while it is measured is 0 px high (P2-26, Q741).
-  await expect(async () => {
-    const small = await page
-      .locator('main button:visible, main a:visible, main select:visible')
-      .evaluateAll((elements) =>
-        elements
-          .map((el) => ({ text: el.textContent?.trim(), h: el.getBoundingClientRect().height }))
-          .filter((e) => e.h < 44),
-      );
-    expect(small).toEqual([]);
-  }).toPass({ timeout: 5000 });
+  // Every button, link and select in the main area is at least 44 px high. Only the elements still in the page are
+  // measured: one React took away after the locator found it is 0 px high and no longer shown (P2-26, Q741). A
+  // failure names the element by its HTML.
+  const small = await page
+    .locator('main button:visible, main a:visible, main select:visible')
+    .evaluateAll((elements) =>
+      elements
+        .filter((el) => el.isConnected)
+        .map((el) => ({ html: el.outerHTML.slice(0, 200), h: el.getBoundingClientRect().height }))
+        .filter((e) => e.h < 44),
+    );
+  expect(small).toEqual([]);
   const axe = await new AxeBuilder({ page }).include('main').analyze();
   expect(axe.violations.map((v) => v.id)).toEqual([]);
 }
@@ -240,6 +240,10 @@ for (const viewport of [
       // A click, then the URL: the box is controlled by the URL, so it changes only after the navigation.
       await page.getByRole('checkbox', { name: 'Unread only' }).click();
       await expect(page).toHaveURL(/\/notifications\?range=30d$/);
+      // 30 days is not the default, so there is a filter to clear: the wait for it to go below means something.
+      await expect(
+        page.getByRole('main').getByRole('button', { name: 'Clear filters' }),
+      ).toBeVisible();
       await page.getByRole('combobox', { name: 'Time' }).selectOption('7d');
       await expect(page).toHaveURL(/\/notifications$/);
       // The URL changes first; the page renders the default view a moment later (P2-26, Q741: the 44 px check of
