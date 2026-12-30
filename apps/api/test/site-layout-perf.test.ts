@@ -68,6 +68,13 @@ const MAX_ANSWER_BYTES = 300_000;
 const MAX_WORST_ANSWER_BYTES = 600_000;
 /** 8 kB pages one statement may touch. The 800 levels of one project fill about 16; a table scan reads over 3,000. */
 const MAX_BUFFERS = 300;
+/**
+ * The plan-link statement's own budget (P2-50b, Q677): at most one page per floor it answers for, plus 100, so 900 at
+ * this fixture (800 floors). It reads by index the current version of each model, its file and the file's live
+ * links, views and versions; measured 504 pages on 2026-12-30, with no whole-table scan.
+ */
+const planLinkMaxBuffers = (floors: number): number => floors + 100;
+const isPlanLinkStatement = (text: string): boolean => /floor_plan/.test(text);
 
 /**
  * The floors of each building with a plan link (P2-50b review L4): 2 of 40, so the 251 projects hold 10,040 live
@@ -335,7 +342,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         report.push(`EXPLAIN, ${name}:\n  ${plan.join('\n  ')}`);
         const buffers = sharedBuffers(plan);
         expect(buffers, `${name}: the plan has a Buffers line`).not.toBeNull();
-        expect(buffers, `${name}: pages read`).toBeLessThan(MAX_BUFFERS);
+        const budget = isPlanLinkStatement(statement.text)
+          ? planLinkMaxBuffers(BUILDINGS * LEVELS)
+          : MAX_BUFFERS;
+        expect(buffers, `${name}: pages read`).toBeLessThan(budget);
         expect(repeatedSeqScans(plan), `${name}: no table is scanned once per row`).toEqual([]);
         // The plan links (P2-50b review L4): the catalogue behind the API's two views is read by index, never by a
         // scan of a whole table (10,040 links, 20,080 views, 15,060 versions, 5,020 files).
