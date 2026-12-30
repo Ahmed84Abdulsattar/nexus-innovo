@@ -589,3 +589,86 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read state (Pos
     });
   });
 });
+
+/**
+ * P2-EVENTS-READ review Low 1: the exact edges of the two conditions `event-scope.ts` rewrote (docs/06 section 6,
+ * "Weak shape 3"), on a fresh database so nothing else is unread: a project marker covers `received_at <= read_before`
+ * (`>=` in the NOT EXISTS, never `>`), and the read-row test repeats the window on `r.occurred_at` without losing an
+ * event that lies exactly on `from`.
+ */
+describe.skipIf(testDatabaseAdminUrl === undefined)(
+  'events API, read-state edges (PostgreSQL)',
+  () => {
+    let f: EventsFixture;
+    const user = 'project_manager';
+
+    beforeAll(async () => {
+      f = await createEventsFixture(); // ADR 0024: every signed-in user sees every project
+    }, 180_000);
+    afterAll(async () => {
+      await f?.close();
+    });
+
+    const unreadIds = async (query: string): Promise<{ id: string; read: boolean }[]> => {
+      const res = await f.get(`/v1/events?limit=200&unread=true${query}`, user);
+      expect(res.statusCode, res.body).toBe(200);
+      return eventPageSchema
+        .parse(JSON.parse(res.body))
+        .items.map((i) => ({ id: i.id, read: i.read }));
+    };
+    const count = async (query = ''): Promise<UnreadCount> => {
+      const res = await f.get(`/v1/events/unread-count${query}`, user);
+      expect(res.statusCode, res.body).toBe(200);
+      return unreadCountSchema.parse(JSON.parse(res.body));
+    };
+
+    it('a project marker at T covers an event stored at exactly T, not one stored 1 ms later', async () => {
+      const asset = await f.addAsset({ project: A, name: 'DG edge A' });
+      const t = new Date(f.now.getTime() - 2 * HOUR); // whole milliseconds
+      const at = new Date(f.now.getTime() - 3 * HOUR);
+      const e = await f.addEvent({ at, receivedAt: t, asset, category: 'fault' });
+      const e2 = await f.addEvent({
+        at,
+        receivedAt: new Date(t.getTime() + 1),
+        asset,
+        category: 'fault',
+      });
+      const res = await f.post(
+        '/v1/events/read',
+        { all: true, projectId: A, before: t.toISOString() },
+        user,
+      );
+      expect(res.statusCode, res.body).toBe(200);
+      expect(markEventsReadResponseSchema.parse(JSON.parse(res.body)).readBefore).toBe(
+        t.toISOString().replace('Z', '000Z'),
+      );
+      // Without a project filter no received_at floor applies (other projects have no marker): only the NOT EXISTS.
+      expect(await unreadIds('')).toEqual([{ id: e2.id, read: false }]);
+      expect(await unreadIds(`&projectId=${A}`)).toEqual([{ id: e2.id, read: false }]);
+      const all = await f.get(`/v1/events?limit=200&projectId=${A}`, user);
+      const items = eventPageSchema.parse(JSON.parse(all.body)).items;
+      expect(items.find((i) => i.id === e.id)?.read).toBe(true);
+      expect(items.find((i) => i.id === e2.id)?.read).toBe(false);
+      expect(await count(`?projectId=${A}`)).toEqual({ count: 1, capped: false, windowDays: 30 });
+      expect(await count()).toEqual({ count: 1, capped: false, windowDays: 30 });
+    });
+
+    it('an event read one by one at exactly `from` stays read in a window of 1 ms; an unread one at the same time shows', async () => {
+      const asset = await f.addAsset({ project: B, name: 'DG edge B' });
+      const o = new Date(f.now.getTime() - 5 * HOUR); // whole milliseconds
+      const e = await f.addEvent({ at: o, asset, category: 'fault' });
+      const window = `&from=${o.toISOString()}&to=${new Date(o.getTime() + 1).toISOString()}`;
+      const marked = await f.post(
+        '/v1/events/read',
+        { items: [{ eventId: e.id, occurredAt: e.occurredAt }] },
+        user,
+      );
+      expect(marked.statusCode, marked.body).toBe(200);
+      expect(markEventsReadResponseSchema.parse(JSON.parse(marked.body)).marked).toBe(1);
+      expect(await unreadIds(window)).toEqual([]);
+      // Control: an unread event at the same instant is listed, so the empty list above is the read row, not the window.
+      const e1 = await f.addEvent({ at: o, asset, category: 'fault' });
+      expect(await unreadIds(window)).toEqual([{ id: e1.id, read: false }]);
+    });
+  },
+);

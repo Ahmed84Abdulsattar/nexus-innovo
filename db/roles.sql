@@ -50,7 +50,8 @@ GRANT EXECUTE ON FUNCTION core.asset_project_at(uuid, timestamptz) TO nexus_api,
 GRANT EXECUTE ON FUNCTION telemetry.refresh_rollup_5m(timestamptz, timestamptz, uuid[]),
                           telemetry.refresh_rollup_combine(regclass, regclass, interval, timestamptz, timestamptz, text, uuid[]),
                           core.create_range_partitions(text, text, date, int),
-                          core.drop_partitions_before(text, timestamptz)
+                          core.drop_partitions_before(text, timestamptz),
+                          core.analyze_event_parents()                      -- daily ANALYZE of the events parents (0039, Q734)
   TO nexus_worker;
 
 -- ---------------------------------------------------------------------

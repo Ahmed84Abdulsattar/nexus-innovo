@@ -207,6 +207,18 @@ BEGIN
   END LOOP;
 END $$;
 
+-- ANALYZE of the partitioned parents of the events (migration 0039, Q734). Autovacuum analyses the leaf partitions but
+-- never a partitioned parent, whose statistics the planner reads for a statement on the whole table (the bell's unread
+-- count, docs/06 section 6, "Weak shape 3"). The worker's maintenance job calls it daily; ANALYZE needs the owner on
+-- PostgreSQL 16 and the worker has no privilege on events.event_read, hence SECURITY DEFINER with no argument.
+-- EXECUTE: nexus_worker only (db/roles.sql).
+CREATE FUNCTION core.analyze_event_parents()
+RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  ANALYZE events.event, events.event_read;
+END $$;
+
 -- =====================================================================
 -- CORE
 -- =====================================================================

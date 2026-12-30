@@ -287,7 +287,7 @@ export const partitionMissingWarningSchema = z.object({
 
 export const maintenanceStepFailedWarningSchema = z.object({
   code: z.literal('step_failed'),
-  step: z.enum(['create', 'drop', 'prune_sync_run', 'settings', 'health']),
+  step: z.enum(['create', 'drop', 'prune_sync_run', 'analyze', 'settings', 'health']),
   table: z.string().max(100).optional(),
   /** Error name and SQLSTATE (or a redacted, capped message); never connection details. */
   message: z.string().max(200),
@@ -319,6 +319,11 @@ export const maintenanceDetailsSchema = z.object({
   ),
   /** Rows deleted from integration.sync_run (the newest complete catalogue runs are always kept). */
   syncRunsPruned: z.number().int().min(0),
+  /**
+   * Partitioned parents analysed in this run (`core.analyze_event_parents`, Q734): autovacuum analyses the leaf
+   * partitions, never a parent. Absent on runs written before this field existed, and when the step failed.
+   */
+  analyzed: z.array(z.string().max(100)).optional(),
   warnings: z.array(maintenanceWarningSchema),
 });
 export type MaintenanceDetails = z.infer<typeof maintenanceDetailsSchema>;
