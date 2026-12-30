@@ -163,11 +163,17 @@ function crossesItself(ring: ZoneRing): boolean {
   return false;
 }
 
-function ringOf(value: unknown, outer: boolean, count: { points: number }): ZoneRing {
+/** The points counted so far, and the most the geometry may have. */
+interface PointCount {
+  points: number;
+  readonly max: number;
+}
+
+function ringOf(value: unknown, outer: boolean, count: PointCount): ZoneRing {
   if (!Array.isArray(value)) throw new Refused('bad_coordinates');
   count.points += value.length;
   // Counted before the positions are read, so a huge ring costs nothing.
-  if (count.points > ZONE_BOUNDARY_MAX_POINTS) throw new Refused('too_many_points');
+  if (count.points > count.max) throw new Refused('too_many_points');
   if (value.length < 4) throw new Refused('ring_too_short');
   // After the cut to 7 decimals, points less than about a centimetre apart (a curved wall) can be the same
   // position twice in a row. The second one adds nothing to the shape and is dropped.
@@ -198,9 +204,19 @@ function ringOf(value: unknown, outer: boolean, count: { points: number }): Zone
 const ON_TOLERANCE_DEG = 1e-7;
 const ON_TOLERANCE_RELATIVE = 1e-9;
 
+/**
+ * The length of the side a-b, in degrees. A plain square root: `Math.hypot` is several times slower. The two may
+ * differ by about 1 ulp of the length (P2-48b review), which is negligible against the tolerance below.
+ */
+const lengthOf = (a: ZonePosition, b: ZonePosition): number => {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  return Math.sqrt(dx * dx + dy * dy);
+};
+
 /** Which side of the line a-b the point is on: 1 left, -1 right, 0 within the tolerance of the line. */
 function sideOf(a: ZonePosition, b: ZonePosition, point: ZonePosition): -1 | 0 | 1 {
-  const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const length = lengthOf(a, b);
   // cross = length x the distance from the line.
   const limit = Math.max(ON_TOLERANCE_DEG, ON_TOLERANCE_RELATIVE * length) * length;
   const d = cross(a, b, point);
@@ -210,7 +226,7 @@ function sideOf(a: ZonePosition, b: ZonePosition, point: ZonePosition): -1 | 0 |
 /** Is the point on the side a-b, within the tolerance? */
 function onSide(a: ZonePosition, b: ZonePosition, point: ZonePosition): boolean {
   if (sideOf(a, b, point) !== 0) return false;
-  const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const length = lengthOf(a, b);
   const limit = Math.max(ON_TOLERANCE_DEG, ON_TOLERANCE_RELATIVE * length) * length;
   // How far along the side the point is, times the length: from 0 to length squared.
   const along = (point[0] - a[0]) * (b[0] - a[0]) + (point[1] - a[1]) * (b[1] - a[1]);
@@ -228,9 +244,129 @@ function sidesCross(
   return sideOf(p3, p4, p1) * sideOf(p3, p4, p2) < 0 && sideOf(p1, p2, p3) * sideOf(p1, p2, p4) < 0;
 }
 
+// ---- The bounding-box pre-filter (P2-48b review M1) ----------------------------------------------------------------
+//
+// It only skips work whose answer is already known; it never changes a result (a test compares every check with and
+// without it on random geometry). Why each skip is sound:
+// - a CROSSING (`sidesCross`) needs each side's ends strictly on both sides of the other's line, beyond the
+//   tolerance, so the two sides really meet at a point that lies in both their boxes;
+// - a point ON a side (`onSide`) is within the tolerance t = max(ON_TOLERANCE_DEG, ON_TOLERANCE_RELATIVE x length)
+//   of the side's line and at most t beyond its ends, so within t x sqrt(2) of the side's box in each coordinate.
+//   The length is at most |dx| + |dy|, so a margin of 2 x max(ON_TOLERANCE_DEG, ON_TOLERANCE_RELATIVE x (|dx| + |dy|))
+//   covers it;
+// - a point INSIDE a ring (`placeOf`, even-odd) lies within the ring's box: outside it, no side straddles the
+//   point's latitude, or every crossing is on the same side of it.
+// So rings (or polygons) whose boxes, widened by that margin, do not meet cannot cross, share an area, or have a
+// point of one inside or on the other.
+
+/** A box: west, south, east, north. */
+type Box = readonly [number, number, number, number];
+
+const boxes = new WeakMap<ZoneRing, Box>();
+
+/** The box of a ring, worked out once per ring (rings are not changed after they are read). */
+function boxOf(ring: ZoneRing): Box {
+  let box = boxes.get(ring);
+  if (box === undefined) {
+    let w = Number.POSITIVE_INFINITY;
+    let s = Number.POSITIVE_INFINITY;
+    let e = Number.NEGATIVE_INFINITY;
+    let n = Number.NEGATIVE_INFINITY;
+    for (const [x, y] of ring) {
+      if (x < w) w = x;
+      if (x > e) e = x;
+      if (y < s) s = y;
+      if (y > n) n = y;
+    }
+    box = [w, s, e, n];
+    boxes.set(ring, box);
+  }
+  return box;
+}
+
+function boxOfRings(rings: readonly ZoneRing[]): Box {
+  let [w, s, e, n] = boxOf(rings[0] as ZoneRing);
+  for (const ring of rings.slice(1)) {
+    const [w2, s2, e2, n2] = boxOf(ring);
+    w = Math.min(w, w2);
+    s = Math.min(s, s2);
+    e = Math.max(e, e2);
+    n = Math.max(n, n2);
+  }
+  return [w, s, e, n];
+}
+
+/** The margin for the sides inside boxes `a` and `b`: no side is longer than the sum of their widths and heights. */
+const marginOf = (a: Box, b: Box): number =>
+  2 *
+  Math.max(
+    ON_TOLERANCE_DEG,
+    ON_TOLERANCE_RELATIVE * (a[2] - a[0] + a[3] - a[1] + b[2] - b[0] + b[3] - b[1]),
+  );
+
+/** Do the boxes meet, once widened by `margin`? */
+const boxesMeet = (a: Box, b: Box, margin: number): boolean =>
+  a[0] - margin <= b[2] && b[0] - margin <= a[2] && a[1] - margin <= b[3] && b[1] - margin <= a[3];
+
+/** Off for the equivalence test only (`PolygonGeometryLimits.boxFilter`). Set for the length of one check. */
+let boxFilter = true;
+
+/** Do the two sides' boxes meet, widened by the margin of their own lengths? */
+function sideBoxesMeet(
+  p1: ZonePosition,
+  p2: ZonePosition,
+  p3: ZonePosition,
+  p4: ZonePosition,
+): boolean {
+  const margin =
+    2 *
+    Math.max(
+      ON_TOLERANCE_DEG,
+      ON_TOLERANCE_RELATIVE *
+        (Math.abs(p2[0] - p1[0]) +
+          Math.abs(p2[1] - p1[1]) +
+          Math.abs(p4[0] - p3[0]) +
+          Math.abs(p4[1] - p3[1])),
+    );
+  return (
+    Math.min(p1[0], p2[0]) - margin <= Math.max(p3[0], p4[0]) &&
+    Math.min(p3[0], p4[0]) - margin <= Math.max(p1[0], p2[0]) &&
+    Math.min(p1[1], p2[1]) - margin <= Math.max(p3[1], p4[1]) &&
+    Math.min(p3[1], p4[1]) - margin <= Math.max(p1[1], p2[1])
+  );
+}
+
+/** Can the point be ON the side a-b? Outside the side's box widened by the margin of its length, it cannot. */
+function nearSide(a: ZonePosition, b: ZonePosition, point: ZonePosition): boolean {
+  const margin =
+    2 *
+    Math.max(
+      ON_TOLERANCE_DEG,
+      ON_TOLERANCE_RELATIVE * (Math.abs(b[0] - a[0]) + Math.abs(b[1] - a[1])),
+    );
+  return (
+    point[0] >= Math.min(a[0], b[0]) - margin &&
+    point[0] <= Math.max(a[0], b[0]) + margin &&
+    point[1] >= Math.min(a[1], b[1]) - margin &&
+    point[1] <= Math.max(a[1], b[1]) + margin
+  );
+}
+
 function ringsCross(a: ZoneRing, b: ZoneRing): boolean {
+  if (boxFilter && !boxesMeet(boxOf(a), boxOf(b), marginOf(boxOf(a), boxOf(b)))) return false;
   for (let i = 0; i < a.length - 1; i++) {
     for (let j = 0; j < b.length - 1; j++) {
+      if (
+        boxFilter &&
+        !sideBoxesMeet(
+          a[i] as ZonePosition,
+          a[i + 1] as ZonePosition,
+          b[j] as ZonePosition,
+          b[j + 1] as ZonePosition,
+        )
+      ) {
+        continue;
+      }
       if (
         sidesCross(
           a[i] as ZonePosition,
@@ -252,7 +388,7 @@ function placeOf(point: ZonePosition, ring: ZoneRing): 'inside' | 'on' | 'outsid
   for (let i = 0; i < ring.length - 1; i++) {
     const a = ring[i] as ZonePosition;
     const b = ring[i + 1] as ZonePosition;
-    if (onSide(a, b, point)) return 'on';
+    if ((!boxFilter || nearSide(a, b, point)) && onSide(a, b, point)) return 'on';
     if (a[1] > point[1] !== b[1] > point[1]) {
       const x = a[0] + ((point[1] - a[1]) * (b[0] - a[0])) / (b[1] - a[1]);
       if (x > point[0]) inside = !inside;
@@ -299,6 +435,7 @@ function sameOutline(a: ZoneRing, b: ZoneRing): boolean {
  * how a ring inside the other is found).
  */
 function ringsShareArea(a: ZoneRing, b: ZoneRing): boolean {
+  if (boxFilter && !boxesMeet(boxOf(a), boxOf(b), marginOf(boxOf(a), boxOf(b)))) return false;
   if (ringsCross(a, b) || sameOutline(a, b)) return true;
   return (
     samplesOf(a).some((point) => placeOf(point, b) === 'inside') ||
@@ -324,6 +461,11 @@ function inSolid(point: ZonePosition, polygon: ZoneRing[]): boolean {
  *   on the edge of its polygon's area, so the area is right next to it.
  */
 function polygonsOverlap(a: ZoneRing[], b: ZoneRing[]): boolean {
+  if (boxFilter) {
+    const boxA = boxOfRings(a);
+    const boxB = boxOfRings(b);
+    if (!boxesMeet(boxA, boxB, marginOf(boxA, boxB))) return false;
+  }
   if (sameOutline(a[0] as ZoneRing, b[0] as ZoneRing)) return true;
   for (const ringA of a) {
     for (const ringB of b) if (ringsCross(ringA, ringB)) return true;
@@ -333,7 +475,7 @@ function polygonsOverlap(a: ZoneRing[], b: ZoneRing[]): boolean {
   return reaches(a, b) || reaches(b, a);
 }
 
-function polygonOf(value: unknown, count: { points: number }): ZoneRing[] {
+function polygonOf(value: unknown, count: PointCount): ZoneRing[] {
   if (!Array.isArray(value) || value.length === 0) throw new Refused('bad_coordinates');
   if (value.length > FOOTPRINT_MAX_HOLES + 1) throw new Refused('too_many_parts');
   const rings = value.map((ring, index) => ringOf(ring, index === 0, count));
@@ -353,11 +495,37 @@ function polygonOf(value: unknown, count: { points: number }): ZoneRing[] {
   return rings;
 }
 
+/** The limits of one check: the most positions (over all rings, as given) and the most bytes as stored text. */
+export interface PolygonGeometryLimits {
+  maxPoints: number;
+  maxBytes: number;
+  /**
+   * The bounding-box pre-filter, on unless false. ONLY the test that proves it changes no result turns it off.
+   */
+  boxFilter?: boolean;
+}
+
 /**
  * The boundary to store, or the reason there is none. `value` is what a source gave: anything.
  * The numbers must already be WGS 84 longitude and latitude: this does not convert coordinates.
  */
 export function cleanZoneBoundary(value: unknown): ZoneBoundaryResult {
+  return cleanPolygonGeometry(value, {
+    maxPoints: ZONE_BOUNDARY_MAX_POINTS,
+    maxBytes: ZONE_BOUNDARY_MAX_BYTES,
+  });
+}
+
+/**
+ * THE GEOMETRY CHECKS, shared by a zone's boundary (`cleanZoneBoundary`) and a building's outline
+ * (`cleanBuildingFootprint`, P2-48b): the rules above, with the limits of the caller. Pure.
+ */
+export function cleanPolygonGeometry(
+  value: unknown,
+  limits: PolygonGeometryLimits,
+): ZoneBoundaryResult {
+  const filterBefore = boxFilter;
+  boxFilter = limits.boxFilter !== false;
   try {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
       throw new Refused('not_an_object');
@@ -366,7 +534,7 @@ export function cleanZoneBoundary(value: unknown): ZoneBoundaryResult {
     if (!(ZONE_BOUNDARY_TYPES as readonly unknown[]).includes(type))
       throw new Refused('not_a_polygon');
     if (Object.keys(rest).length > 0) throw new Refused('other_member');
-    const count = { points: 0 };
+    const count: PointCount = { points: 0, max: limits.maxPoints };
     let boundary: CleanZoneBoundary;
     if (type === 'Polygon') {
       boundary = { type: 'Polygon', coordinates: polygonOf(coordinates, count) };
@@ -387,12 +555,21 @@ export function cleanZoneBoundary(value: unknown): ZoneBoundaryResult {
         }
       }
     }
-    // As PostgreSQL writes jsonb as text (a space after each comma and colon), which is what the CHECK measures.
-    const stored = JSON.stringify(boundary).replace(/,/g, ', ').replace(/:/g, ': ');
-    if (stored.length > ZONE_BOUNDARY_MAX_BYTES) throw new Refused('too_large');
+    if (storedTextLength(boundary) > limits.maxBytes) throw new Refused('too_large');
     return { ok: true, boundary };
   } catch (error) {
     if (error instanceof Refused) return { ok: false, reason: error.reason };
     throw error;
+  } finally {
+    boxFilter = filterBefore;
   }
+}
+
+/**
+ * The length of a geometry as PostgreSQL writes jsonb as text (a space after each comma and colon), which is what
+ * the CHECKs of the database measure (`zone_boundary_chk`, `building_footprint_chk`). Numbers and the two member
+ * names only, so every character is one byte.
+ */
+export function storedTextLength(geometry: CleanZoneBoundary): number {
+  return JSON.stringify(geometry).replace(/,/g, ', ').replace(/:/g, ': ').length;
 }

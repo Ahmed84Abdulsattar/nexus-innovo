@@ -28,7 +28,9 @@
 --                                  text. The database checks only that it is an object of one of the two types; the
 --                                  worker checks the geometry before it writes. The 64 KB are measured on the text
 --                                  form that PostgreSQL stores (footprint::text), so the worker measures that form
---                                  and simplifies the outline until it fits; it never fails on the size.
+--                                  and simplifies the outline until it fits; it never fails on the size. (P2-48b:
+--                                  at most 500 positions in all; refused only as cannot_simplify, stored as
+--                                  geometry_invalid, when the simplification cannot keep it sound.)
 --       - footprint_source         'model', the only source (ADR 0026). NULL exactly when the footprint is NULL.
 --       - footprint_kind           'outline' (the building's real outline) or 'bounding_box' (the model's box). NULL
 --                                  exactly when the footprint is NULL.
