@@ -623,12 +623,12 @@ test('a lock file held open by another program (EPERM, EBUSY, EACCES) is a clear
     for (const code of ['EPERM', 'EBUSY', 'EACCES']) {
       // On the open of a new lock.
       assert.deepEqual(refusalsOf(() => acquireLock('start', { file, open: failWith(code) })), [
-        `.demo/lock is in use by another program (${code}); try again in a moment`,
+        `.demo/lock is in use by another program (${code}); try again in a moment, or check that .demo is writable by you`,
       ]);
       // On the rename of a stale one.
       writeFileSync(file, JSON.stringify({ pid: 999999, script: 'reset', at: 'then' }));
       const lines = refusalsOf(() => acquireLock('start', { file, alive: () => false, rename: failWith(code) }));
-      assert.deepEqual(lines, [`.demo/lock is in use by another program (${code}); try again in a moment`]);
+      assert.deepEqual(lines, [`.demo/lock is in use by another program (${code}); try again in a moment, or check that .demo is writable by you`]);
       rmSync(file, { force: true });
     }
     // Any other error is not hidden.
