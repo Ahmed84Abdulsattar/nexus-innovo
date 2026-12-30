@@ -154,6 +154,7 @@ jobs:
               name: rest,
               task: test,
               filter: '--filter=!@nexus/web --filter=!@nexus/db --filter=!@nexus/api',
+              timing: true,
             }
     # The same throw-away PostgreSQL as the ci job (trust: it lives for one job only).
     services:
@@ -182,7 +183,7 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Tests (${{ matrix.part.name }})
+      - name: Tests (${{ matrix.part.name }}), the packages of this part at once
         env:
           TEST_TASK: ${{ matrix.part.task }}
           TEST_FILTER: ${{ matrix.part.filter }}
@@ -195,6 +196,13 @@ jobs:
         run: |
           read -r -a filters <<< "$TEST_FILTER"
           pnpm turbo run "$TEST_TASK" "${filters[@]}"
+      # P2-TIMING: the timing tests (`**/*.timing.test.ts`, today the 1 s bound of the geometry checks of @nexus/shared,
+      # min of 5 runs), after the parallel tests, alone on the runner: in the step above, with every package of the
+      # part at once, all 5 runs took 1.2 to 1.5 s. One package at a time (`--concurrency=1`), and each package's
+      # script runs vitest with --maxWorkers=1 --no-file-parallelism. `pnpm test` runs the same after `test`.
+      - name: Timing tests, alone, after the parallel tests
+        if: matrix.part.timing
+        run: pnpm turbo run test:timing --concurrency=1
 
   # P2-36a: `pnpm perf:check`, the gate of the loading measurement (docs/14 "Loading performance"; `06` section 8.3,
   # trimmed by ADR 0026, Q713). The first view of a made-up large site (20 buildings x 40 levels, 50 rooms a level,
