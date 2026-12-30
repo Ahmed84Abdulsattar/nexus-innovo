@@ -14,7 +14,18 @@
 //   - the environment of each child: built from an allow-list, so nothing the scripts did not choose reaches it.
 // Nothing here prints a value of an environment variable: messages name variables only.
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import {
+  closeSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { connect, createServer } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -126,7 +137,8 @@ const isLocalHost = (host) => host.startsWith('/') || LOCAL_HOSTS.includes(host.
 /**
  * Why a database address in the environment may not stay set during a demo, or undefined when it may. Only a
  * `postgres://` address without a password, whose hosts (the address's own and any `?host=`) are all on this
- * machine, may stay. A libpq `key=value` string is not read at all: it is refused as "not a database address".
+ * machine, may stay. A libpq `key=value` string is not read at all: it is refused as "not a database address", and so
+ * is an address with a broken %-escape. An address with `hostaddr` or `service` is refused too.
  */
 export function hasPasswordOrRemoteHost(value) {
   let url;
@@ -136,10 +148,21 @@ export function hasPasswordOrRemoteHost(value) {
     return 'is not a database address';
   }
   if (!/^postgres(ql)?:$/.test(url.protocol)) return 'is not a database address';
-  if (url.password !== '' || url.searchParams.has('password')) return 'holds a password';
-  const hosts = [url.hostname, ...url.searchParams.getAll('host').flatMap((h) => h.split(','))]
-    .map((h) => decodeURIComponent(h).trim())
-    .filter((h) => h !== '');
+  const keys = [...url.searchParams.keys()].map((k) => k.toLowerCase());
+  if (url.password !== '' || keys.includes('password')) return 'holds a password';
+  // `hostaddr` connects to an IP address whatever the host says, and `service` takes the address from a
+  // pg_service.conf file: neither can be checked here, so neither may stay set.
+  if (keys.includes('hostaddr')) return 'names a database by hostaddr, which the demo cannot check';
+  if (keys.includes('service')) return 'names a database by service, which the demo cannot check';
+  let hosts;
+  try {
+    hosts = [url.hostname, ...url.searchParams.getAll('host').flatMap((h) => h.split(','))]
+      .map((h) => decodeURIComponent(h).trim())
+      .filter((h) => h !== '');
+  } catch {
+    // A broken %-escape (URIError): not an address the demo can read.
+    return 'is not a database address';
+  }
   if (hosts.some((h) => !isLocalHost(h))) return 'names a database that is not on this machine';
   return undefined;
 }
@@ -559,19 +582,24 @@ export function windowsDescendants(pid, { run = spawnSync } = {}) {
 
 /**
  * Stops one process the demo started, and its children. Call it only for a process that processOwnership says is
- * 'ours'. Returns true when the process is gone afterwards.
+ * 'ours'. Returns `{ stopped, survivors }`: `stopped` is true when the process is gone afterwards, `survivors` the
+ * pids of listed child processes that still run after the wait (Windows; empty elsewhere).
  *   - Windows: the children are listed first (windowsDescendants), then the process and each child are stopped by
- *     their own pid (`taskkill /pid N /F`, never `/T`, which would follow parent pids the system has reused).
+ *     their own pid (`taskkill /pid N /F`, never `/T`, which would follow parent pids the system has reused), and
+ *     the wait (up to 10 s) is for the process and every listed child.
  *   - POSIX: start made the process the leader of its own group (detached), and a group id is not reused while any
  *     member lives, so the group signal reaches what it started (Vite, esbuild) and nothing else.
+ * `run` and `alive` are for the tests.
  */
-export async function stopProcess(entry, { run = spawnSync } = {}) {
-  if (process.platform === 'win32') {
-    const children = windowsDescendants(entry.pid, { run });
-    if (children === null) {
+export async function stopProcess(entry, { run = spawnSync, alive = isAlive, platform = process.platform } = {}) {
+  let children = [];
+  if (platform === 'win32') {
+    const listed = windowsDescendants(entry.pid, { run });
+    if (listed === null) {
       console.warn(`[demo] could not list the child processes of pid ${entry.pid}; stopping it alone`);
     }
-    for (const pid of [entry.pid, ...(children ?? [])]) {
+    children = listed ?? [];
+    for (const pid of [entry.pid, ...children]) {
       run('taskkill', ['/pid', String(pid), '/F'], { stdio: 'ignore', windowsHide: true, timeout: PROCESS_QUERY_TIMEOUT_MS });
     }
   } else {
@@ -580,15 +608,16 @@ export async function stopProcess(entry, { run = spawnSync } = {}) {
     } catch {
       /* already gone */
     }
-    for (let i = 0; i < 40 && isAlive(entry.pid); i += 1) await sleep(250);
+    for (let i = 0; i < 40 && alive(entry.pid); i += 1) await sleep(250);
     try {
       process.kill(-entry.pid, 'SIGKILL');
     } catch {
       /* stopped */
     }
   }
-  for (let i = 0; i < 40 && isAlive(entry.pid); i += 1) await sleep(250);
-  return !isAlive(entry.pid);
+  const waitFor = [entry.pid, ...children];
+  for (let i = 0; i < 40 && waitFor.some((pid) => alive(pid)); i += 1) await sleep(250);
+  return { stopped: !alive(entry.pid), survivors: children.filter((pid) => alive(pid)) };
 }
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -631,6 +660,9 @@ export function assertNothingRecordedRuns(state, deps) {
 export async function stopRecorded(state, { ownership = processOwnership, stop = stopProcess } = {}) {
   const lines = [];
   let keep = false;
+  // A child that outlived its stopped parent: exit 1, but the state file goes (the parent is gone, so a later stop
+  // could not find the child through it; the message names its pid).
+  let failed = false;
   for (const entry of [...(state?.processes ?? [])].reverse()) {
     const now = ownership(entry);
     if (now === 'gone') {
@@ -643,14 +675,27 @@ export async function stopRecorded(state, { ownership = processOwnership, stop =
         `${entry.name}: could not verify pid ${entry.pid}; left alone, and .demo/state.json is kept. ` +
           'See the runbook, "Troubleshooting".',
       );
-    } else if (await stop(entry)) {
-      lines.push(`${entry.name}: stopped (pid ${entry.pid}).`);
     } else {
+      const result = await stop(entry);
+      // A stop function of a test may answer a plain true or false.
+      const { stopped, survivors = [] } = typeof result === 'boolean' ? { stopped: result } : result;
+      if (stopped && survivors.length === 0) {
+        lines.push(`${entry.name}: stopped (pid ${entry.pid}).`);
+        continue;
+      }
+      if (stopped) {
+        failed = true;
+        lines.push(
+          `${entry.name}: stopped (pid ${entry.pid}), but its child process${survivors.length > 1 ? 'es' : ''} ` +
+            `${survivors.join(', ')} still run${survivors.length > 1 ? '' : 's'}. See the runbook, "Troubleshooting".`,
+        );
+        continue;
+      }
       keep = true;
       lines.push(`${entry.name}: pid ${entry.pid} did not stop. See the runbook, "Troubleshooting".`);
     }
   }
-  return { lines, exitCode: keep ? 1 : 0, keepState: keep };
+  return { lines, exitCode: keep || failed ? 1 : 0, keepState: keep };
 }
 
 // ---- The state file -------------------------------------------------------------------------------------
@@ -721,14 +766,46 @@ export function clearState(file = STATE_FILE) {
 // ---- The lock -------------------------------------------------------------------------------------------
 
 /**
- * Takes .demo/lock for start or reset, so two of them never run at the same time. The lock holds the pid of its
- * holder. A lock whose holder no longer runs is stale and is taken over; one whose holder runs is refused. The lock
- * is removed when this process exits (normally, by process.exit or after an error). Returns the release function.
- * `file` and `alive` are for the tests.
+ * True when a command line is one of the two scripts that take the lock (`scripts/demo/start.mjs` or
+ * `scripts/demo/reset.mjs`, with either kind of slash, quoted or not, or the bare file name when run from that
+ * folder). Matching too much only refuses more often; it never lets a second script in.
  */
-export function acquireLock(script, { file = LOCK_FILE, alive = isAlive } = {}) {
+export function isLockScript(commandLine) {
+  return /(?:^|[\s"'/])(?:start|reset)\.mjs(?=$|[\s"'])/.test(commandLine.replaceAll('\\', '/'));
+}
+
+/** The lock's text, or undefined when there is no lock file. */
+function readLockText(file) {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+/**
+ * Takes .demo/lock for start or reset, so two of them never run at the same time. The lock holds the pid of its
+ * holder, the script and the time. It is removed when this process exits (normally, by process.exit or after an
+ * error). Returns the release function. What a lock already there means:
+ *   - its pid is alive and its command line is start.mjs or reset.mjs: held, refused;
+ *   - its pid is alive but its command line cannot be read (commandLineOf answers null): refused, as for an unknown
+ *     pid of the state file;
+ *   - its pid is dead, or alive as another program (the pid was reused): stale, taken over;
+ *   - it names no pid: refused, with "delete .demo/lock".
+ * A stale lock is taken over by renaming it to a name of this process's own (an atomic step: of two scripts that
+ * both found it stale, only one rename succeeds), then reading the renamed file again: if it is not the lock that
+ * was judged stale (another script took the lock over in between and wrote its own), that lock is put back and this
+ * script refuses. `file`, `alive`, `readCommandLine` and `beforeTakeover` are for the tests.
+ */
+export function acquireLock(
+  script,
+  { file = LOCK_FILE, alive = isAlive, readCommandLine = commandLineOf, beforeTakeover = () => {} } = {},
+) {
   mkdirSync(dirname(file), { recursive: true });
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  const raced = () =>
+    new DemoRefusal(['another demo:start or demo:reset took .demo/lock at the same time; try again']);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const fd = openSync(file, 'wx');
       try {
@@ -748,9 +825,11 @@ export function acquireLock(script, { file = LOCK_FILE, alive = isAlive } = {}) 
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
     }
+    const seen = readLockText(file);
+    if (seen === undefined) continue; // Its holder removed it just now: try again.
     let holder;
     try {
-      holder = JSON.parse(readFileSync(file, 'utf8'));
+      holder = JSON.parse(seen);
     } catch {
       holder = undefined;
     }
@@ -761,14 +840,43 @@ export function acquireLock(script, { file = LOCK_FILE, alive = isAlive } = {}) 
       ]);
     }
     if (alive(pid)) {
-      throw new DemoRefusal([
-        `another demo:${typeof holder.script === 'string' ? holder.script : 'start or reset'} runs (pid ${pid}); wait for it to end`,
-      ]);
+      const line = readCommandLine(pid);
+      if (line === null) {
+        throw new DemoRefusal([
+          `.demo/lock is held by pid ${pid}, which is alive but could not be verified; if no demo:start or ` +
+            'demo:reset runs, delete .demo/lock (see the runbook, "Troubleshooting")',
+        ]);
+      }
+      if (isLockScript(line)) {
+        throw new DemoRefusal([
+          `another demo:${typeof holder.script === 'string' ? holder.script : 'start or reset'} runs (pid ${pid}); wait for it to end`,
+        ]);
+      }
+      // Alive as another program: the holder ended and its pid was given to something else. Stale.
     }
-    // Stale: its holder ended without removing it. Taken over once; a second clash means another script won.
-    rmSync(file, { force: true });
+    beforeTakeover();
+    const aside = `${file}.stale-${process.pid}-${randomBytes(4).toString('hex')}`;
+    try {
+      renameSync(file, aside);
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue; // Another script took it over (or its holder removed it) first.
+      throw error;
+    }
+    const taken = readFileSync(aside, 'utf8');
+    if (taken === seen) {
+      rmSync(aside, { force: true });
+      continue; // The stale lock is gone: take a new one with 'wx'.
+    }
+    // Not the lock judged stale: another script took the lock over in between. Put its lock back and refuse.
+    try {
+      linkSync(aside, file);
+    } catch {
+      /* a third script holds the lock now; the one set aside is no longer the lock */
+    }
+    rmSync(aside, { force: true });
+    throw raced();
   }
-  throw new DemoRefusal(['another demo:start or demo:reset took .demo/lock at the same time; try again']);
+  throw raced();
 }
 
 // ---- Network --------------------------------------------------------------------------------------------
