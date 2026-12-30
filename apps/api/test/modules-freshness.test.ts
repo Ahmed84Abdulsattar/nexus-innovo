@@ -19,12 +19,14 @@ import {
 import { MODULE_NAMES, MODULE_TAB_ORDER } from '../src/modules/modules/module-catalogue.js';
 import {
   AssetCountSummaryProvider,
+  SiteLayoutSummaryProvider,
   newSummaryRequest,
   type ModuleSummaryProvider,
 } from '../src/modules/modules/module-summaries.js';
 import type {
   ModulesRepository,
   OverviewHeaderRow,
+  SiteLayoutCounts,
 } from '../src/modules/modules/modules.repository.js';
 import { ModulesService } from '../src/modules/modules/modules.service.js';
 import { MAX_ANSWER_TEXT, clipOrNull, clipText } from '../src/common/text/clip-text.js';
@@ -249,6 +251,8 @@ describe('the modules service', () => {
     name: 'Example Project',
     code: 'EX-01',
     state: 'active',
+    type: 'residential',
+    districtId: '0193a7c2-0000-7000-8000-0000000000d1',
     district: 'Dubai',
     emirate: 'Dubai',
     clientName: null,
@@ -264,7 +268,9 @@ describe('the modules service', () => {
     feeds: ModuleFeed[] | null,
     flags: [string, boolean][] = [],
     found: OverviewHeaderRow = header,
+    siteLayout: SiteLayoutCounts = { models: 0, buildings: 0, levels: 0, zones: 0 },
   ): ModulesRepository => ({
+    siteLayoutCounts: () => Promise.resolve(siteLayout),
     rules: () => {
       calls.rules += 1;
       return Promise.resolve({ flags: new Map(flags), staleAfterSeconds: 300 });
@@ -407,6 +413,50 @@ describe('the modules service', () => {
     expect(overview?.summaries.equipment).toMatchObject({ state: 'no_data', asOf: null });
     expect(overview?.project).toMatchObject({ live: false, lastDataAt: null, liveSources: [] });
     expect(overview?.modules[0]).toMatchObject({ stale: false, lastDataAt: null });
+  });
+
+  it('the site layout box: the counts as read, ok when any is above 0, no_data when all are 0 (Q710)', async () => {
+    const layout = feed({
+      moduleKey: 'site_layout',
+      feedKind: 'static',
+      sourceSystem: 'f',
+      sourceName: 'Forma',
+    });
+    const flags: [string, boolean][] = [['project.bim', true]];
+    const withModel = repository([layout], flags, header, {
+      models: 2,
+      buildings: 2,
+      levels: 31,
+      zones: 0,
+    });
+    const overview = await service(withModel, [new SiteLayoutSummaryProvider(withModel)]).overview(
+      access,
+      PROJECT,
+    );
+    expect(() => projectOverviewSchema.parse(overview)).not.toThrow();
+    expect(overview?.summaries.site_layout).toEqual({
+      state: 'ok',
+      headline: { value: 2, label: 'models' },
+      valueOrigin: 'counted',
+      asOf: '2027-01-14T10:02:11.000Z',
+      lines: [
+        { label: 'buildings', value: 2 },
+        { label: 'levels', value: 31 },
+        { label: 'zones', value: 0 },
+      ],
+    });
+    // The header carries the type and the district id as stored.
+    expect(overview?.project).toMatchObject({ type: 'residential', districtId: header.districtId });
+
+    const empty = repository([layout], flags);
+    const none = await service(empty, [new SiteLayoutSummaryProvider(empty)]).overview(
+      access,
+      PROJECT,
+    );
+    expect(none?.summaries.site_layout).toMatchObject({
+      state: 'no_data',
+      headline: { value: 0, label: 'models' },
+    });
   });
 
   it('a listed module whose summary is not built yet shows an error box, never a made-up figure', async () => {

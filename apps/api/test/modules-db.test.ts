@@ -13,7 +13,7 @@ import {
   type ProjectLiveItem,
 } from '@nexus/shared';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createAppModule } from '../src/app.module.js';
 import type { AccessContext } from '../src/common/auth/access-context.js';
 import { configureApp } from '../src/common/http/configure-app.js';
@@ -27,6 +27,13 @@ import {
 import { PostgresModulesRepository } from '../src/modules/modules/modules.repository.js';
 import { PostgresProjectsRepository } from '../src/modules/projects/projects.repository.js';
 import { setAccessMode } from './helpers/per-project-access.js';
+import {
+  addBuilding,
+  addLevel,
+  addModel,
+  addVersion,
+  addZone,
+} from './helpers/site-layout-fixture.js';
 
 /**
  * P2-03 on PostgreSQL: the live fields of the project list and detail, GET /projects/{id}/modules and /overview.
@@ -37,19 +44,29 @@ import { setAccessMode } from './helpers/per-project-access.js';
 const sample = (n: number): string =>
   `00000000-0000-4000-8000-00000000e0${String(n).padStart(2, '0')}`;
 const NO_SUCH = '99999999-0000-4000-8000-000000000001';
-const [FRESH, STALE, NO_DATA, SLOW, RETIRED_ROW, MANY, TRIPS_ONLY, , RETIRED_PROJECT, BARE] =
-  Array.from({ length: 10 }, (_, i) => sample(i + 1)) as [
-    string,
-    string,
-    string,
-    string,
-    string,
-    string,
-    string,
-    string,
-    string,
-    string,
-  ];
+const [
+  FRESH,
+  STALE,
+  NO_DATA,
+  SLOW,
+  RETIRED_ROW,
+  MANY,
+  TRIPS_ONLY,
+  WITH_MODEL,
+  RETIRED_PROJECT,
+  BARE,
+] = Array.from({ length: 10 }, (_, i) => sample(i + 1)) as [
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+];
 const DATOMS = 'DATOMS IoT Platform';
 const FLAGS = [
   'project.bim',
@@ -181,6 +198,23 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       ]);
     }
 
+    /**
+     * The module flags as the migrations left them (since 0035, `project.bim` is on). Every test that changes a flag
+     * gets them back after it (`afterEach` below), so no test depends on the order the others ran in.
+     */
+    let initialFlags: { key: string; enabled: boolean }[] = [];
+    async function restoreFlags(): Promise<void> {
+      await admin.query(
+        `UPDATE core.feature_flag f SET enabled = v.enabled
+           FROM unnest($1::text[], $2::boolean[]) AS v(key, enabled)
+          WHERE f.key = v.key AND f.enabled IS DISTINCT FROM v.enabled`,
+        [initialFlags.map((f) => f.key), initialFlags.map((f) => f.enabled)],
+      );
+    }
+    afterEach(async () => {
+      if (admin !== undefined && initialFlags.length > 0) await restoreFlags();
+    });
+
     const listItems = async (user = 'viewer'): Promise<Map<string, ProjectLiveItem>> => {
       const res = await get('/v1/projects?limit=500', user);
       expect(res.statusCode, res.body).toBe(200);
@@ -206,6 +240,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       admin = new pg.Client({ connectionString: testDb.adminUrl });
       await admin.connect();
       db = createDatabase({ url: testDb.adminUrl, applicationName: 'test', poolMax: 2 });
+      initialFlags = (
+        await admin.query<{ key: string; enabled: boolean }>(
+          `SELECT key, enabled FROM core.feature_flag WHERE key = ANY ($1::text[])`,
+          [FLAGS],
+        )
+      ).rows;
 
       await admin.query(
         `INSERT INTO core.source_system (code, name, enabled) VALUES
@@ -273,6 +313,46 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         feedKind: 'static',
         ageSeconds: 5_000_000,
       });
+      // WITH_MODEL: a model synced, with its buildings, levels and zones, and rows the routes leave out (Q710).
+      await addModule({
+        project: WITH_MODEL,
+        key: 'site_layout',
+        source: 'p203_forma',
+        feedKind: 'static',
+        ageSeconds: 3600,
+        poll: null,
+      });
+      {
+        const tower = await addBuilding(admin, WITH_MODEL, 'P203 tower');
+        const podium = await addBuilding(admin, WITH_MODEL, 'P203 podium');
+        const gone = await addBuilding(admin, WITH_MODEL, 'P203 gone');
+        const ground = await addLevel(admin, tower, { name: 'L00', sortOrder: 0 });
+        await addLevel(admin, tower, { name: 'L01', sortOrder: 1 });
+        const oldLevel = await addLevel(admin, tower, { name: 'L02', sortOrder: 2 });
+        await addLevel(admin, podium, { name: 'P00', sortOrder: 0 });
+        const goneLevel = await addLevel(admin, gone, { name: 'G00', sortOrder: 0 });
+        const model = await addModel(admin, WITH_MODEL, {
+          name: 'P203 tower model',
+          buildingId: tower,
+        });
+        await addVersion(admin, WITH_MODEL, model, { versionNo: 1 });
+        // A model whose only version is still syncing has no current version: not counted, as not listed.
+        const syncing = await addModel(admin, WITH_MODEL, {
+          name: 'P203 podium model',
+          buildingId: podium,
+        });
+        await addVersion(admin, WITH_MODEL, syncing, { versionNo: 1, status: 'syncing' });
+        await addZone(admin, WITH_MODEL, { name: 'P203 laydown' }); // a site zone
+        await addZone(admin, WITH_MODEL, { name: 'P203 lobby', levelId: ground });
+        const oldZone = await addZone(admin, WITH_MODEL, {
+          name: 'P203 old room',
+          levelId: ground,
+        });
+        await addZone(admin, WITH_MODEL, { name: 'P203 gone room', levelId: goneLevel });
+        await admin.query(`UPDATE core.level SET retired_at = now() WHERE id = $1`, [oldLevel]);
+        await admin.query(`UPDATE core.zone SET retired_at = now() WHERE id = $1`, [oldZone]);
+        await admin.query(`UPDATE core.building SET retired_at = now() WHERE id = $1`, [gone]);
+      }
       // TRIPS_ONLY: its only live feed is behind a flag.
       await addModule({
         project: TRIPS_ONLY,
@@ -515,7 +595,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
             'materials',
           );
         } finally {
-          await setFlags(false);
+          await restoreFlags();
         }
       });
 
@@ -535,7 +615,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
             `INSERT INTO core.feature_flag (key, enabled, description) VALUES ($1, false, $2)`,
             [kept.rows[0]?.key, kept.rows[0]?.description],
           );
-          await setFlags(false);
+          await restoreFlags();
         }
       });
     });
@@ -584,13 +664,70 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           expect(Object.keys(body.summaries)).toEqual(body.modules.map((m) => m.key));
           expect(Object.keys(body.summaries)).toContain('site_layout');
           expect(Object.keys(body.summaries)).not.toContain('siteLayout');
+          // The site layout has its own summary now (Q710), never the "not built" error.
+          expect(body.summaries.site_layout?.state).not.toBe('error');
           // The viewer has no cctv.view: no cctv module and no cctv summary.
           const forViewer = await overviewOf(MANY, 'viewer');
           expect(Object.keys(forViewer.summaries)).not.toContain('cctv');
           expect(forViewer.modules.map((m) => m.key)).not.toContain('cctv');
         } finally {
-          await setFlags(false);
+          await restoreFlags();
         }
+      });
+
+      it('the site layout box: plain counts of what its routes list, never "error"; no_data while nothing is synced (Q710)', async () => {
+        await setFlags(true, ['project.bim']);
+        const body = await overviewOf(WITH_MODEL);
+        const feed = body.modules.find((m) => m.key === 'site_layout');
+        expect(feed).toBeDefined();
+        // One model with a current version, two live buildings, three live levels of live buildings, two zones
+        // (one on the site, one on a live level). Retired rows, a syncing model and a zone of a retired building
+        // are left out, exactly as the routes leave them out.
+        expect(body.summaries.site_layout).toEqual({
+          state: 'ok',
+          headline: { value: 1, label: 'models' },
+          valueOrigin: 'counted',
+          asOf: feed?.lastDataAt,
+          lines: [
+            { label: 'buildings', value: 2 },
+            { label: 'levels', value: 3 },
+            { label: 'zones', value: 2 },
+          ],
+        });
+        // The same figures as the routes the tab reads.
+        const items = async (route: string): Promise<unknown[]> => {
+          const res = await get(`/v1/projects/${WITH_MODEL}/${route}`);
+          expect(res.statusCode, res.body).toBe(200);
+          return (res.json() as { items: unknown[] }).items;
+        };
+        expect(await items('models')).toHaveLength(1);
+        const buildings = (await items('buildings')) as { levels: unknown[] }[];
+        expect(buildings).toHaveLength(2);
+        expect(buildings.flatMap((b) => b.levels)).toHaveLength(3);
+        expect(await items('zones')).toHaveLength(2);
+
+        // MANY: the site layout is connected and the worker has synced nothing yet.
+        expect((await overviewOf(MANY)).summaries.site_layout).toMatchObject({
+          state: 'no_data',
+          headline: { value: 0, label: 'models' },
+          valueOrigin: 'counted',
+          lines: [
+            { label: 'buildings', value: 0 },
+            { label: 'levels', value: 0 },
+            { label: 'zones', value: 0 },
+          ],
+        });
+      });
+
+      it('the header carries the project type and district id as stored (Q710)', async () => {
+        const header = (await overviewOf(WITH_MODEL)).project;
+        const detail = projectLiveDetailSchema.parse(
+          (await get(`/v1/projects/${WITH_MODEL}`)).json(),
+        );
+        expect(header.type).toBe('industrial');
+        expect(header.districtId).not.toBeNull();
+        expect([header.type, header.districtId]).toEqual([detail.type, detail.districtId]);
+        expect((await overviewOf(BARE)).project).toMatchObject({ type: null, districtId: null });
       });
 
       it('no data yet: state no_data and a null time; the count of listed assets is a count, not a guess', async () => {
@@ -787,6 +924,18 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           const own = await repository.assetCounts(scoped([FRESH]), FRESH);
           expect(own.equipment.total).toBe(5);
           expect(own.energy.total).toBe(1);
+          expect(await repository.siteLayoutCounts(scoped([STALE]), WITH_MODEL)).toEqual({
+            models: 0,
+            buildings: 0,
+            levels: 0,
+            zones: 0,
+          });
+          expect(await repository.siteLayoutCounts(scoped([WITH_MODEL]), WITH_MODEL)).toEqual({
+            models: 1,
+            buildings: 2,
+            levels: 3,
+            zones: 2,
+          });
           expect(await repository.overview(scoped([STALE]), FRESH)).toBeNull();
           expect((await repository.overview(scoped([FRESH]), FRESH))?.header.id).toBe(FRESH);
           const projects = new PostgresProjectsRepository(db);
