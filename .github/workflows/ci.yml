@@ -154,6 +154,7 @@ jobs:
               name: rest,
               task: test,
               filter: '--filter=!@nexus/web --filter=!@nexus/db --filter=!@nexus/api',
+              timing: true,
             }
     # The same throw-away PostgreSQL as the ci job (trust: it lives for one job only).
     services:
@@ -182,7 +183,7 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Tests (${{ matrix.part.name }})
+      - name: Tests (${{ matrix.part.name }}), the packages of this part at once
         env:
           TEST_TASK: ${{ matrix.part.task }}
           TEST_FILTER: ${{ matrix.part.filter }}
@@ -195,6 +196,13 @@ jobs:
         run: |
           read -r -a filters <<< "$TEST_FILTER"
           pnpm turbo run "$TEST_TASK" "${filters[@]}"
+      # P2-TIMING: the timing tests (`**/*.timing.test.ts`, today the 1 s bound of the geometry checks of @nexus/shared,
+      # min of 5 runs), after the parallel tests, alone on the runner: in the step above, with every package of the
+      # part at once, all 5 runs took 1.2 to 1.5 s. One package at a time (`--concurrency=1`), and each package's
+      # script runs vitest with --maxWorkers=1 --no-file-parallelism. `pnpm test` runs the same after `test`.
+      - name: Timing tests, alone, after the parallel tests
+        if: matrix.part.timing
+        run: pnpm turbo run test:timing --concurrency=1
 
   # P2-36a: `pnpm perf:check`, the gate of the loading measurement (docs/14 "Loading performance"; `06` section 8.3,
   # trimmed by ADR 0026, Q713). The first view of a made-up large site (20 buildings x 40 levels, 50 rooms a level,
@@ -429,13 +437,16 @@ jobs:
   # comment in a file allows nothing (--ignore-gitleaks-allow): only .gitleaks.toml does. The container has no
   # network and reads the repository read-only. `shell: bash` gives each step `-eo pipefail`. The whole job is
   # copied in infra/scripts/release-checks.test.mjs: a change here fails there until the copy says the same.
-  # Two steps:
+  # The steps:
   #  1. every commit in the history of the commit under test (`HEAD`: on a pull request the merge with its base,
   #     so the branch and main). Not every branch of the repository: a made-up test value on somebody else's
   #     branch would turn every pull request red. The job `secrets` of weekly-scan.yml reads every branch.
   #  2. the files of the checked-out tree. On a pull request that tree is the merge commit, and what a merge
   #     itself adds is in no commit's own change, so step 1 does not read it.
-  #  3. the canary (P2-SEC, Q792): the same image and flags on a folder of made-up secrets, built at run time and
+  #  3, 4. the same two scans with .gitleaks-lockfiles.toml (P2-SEC-b, Q790): the four Nexus rules on every
+  #     pnpm-lock.yaml only, without gitleaks' default config, whose global allow-list skips every lockfile in
+  #     steps 1 and 2. Only the integrity lines of the two lockfiles are allowed.
+  #  5. the canary (P2-SEC, Q792): the same image and flags on a folder of made-up secrets, built at run time and
   #     never written in the repository, at the paths the narrowed allow-lists name. See the step.
   secrets:
     runs-on: ubuntu-latest
@@ -460,47 +471,120 @@ jobs:
           docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo
           zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
           dir --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1 .
-      # The canary must find the planted database password (apps/api/test/config.test.ts) and the second Bearer
-      # token (apps/api/test/qa-di-03-create.test.ts), and end with 1 (leaks found); otherwise the job fails. So an
-      # allow-list that opens its whole file again, or a scan that ends with an error, is caught. Five of each, so
-      # a stop word of gitleaks inside one random value cannot hide them all. A token in a lockfile line is planted
-      # too and must NOT be found: gitleaks' own default config (taken in by `useDefault = true`) skips every
-      # pnpm-lock.yaml in its global allow-list, so the lockfile entries of .gitleaks.toml are never reached. If a
-      # gitleaks version reads lockfiles, this fails and the lockfile allow-list is checked again (Q792).
+      # P2-SEC-b: the lockfiles, which the two scans above never read (Q790). Same image and flags, another config.
+      - name: Lockfile secret scan of the whole history (gitleaks)
+        shell: bash
+        run: >-
+          docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo
+          --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/repo
+          zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git --config /repo/.gitleaks-lockfiles.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1
+          --log-opts "--full-history --text HEAD" /repo
+      - name: Lockfile secret scan of the checked-out files (gitleaks)
+        shell: bash
+        run: >-
+          docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo
+          zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          dir --config /repo/.gitleaks-lockfiles.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1 .
+      # The canary runs the pinned image three times, with the flags of the scans above, on folders of made-up
+      # secrets in RUNNER_TEMP. It fails the job unless:
+      #  - .gitleaks.toml on the first folder ends with 1 (leaks found) and names the database password
+      #    (apps/api/test/config.test.ts), the second Bearer token (apps/api/test/qa-di-03-create.test.ts) and a
+      #    random key next to the character set of apps/api/test/qa-di-02-data-issue-db.test.ts. So an allow-list
+      #    that opens its whole file again, or a scan that ends with an error, is caught. It must NOT name the
+      #    lockfile: gitleaks' own default config skips every pnpm-lock.yaml; if a gitleaks version reads lockfiles,
+      #    this fails and both lockfile allow-lists are checked again (Q792).
+      #  - .gitleaks-lockfiles.toml on the same folder ends with 1 and names nothing outside pnpm-lock.yaml (its rules
+      #    read lockfiles only). That lockfile holds five blocks of seven lines: a package line and an integrity line,
+      #    which must NOT be named, then one line each for a token in a tarball address, an npm token, an AWS access
+      #    key id, an AWS signature and an _authToken setting. Each of the five kinds must be named by its rule on
+      #    all five of its lines, by line number: so the scan cannot pass on a checksum alone.
+      #  - .gitleaks-lockfiles.toml on a folder whose pnpm-lock.yaml holds only integrity lines ends with 0 and names
+      #    nothing: the Q790 allow-list works in gitleaks itself. Each checksum is written without `/`, so without
+      #    the allow-list it would be one long random text, a finding.
+      # Five of each, so a stop word of gitleaks inside one random value cannot hide them all.
       - name: Secret scan canary (gitleaks)
         shell: bash
         run: |
           canary="$RUNNER_TEMP/gitleaks-canary"
+          sums="$RUNNER_TEMP/gitleaks-canary-checksums"
           log="$RUNNER_TEMP/gitleaks-canary.log"
-          mkdir -p "$canary/apps/api/test"
+          locklog="$RUNNER_TEMP/gitleaks-canary-lockfiles.log"
+          sumlog="$RUNNER_TEMP/gitleaks-canary-checksums.log"
+          mkdir -p "$canary/apps/api/test" "$sums"
           made_up() { head -c 48 /dev/urandom | base64 -w 0 | tr -d '+/='; }
+          checksum() { head -c 64 /dev/urandom | base64 -w 0 | tr '/' 'A'; }
+          pick() { local x; x=$(head -c 2000 /dev/urandom | tr -dc "$1"); printf '%s' "${x:0:$2}"; }
           for n in 1 2 3 4 5; do
-            printf '  /canary-%s@1.0.0:\n    resolution: {integrity: sha512-%s, tarball: https://registry.example/canary.tgz?token=%s}\n' \
-              "$n" "$(head -c 64 /dev/urandom | base64 -w 0)" "$(made_up)"
+            printf '  /canary-%s@1.0.0:\n    resolution: {integrity: sha512-%s}\n' "$n" "$(checksum)"
+            printf '    resolution: {tarball: https://registry.example/canary-%s.tgz?token=%s}\n' "$n" "$(made_up)"
+            printf '    npmToken: npm_%s\n    awsKey: AKIA%s\n' "$(pick 'A-Za-z0-9' 36)" "$(pick 'A-Z0-9' 16)"
+            printf '    tarball: https://bucket.example/canary.tgz?X-Amz-Signature=%s\n' "$(pick '0-9a-f' 64)"
+            printf '    //registry.example/:_authToken=%s\n' "$(made_up)"
           done > "$canary/pnpm-lock.yaml"
+          for n in 1 2 3 4 5; do
+            printf '  /canary-%s@1.0.0:\n    resolution: {integrity: sha512-%s}\n' "$n" "$(checksum)"
+          done > "$sums/pnpm-lock.yaml"
           for n in 1 2 3 4 5; do
             printf "const url%s = 'postgres://canary:%s@db.example:5432/nexus';\n" "$n" "$(made_up)"
           done > "$canary/apps/api/test/config.test.ts"
           for n in 1 2 3 4 5; do
             printf "const header%s = 'Bearer %s';\n" "$n" "$(made_up)"
           done > "$canary/apps/api/test/qa-di-03-create.test.ts"
+          for n in 1 2 3 4 5; do
+            printf "const key%s = '%s';\n" "$n" "$(made_up)"
+          done > "$canary/apps/api/test/qa-di-02-data-issue-db.test.ts"
           status=0
           docker run --rm --network none --volume "$PWD:/repo:ro" --volume "$canary:/scan:ro" --workdir /scan \
             zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
             dir --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1 . \
             > "$log" 2>&1 || status=$?
-          cat "$log"
-          found() { grep -Eq "Fingerprint:[[:space:]]+(\./)?$1:$2:[0-9]+" "$log"; }
+          lockstatus=0
+          docker run --rm --network none --volume "$PWD:/repo:ro" --volume "$canary:/scan:ro" --workdir /scan \
+            zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            dir --config /repo/.gitleaks-lockfiles.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1 . \
+            > "$locklog" 2>&1 || lockstatus=$?
+          sumstatus=0
+          docker run --rm --network none --volume "$PWD:/repo:ro" --volume "$sums:/scan:ro" --workdir /scan \
+            zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            dir --config /repo/.gitleaks-lockfiles.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1 . \
+            > "$sumlog" 2>&1 || sumstatus=$?
+          for file in "$log" "$locklog" "$sumlog"; do echo "== $file"; cat "$file"; done
+          found() { grep -Eq "Fingerprint:[[:space:]]+(\./)?$2:$3:[0-9]+" "$1"; }
           failed=0
           if [ "$status" -ne 1 ]; then echo "::error::the canary scan ended with $status, not 1 (leaks found)"; failed=1; fi
-          if ! found 'apps/api/test/config\.test\.ts' nexus-database-url-password; then
+          if ! found "$log" 'apps/api/test/config\.test\.ts' nexus-database-url-password; then
             echo "::error::the canary database password in apps/api/test/config.test.ts was not found"; failed=1
           fi
-          if ! found 'apps/api/test/qa-di-03-create\.test\.ts' nexus-bearer-token; then
+          if ! found "$log" 'apps/api/test/qa-di-03-create\.test\.ts' nexus-bearer-token; then
             echo "::error::the canary Bearer token in apps/api/test/qa-di-03-create.test.ts was not found"; failed=1
           fi
+          if ! found "$log" 'apps/api/test/qa-di-02-data-issue-db\.test\.ts' nexus-high-entropy-key; then
+            echo "::error::the canary key in apps/api/test/qa-di-02-data-issue-db.test.ts was not found"; failed=1
+          fi
           if grep -Eq 'Fingerprint:[[:space:]]+(\./)?pnpm-lock\.yaml:' "$log"; then
-            echo "::error::gitleaks now reads pnpm-lock.yaml: check the lockfile allow-list of .gitleaks.toml (Q792)"; failed=1
+            echo "::error::gitleaks now reads pnpm-lock.yaml with .gitleaks.toml: check both lockfile allow-lists (Q792)"; failed=1
+          fi
+          if [ "$lockstatus" -ne 1 ]; then echo "::error::the canary lockfile scan ended with $lockstatus, not 1 (leaks found)"; failed=1; fi
+          count() { { grep -E "Fingerprint:[[:space:]]+(\./)?pnpm-lock\.yaml:$2:($3)([^0-9]|$)" "$1" || true; } | sort -u | wc -l; }
+          planted() {
+            if [ "$(count "$locklog" "$1" "$2")" -ne 5 ]; then
+              echo "::error::the lockfile scan did not find all five canary $3 (rule $1, Q790)"; failed=1
+            fi
+          }
+          planted nexus-high-entropy-key '3|10|17|24|31' 'tokens in a tarball address'
+          planted nexus-lockfile-npm-token '4|11|18|25|32' 'npm tokens'
+          planted nexus-lockfile-aws-access-key '5|12|19|26|33' 'AWS access key ids'
+          planted nexus-lockfile-aws-signature '6|13|20|27|34' 'AWS signatures'
+          planted nexus-lockfile-auth-token '7|14|21|28|35' '_authToken settings'
+          if [ "$(count "$locklog" '[^:]+' '1|2|8|9|15|16|22|23|29|30')" -ne 0 ]; then
+            echo "::error::the lockfile scan found a package or integrity line of the canary lockfile: check its allow-list (Q790)"; failed=1
+          fi
+          if grep -E 'Fingerprint:' "$locklog" | grep -Ev 'Fingerprint:[[:space:]]+(\./)?pnpm-lock\.yaml:' > /dev/null; then
+            echo "::error::the lockfile scan found something outside pnpm-lock.yaml: check the path of its rules (Q790)"; failed=1
+          fi
+          if [ "$sumstatus" -ne 0 ] || grep -q 'Fingerprint:' "$sumlog"; then
+            echo "::error::the lockfile scan of the integrity lines ended with $sumstatus or found one: check its allow-list (Q790)"; failed=1
           fi
           exit "$failed"
 

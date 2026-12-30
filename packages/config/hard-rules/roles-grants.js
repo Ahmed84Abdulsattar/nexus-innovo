@@ -10,7 +10,7 @@
 // partitions as their owner and is no privilege of a role.
 //
 // The parser fails closed: a GRANT it cannot read and that may remove rows (`ALL`, `ALL TABLES IN SCHEMA`, a GRANT
-// inside a DO block) throws, so the list can never be shorter than the file.
+// inside any dollar-quoted body, such as a DO block) throws, so the list can never be shorter than the file.
 
 /** @param {string} sql */
 function withoutComments(sql) {
@@ -28,15 +28,17 @@ export function deleteGrants(sql) {
   const text = withoutComments(sql);
   /** @type {{ role: string, table: string, privilege: 'DELETE' | 'TRUNCATE' }[]} */
   const grants = [];
-  // A DO block runs SQL from strings: a grant there would not be read below.
-  for (const block of text.matchAll(/\$\$([\s\S]*?)\$\$/g)) {
-    if (/\bGRANT\b/i.test(block[1] ?? '')) {
+  // A DO block (or any dollar-quoted body, `$$…$$` or tagged `$tag$…$tag$`) runs SQL from strings: a grant there
+  // would not be read below.
+  const DOLLAR_BODY = /\$(\w*)\$[\s\S]*?\$\1\$/g;
+  for (const block of text.matchAll(DOLLAR_BODY)) {
+    if (/\bGRANT\b/i.test(block[0])) {
       throw new Error(
-        `db/roles.sql grants inside a DO block, which this parser cannot read: ${block[0].slice(0, 80)}`,
+        `db/roles.sql grants inside a dollar-quoted body (a DO block or a function), which this parser cannot read: ${block[0].slice(0, 80)}`,
       );
     }
   }
-  const outside = text.replace(/\$\$[\s\S]*?\$\$/g, '$$$$');
+  const outside = text.replace(DOLLAR_BODY, ' ');
   for (const raw of outside.split(';')) {
     const statement = raw.replace(/\s+/g, ' ').trim();
     if (!/^GRANT\b/i.test(statement)) continue;
