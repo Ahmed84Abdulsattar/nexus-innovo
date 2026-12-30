@@ -283,10 +283,17 @@ export const linkTodoCountSchema = z.object({
   open: z.number().int().min(0),
 });
 
+/**
+ * Most characters of a source code in the health and source answers: the same 60 as `?sourceSystem=`
+ * (`sourceSystemQuerySchema`), so every code health takes it can also answer, and every listed code can be asked for
+ * (P2-50c review N2; the health answer said 50 before, so a code of 51 to 60 was a 500). A longer code is not listed.
+ */
+export const INTEGRATION_SOURCE_CODE_MAX = 60;
+
 export const integrationHealthSchema = z.object({
   /** The database clock when the numbers were read. */
   generatedAt: z.iso.datetime(),
-  sourceSystem: z.string().max(50),
+  sourceSystem: z.string().max(INTEGRATION_SOURCE_CODE_MAX),
   jobs: z.array(jobHealthSchema),
   /** null for a source that records no `integration.api_call` rows (`API_CALL_SOURCES`; Q676): shown as "—", never 0. */
   budget: orNull(budgetUsageSchema),
@@ -298,11 +305,6 @@ export type IntegrationHealth = z.infer<typeof integrationHealthSchema>;
 
 /** Most characters of `core.source_system.name` in the source list (the rows come from migrations; all are short). */
 export const INTEGRATION_SOURCE_NAME_MAX = 200;
-/**
- * Most characters of a code in the source list: the same 60 as `?sourceSystem=` of the health route
- * (`sourceSystemQuerySchema`), so every listed code can be asked for (review N2). A longer code is not listed.
- */
-export const INTEGRATION_SOURCE_CODE_MAX = 60;
 
 /**
  * The newest run of the source's OWN jobs (`INTEGRATION_HEALTH_JOBS` whose rows carry the source's code), by

@@ -11292,7 +11292,7 @@
           },
           "sourceSystem": {
             "type": "string",
-            "maxLength": 50
+            "maxLength": 60
           },
           "jobs": {
             "type": "array",
@@ -12136,7 +12136,7 @@
               "properties": {
                 "sourceSystem": {
                   "type": "string",
-                  "maxLength": 100
+                  "maxLength": 60
                 },
                 "sourceName": {
                   "type": "string",
