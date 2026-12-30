@@ -8,6 +8,7 @@
 // DATOMS_LIVE of your .env or shell is not read.
 import {
   BudgetTracker,
+  DATOMS_HOST,
   DatomsClient,
   assertLive,
   eventRows,
@@ -26,6 +27,9 @@ export const DATOMS_CONFIRM_WORD = 'DATOMS';
 const PAGE_ROWS = 50;
 /** The local and dev share ceiling (docs/04), used when DATOMS_MAX_SHARE_CEILING is not set. */
 const DEFAULT_CEILING = 0.1;
+
+/** The per-asset latest path (`.../data/latest`, `/DATA/Latest/` and the like): never sent by this check. */
+export const refusesLatest = (url) => /\/data\/latest\/?$/i.test(url.pathname);
 
 /** What the configuration can say about the key (Q77): only APP_ENV=prod names the contract key. */
 export function keyKindOf(appEnv) {
@@ -121,9 +125,11 @@ export async function checkDatoms({ env, fetch, report, redactor, counter, expli
       fetch,
       counter,
       methods: ['GET', 'POST'],
+      hosts: [DATOMS_HOST],
       redactor,
-      // The per-asset latest endpoint is CLI-only (ADR 0010) and never part of a key check.
-      refusePath: (url) => /\/data\/latest$/.test(url.pathname),
+      // The per-asset latest endpoint is CLI-only (ADR 0010) and never part of a key check, in any case and with
+      // or without a trailing slash.
+      refusePath: refusesLatest,
     }),
   );
   let stopped = false;

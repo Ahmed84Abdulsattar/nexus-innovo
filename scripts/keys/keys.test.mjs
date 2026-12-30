@@ -10,14 +10,16 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkArcgis, basemapOf, ARCGIS_SETTINGS_FILE } from './arcgis.mjs';
 import { AUTODESK_STEP_CALLS, checkAutodesk } from './autodesk.mjs';
-import { checkDatoms, keyKindOf } from './datoms.mjs';
+import { checkDatoms, keyKindOf, refusesLatest } from './datoms.mjs';
 import { checkEntra, jwksUrlOf, issuerOf, PLACEHOLDER_IDS } from './entra.mjs';
 import {
   CALL_CAPS,
   CallCapReached,
   CallCounter,
   EXIT,
+  MIN_PLAIN_LENGTH,
   Redactor,
+  RequestRefused,
   guardedFetch,
   readEnv,
   runKeyChecks,
@@ -576,6 +578,88 @@ test('the transport refuses a method, a host or a path it does not use', async (
   await assert.rejects(send('https://elsewhere.invalid/x'), /host/);
   await assert.rejects(send('https://login.microsoftonline.com/assets/1/data/latest'), /path/);
   assert.equal(counter.count, 0);
+});
+
+test('N1: the transport sends https on the default port only, and autodesk and datoms name their one host', async () => {
+  const counter = new CallCounter(10);
+  const send = guardedFetch({ fetch: async () => assert.fail('nothing may be sent'), counter, methods: ['GET'], redactor: new Redactor() });
+  for (const bad of [
+    'http://developer.api.autodesk.com/project/v1/hubs',
+    'https://developer.api.autodesk.com:8443/project/v1/hubs',
+    'https://developer.api.autodesk.com:443x/',
+    'https://user:pw@developer.api.autodesk.com/',
+    'ftp://developer.api.autodesk.com/',
+    'file:///etc/passwd',
+  ]) {
+    await assert.rejects(send(bad), RequestRefused, bad);
+  }
+  assert.equal(counter.count, 0);
+  assert.ok(counter.refused);
+  // `:443` is the default port: the URL drops it, so it is the same address.
+  const ok = guardedFetch({ fetch: async () => json({}), counter: new CallCounter(1), methods: ['GET'], redactor: new Redactor() });
+  assert.equal((await ok('https://developer.api.autodesk.com:443/x')).status, 200);
+
+  // Autodesk: a hub list that answered from another host would still only reach developer.api.autodesk.com.
+  const autodesk = await run(['autodesk'], { env: autodeskEnv(), handler: autodeskHandler() });
+  assert.ok(autodesk.calls.length > 0);
+  for (const call of autodesk.calls) assert.equal(call.url.hostname, 'developer.api.autodesk.com');
+  // DATOMS: every call went to the DATOMS host.
+  const datoms = await run(['datoms', '--yes'], { env: datomsEnv(), handler: datomsHandler() });
+  assert.ok(datoms.calls.length > 0);
+  for (const call of datoms.calls) assert.equal(call.url.hostname, 'api.datoms.io');
+});
+
+test('N2: the transport refuses a Request object and anything that is not an address', async () => {
+  const counter = new CallCounter(10);
+  const send = guardedFetch({ fetch: async () => assert.fail('nothing may be sent'), counter, methods: ['GET'], redactor: new Redactor() });
+  for (const bad of [
+    new Request('https://developer.api.autodesk.com/project/v1/hubs', { method: 'DELETE' }),
+    { url: 'https://developer.api.autodesk.com/project/v1/hubs' },
+    42,
+    undefined,
+    'not an address',
+  ]) {
+    await assert.rejects(send(bad), RequestRefused);
+  }
+  assert.equal(counter.count, 0);
+  // A URL object is an address.
+  const ok = guardedFetch({ fetch: async () => json({}), counter: new CallCounter(1), methods: ['GET'], redactor: new Redactor() });
+  assert.equal((await ok(new URL('https://developer.api.autodesk.com/x'))).status, 200);
+});
+
+test('N3: data/latest is refused in any case and with a trailing slash', async () => {
+  for (const path of ['/v4/assets/1/data/latest', '/v4/assets/1/DATA/Latest', '/v4/assets/1/data/latest/', '/V4/ASSETS/1/DATA/LATEST/']) {
+    assert.equal(refusesLatest(new URL(`https://api.datoms.io${path}`)), true, path);
+  }
+  for (const path of ['/v4/assets/1/data/latest-x', '/v4/assets/data/bulk', '/v4/assets/1/data/latest/x']) {
+    assert.equal(refusesLatest(new URL(`https://api.datoms.io${path}`)), false, path);
+  }
+  const counter = new CallCounter(5);
+  const send = guardedFetch({
+    fetch: async () => assert.fail('nothing may be sent'),
+    counter,
+    methods: ['GET'],
+    hosts: ['api.datoms.io'],
+    redactor: new Redactor(),
+    refusePath: refusesLatest,
+  });
+  await assert.rejects(send('https://api.datoms.io/v4/assets/1/Data/Latest/'), /path/);
+  assert.equal(counter.count, 0);
+});
+
+test('N4: a short value that is not a secret stays visible; a secret of any length is redacted', () => {
+  const r = new Redactor();
+  r.add('42', { secret: false });
+  r.add('a'.repeat(MIN_PLAIN_LENGTH - 1), { secret: false });
+  r.add('org-123456', { secret: false });
+  r.add('pw1');
+  r.add('short-secret-value');
+  assert.equal(r.scrub('org 42, aaaaa, org-123456'), 'org 42, aaaaa, [redacted]');
+  assert.equal(r.scrub('pw1 short-secret-value'), '[redacted] [redacted]');
+  // Through readEnv: the secret name is redacted even when short, the short id is not.
+  const r2 = new Redactor();
+  readEnv({ ID: '7', S: 'abc' }, { names: ['ID', 'S'], secretNames: ['S'], valueNames: ['ID', 'S'] }, r2);
+  assert.equal(r2.scrub('id 7 key abc'), 'id 7 key [redacted]');
 });
 
 test('no value is printed, even when every answer echoes what was sent', async () => {

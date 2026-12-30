@@ -11,6 +11,7 @@ import {
   AutodeskConfigError,
   AutodeskFormaConnector,
   AutodeskRequestError,
+  AUTODESK_API_HOST,
   OSS_BUCKET_KEY,
   SCOPE_DATA_READ,
   SCOPE_VIEWABLES_READ,
@@ -119,8 +120,9 @@ export async function checkAutodesk({ env, fetch, report, redactor, counter, exp
   }
 
   // The transport: the sign-in client may only POST (the token exchange), the connector may only GET.
-  const signInFetch = guardedFetch({ fetch, counter, methods: ['POST'], redactor });
-  const readFetch = guardedFetch({ fetch, counter, methods: ['GET'], redactor });
+  const hosts = [AUTODESK_API_HOST];
+  const signInFetch = guardedFetch({ fetch, counter, methods: ['POST'], hosts, redactor });
+  const readFetch = guardedFetch({ fetch, counter, methods: ['GET'], hosts, redactor });
 
   // 1. The configuration, by the worker's rule (Q706) and the API's (Q711).
   const missing = NAMES.filter((name) => !isSet(name));
@@ -342,7 +344,7 @@ async function checkBuckets({ view, report, redactor, counter, readFetch, appTok
   const id = 'autodesk.oss';
   if (view[BUCKETS] === undefined) return report.skip(id, `${BUCKETS} is not set`);
   const { keys, invalid } = bucketKeysOf(view[BUCKETS]);
-  for (const key of keys) redactor.add(key);
+  for (const key of keys) redactor.add(key, { secret: false });
   if (invalid.length > 0) {
     return report.fail(
       id,

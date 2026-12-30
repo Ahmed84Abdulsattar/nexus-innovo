@@ -59,14 +59,22 @@ export const REDACTED = '[redacted]';
 /**
  * Replaces every known value in a text with `[redacted]`. A value is added with its pieces: the lines of a PEM key,
  * in both of its forms (real line breaks and literal `\n`), and the base64 form of a Basic credential.
+ *
+ * The length rule (review N4): a SECRET (a client secret, a private key, a token, a key, an Authorization
+ * credential; the default of `add`) is always redacted, whatever its length. A value that is NOT a secret (an id,
+ * a base URL, a bucket key; `add(value, { secret: false })`) is redacted only from MIN_PLAIN_LENGTH characters
+ * on: a short one (an org id like `42`) would otherwise replace every such number in every line, and showing it
+ * gives nothing away. A check prints names, not values, so a short id is never written on purpose either.
  */
+export const MIN_PLAIN_LENGTH = 6;
+
 export class Redactor {
   #values = new Set();
 
-  add(value) {
+  add(value, { secret = true } = {}) {
     if (typeof value !== 'string') return;
     const v = value.trim();
-    if (v.length < 4) return;
+    if (v.length === 0 || (!secret && v.length < MIN_PLAIN_LENGTH)) return;
     this.#values.add(v);
     this.#values.add(encodeURIComponent(v));
     for (const piece of v.split(/\\n|\r?\n/)) {
@@ -107,7 +115,7 @@ export function readEnv(env, { names, secretNames, valueNames }, redactor) {
     const raw = env[name];
     values[name] = typeof raw === 'string' && raw.trim() !== '' ? raw : undefined;
   }
-  for (const name of valueNames) redactor.add(values[name]);
+  for (const name of valueNames) redactor.add(values[name], { secret: secretNames.includes(name) });
   return hideSecretValues(values, secretNames);
 }
 
@@ -161,13 +169,27 @@ function headerOf(headers, name) {
 }
 
 /**
- * The transport of one source: only `methods`, only `hosts` (when given), at most the counter's cap, never a
- * redirect, and every credential it sends is given to the redactor first.
+ * The transport of one source: only `methods`, only `hosts` (when given), only `https` on its default port, only
+ * a string or a `URL` (a `Request` object, whose method, headers and body this check would not see, is refused),
+ * at most the counter's cap, never a redirect, and every credential it sends is given to the redactor first.
  */
 export function guardedFetch({ fetch, counter, methods, hosts, redactor, refusePath }) {
   return async (input, init = {}) => {
+    const refuse = (message) => {
+      counter.refused = true;
+      throw new RequestRefused(message);
+    };
+    if (typeof input !== 'string' && !(input instanceof URL)) refuse('a request that is not an address was refused');
+    let url;
+    try {
+      url = new URL(String(input));
+    } catch {
+      refuse('a request to an address that is not one was refused');
+    }
+    if (url.protocol !== 'https:' || url.port !== '' || url.username !== '' || url.password !== '') {
+      refuse('a request that is not https on the default port was refused');
+    }
     const method = String(init.method ?? 'GET').toUpperCase();
-    const url = new URL(typeof input === 'string' || input instanceof URL ? String(input) : input.url);
     if (!methods.includes(method)) {
       counter.refused = true;
       throw new RequestRefused(`a ${method} request was refused: this check only reads`);
@@ -183,7 +205,7 @@ export function guardedFetch({ fetch, counter, methods, hosts, redactor, refuseP
     counter.take();
     redactor.addAuthorization(headerOf(init.headers, 'authorization'));
     for (const value of url.searchParams.values()) if (value.length >= 16) redactor.add(value);
-    return fetch(input, { ...init, redirect: 'error' });
+    return fetch(url.href, { ...init, redirect: 'error' });
   };
 }
 

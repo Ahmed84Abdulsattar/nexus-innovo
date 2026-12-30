@@ -529,6 +529,8 @@ The five `AUTODESK_*` values (`docs/04`, `docs/07b` section 8.2) are read once, 
 
 `pnpm keys:check` (or `all`) runs the four. A source with none of its variables set is `SKIP` there, so it can be run at any time.
 
+**In Git Bash (mintty) the `DATOMS` prompt cannot read what you type** (mintty is not a terminal to node, so the check answers no and sends nothing): run it from PowerShell or Windows Terminal, or give `--yes`.
+
 **Go back:** nothing to undo. The check writes nothing (no fixture, no database row, no file) and starts nothing at the source.
 
 ## 13. Add a new data source (later phase)

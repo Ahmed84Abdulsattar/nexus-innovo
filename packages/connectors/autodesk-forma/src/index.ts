@@ -17,6 +17,7 @@ export {
   type AutodeskViewable,
 } from './mapping.js';
 export {
+  AUTODESK_API_HOST,
   AUTODESK_LIMITS,
   AUTODESK_REGIONS,
   OSS_BUCKET_KEY,

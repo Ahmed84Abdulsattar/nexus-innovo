@@ -11,6 +11,8 @@
 
 /** The one host of the APS REST API. https://aps.autodesk.com/en/docs/oauth/v2/developers_guide/basics */
 export const AUTODESK_API_ORIGIN = 'https://developer.api.autodesk.com';
+/** The host of AUTODESK_API_ORIGIN: the one host of every address this package builds (signed addresses aside). */
+export const AUTODESK_API_HOST = new URL(AUTODESK_API_ORIGIN).hostname;
 
 /**
  * The token address. It is also the required `aud` of the service account's assertion.
