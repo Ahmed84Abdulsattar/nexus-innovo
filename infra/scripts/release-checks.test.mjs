@@ -690,17 +690,50 @@ const GITLEAKS_CONFIG = {
 /**
  * P2-SEC-b (Q790): the copy of .gitleaks-lockfiles.toml. No [extend], so no default config and no global allow-list
  * of gitleaks (which skips every lockfile). The four rules of GITLEAKS_CONFIG, each limited to the files named
- * pnpm-lock.yaml at any depth, with the one allow-list of the integrity lines and no other.
+ * pnpm-lock.yaml at any depth, with the one allow-list of the integrity lines and no other, then LOCKFILE_ONLY_RULES.
  */
 const LOCKFILE_CONFIG_FILE = '.gitleaks-lockfiles.toml';
 const LOCKFILE_PATH = String.raw`(?:^|/)pnpm-lock\.yaml$`;
+/**
+ * Review nit 2: four rules of the lockfile scan alone, for registry credentials in a resolved address or a copied
+ * .npmrc line. Pinned here as they are; the four shared rules above stay built from GITLEAKS_CONFIG.
+ */
+const LOCKFILE_ONLY_RULES = [
+  {
+    id: 'nexus-lockfile-aws-access-key',
+    description: 'An AWS access key id in a lockfile',
+    regex: String.raw`\b(AKIA[0-9A-Z]{16})\b`,
+    keywords: ['akia'],
+  },
+  {
+    id: 'nexus-lockfile-aws-signature',
+    description: 'A signed AWS address (X-Amz-Signature) in a lockfile',
+    regex: 'X-Amz-Signature=([0-9a-f]{64})',
+    keywords: ['x-amz-signature'],
+  },
+  {
+    id: 'nexus-lockfile-npm-token',
+    description: 'An npm access token in a lockfile',
+    regex: String.raw`\b(npm_[A-Za-z0-9]{36})\b`,
+    keywords: ['npm_'],
+  },
+  {
+    id: 'nexus-lockfile-auth-token',
+    description: 'An _authToken setting with a value in a lockfile',
+    regex: String.raw`(?i)_authToken["']?\s*[=:]\s*["']?([^\s"'}]+)`,
+    keywords: ['_authtoken'],
+  },
+].map((rule) => ({ ...rule, path: LOCKFILE_PATH, secretGroup: 1 }));
 const GITLEAKS_LOCKFILE_CONFIG = {
   title: 'Nexus lockfile secret scan',
-  rules: GITLEAKS_CONFIG.rules.map(({ allowlists, ...rule }) => ({
-    ...rule,
-    path: LOCKFILE_PATH,
-    ...(allowlists?.includes(INTEGRITY_LIST) ? { allowlists: [INTEGRITY_LIST] } : {}),
-  })),
+  rules: [
+    ...GITLEAKS_CONFIG.rules.map(({ allowlists, ...rule }) => ({
+      ...rule,
+      path: LOCKFILE_PATH,
+      ...(allowlists?.includes(INTEGRITY_LIST) ? { allowlists: [INTEGRITY_LIST] } : {}),
+    })),
+    ...LOCKFILE_ONLY_RULES,
+  ],
 };
 
 /**
@@ -796,84 +829,104 @@ const CANARY_STEP = 'Secret scan canary (gitleaks)';
 const canaryDocker = (folder) => `docker run --rm --network none --volume "$PWD:/repo:ro" --volume "$${folder}:/scan:ro" --workdir /scan \\`;
 /** The checks of the canary; each is a line of its script that must be there (see checkCanary). */
 const CANARY_CHECKS = [
-  'if [ "$status" -ne 1 ]; then echo "::error::the canary scan ended with $status, not 1 (leaks found)"; failed=1; fi',
+  "if [ \"$status\" -ne 1 ]; then echo \"::error::the canary scan ended with $status, not 1 (leaks found)\"; failed=1; fi",
   "if ! found \"$log\" 'apps/api/test/config\\.test\\.ts' nexus-database-url-password; then",
   "if ! found \"$log\" 'apps/api/test/qa-di-03-create\\.test\\.ts' nexus-bearer-token; then",
   "if ! found \"$log\" 'apps/api/test/qa-di-02-data-issue-db\\.test\\.ts' nexus-high-entropy-key; then",
-  `if grep -Eq 'Fingerprint:[[:space:]]+(\\./)?pnpm-lock\\.yaml:' "$log"; then`,
-  'if [ "$lockstatus" -ne 1 ]; then echo "::error::the canary lockfile scan ended with $lockstatus, not 1 (leaks found)"; failed=1; fi',
-  "if ! found \"$locklog\" 'pnpm-lock\\.yaml' nexus-high-entropy-key; then",
-  `if grep -E 'Fingerprint:' "$locklog" | grep -Ev 'Fingerprint:[[:space:]]+(\\./)?pnpm-lock\\.yaml:' > /dev/null; then`,
-  `if [ "$sumstatus" -ne 0 ] || grep -q 'Fingerprint:' "$sumlog"; then`,
+  "if grep -Eq 'Fingerprint:[[:space:]]+(\\./)?pnpm-lock\\.yaml:' \"$log\"; then",
+  "if [ \"$lockstatus\" -ne 1 ]; then echo \"::error::the canary lockfile scan ended with $lockstatus, not 1 (leaks found)\"; failed=1; fi",
+  "planted nexus-high-entropy-key '3|10|17|24|31' 'tokens in a tarball address'",
+  "planted nexus-lockfile-npm-token '4|11|18|25|32' 'npm tokens'",
+  "planted nexus-lockfile-aws-access-key '5|12|19|26|33' 'AWS access key ids'",
+  "planted nexus-lockfile-aws-signature '6|13|20|27|34' 'AWS signatures'",
+  "planted nexus-lockfile-auth-token '7|14|21|28|35' '_authToken settings'",
+  "if [ \"$(count \"$locklog\" '[^:]+' '1|2|8|9|15|16|22|23|29|30')\" -ne 0 ]; then",
+  "if grep -E 'Fingerprint:' \"$locklog\" | grep -Ev 'Fingerprint:[[:space:]]+(\\./)?pnpm-lock\\.yaml:' > /dev/null; then",
+  "if [ \"$sumstatus\" -ne 0 ] || grep -q 'Fingerprint:' \"$sumlog\"; then",
 ];
 const canaryScript = (image) =>
   [
-    'canary="$RUNNER_TEMP/gitleaks-canary"',
-    'sums="$RUNNER_TEMP/gitleaks-canary-checksums"',
-    'log="$RUNNER_TEMP/gitleaks-canary.log"',
-    'locklog="$RUNNER_TEMP/gitleaks-canary-lockfiles.log"',
-    'sumlog="$RUNNER_TEMP/gitleaks-canary-checksums.log"',
-    'mkdir -p "$canary/apps/api/test" "$sums"',
+    "canary=\"$RUNNER_TEMP/gitleaks-canary\"",
+    "sums=\"$RUNNER_TEMP/gitleaks-canary-checksums\"",
+    "log=\"$RUNNER_TEMP/gitleaks-canary.log\"",
+    "locklog=\"$RUNNER_TEMP/gitleaks-canary-lockfiles.log\"",
+    "sumlog=\"$RUNNER_TEMP/gitleaks-canary-checksums.log\"",
+    "mkdir -p \"$canary/apps/api/test\" \"$sums\"",
     "made_up() { head -c 48 /dev/urandom | base64 -w 0 | tr -d '+/='; }",
     "checksum() { head -c 64 /dev/urandom | base64 -w 0 | tr '/' 'A'; }",
-    'for n in 1 2 3 4 5; do',
-    "  printf '  /canary-%s@1.0.0:\\n    resolution: {integrity: sha512-%s, tarball: https://registry.example/canary.tgz?token=%s}\\n' \\",
-    '    "$n" "$(checksum)" "$(made_up)"',
-    'done > "$canary/pnpm-lock.yaml"',
-    'for n in 1 2 3 4 5; do',
-    `  printf '  /canary-%s@1.0.0:\\n    resolution: {integrity: sha512-%s}\\n' "$n" "$(checksum)"`,
-    'done > "$sums/pnpm-lock.yaml"',
-    'for n in 1 2 3 4 5; do',
-    `  printf "const url%s = 'postgres://canary:%s@db.example:5432/nexus';\\n" "$n" "$(made_up)"`,
-    'done > "$canary/apps/api/test/config.test.ts"',
-    'for n in 1 2 3 4 5; do',
-    `  printf "const header%s = 'Bearer %s';\\n" "$n" "$(made_up)"`,
-    'done > "$canary/apps/api/test/qa-di-03-create.test.ts"',
-    'for n in 1 2 3 4 5; do',
-    `  printf "const key%s = '%s';\\n" "$n" "$(made_up)"`,
-    'done > "$canary/apps/api/test/qa-di-02-data-issue-db.test.ts"',
-    'status=0',
+    "pick() { local x; x=$(head -c 2000 /dev/urandom | tr -dc \"$1\"); printf '%s' \"${x:0:$2}\"; }",
+    "for n in 1 2 3 4 5; do",
+    "  printf '  /canary-%s@1.0.0:\\n    resolution: {integrity: sha512-%s}\\n' \"$n\" \"$(checksum)\"",
+    "  printf '    resolution: {tarball: https://registry.example/canary-%s.tgz?token=%s}\\n' \"$n\" \"$(made_up)\"",
+    "  printf '    npmToken: npm_%s\\n    awsKey: AKIA%s\\n' \"$(pick 'A-Za-z0-9' 36)\" \"$(pick 'A-Z0-9' 16)\"",
+    "  printf '    tarball: https://bucket.example/canary.tgz?X-Amz-Signature=%s\\n' \"$(pick '0-9a-f' 64)\"",
+    "  printf '    //registry.example/:_authToken=%s\\n' \"$(made_up)\"",
+    "done > \"$canary/pnpm-lock.yaml\"",
+    "for n in 1 2 3 4 5; do",
+    "  printf '  /canary-%s@1.0.0:\\n    resolution: {integrity: sha512-%s}\\n' \"$n\" \"$(checksum)\"",
+    "done > \"$sums/pnpm-lock.yaml\"",
+    "for n in 1 2 3 4 5; do",
+    "  printf \"const url%s = 'postgres://canary:%s@db.example:5432/nexus';\\n\" \"$n\" \"$(made_up)\"",
+    "done > \"$canary/apps/api/test/config.test.ts\"",
+    "for n in 1 2 3 4 5; do",
+    "  printf \"const header%s = 'Bearer %s';\\n\" \"$n\" \"$(made_up)\"",
+    "done > \"$canary/apps/api/test/qa-di-03-create.test.ts\"",
+    "for n in 1 2 3 4 5; do",
+    "  printf \"const key%s = '%s';\\n\" \"$n\" \"$(made_up)\"",
+    "done > \"$canary/apps/api/test/qa-di-02-data-issue-db.test.ts\"",
+    "status=0",
     canaryDocker('canary'),
     `  ${image} \\`,
     `  dir ${GITLEAKS_FLAGS} . \\`,
-    '  > "$log" 2>&1 || status=$?',
-    'lockstatus=0',
+    "  > \"$log\" 2>&1 || status=$?",
+    "lockstatus=0",
     canaryDocker('canary'),
     `  ${image} \\`,
     `  dir ${LOCKFILE_FLAGS} . \\`,
-    '  > "$locklog" 2>&1 || lockstatus=$?',
-    'sumstatus=0',
+    "  > \"$locklog\" 2>&1 || lockstatus=$?",
+    "sumstatus=0",
     canaryDocker('sums'),
     `  ${image} \\`,
     `  dir ${LOCKFILE_FLAGS} . \\`,
-    '  > "$sumlog" 2>&1 || sumstatus=$?',
-    'for file in "$log" "$locklog" "$sumlog"; do echo "== $file"; cat "$file"; done',
-    'found() { grep -Eq "Fingerprint:[[:space:]]+(\\./)?$2:$3:[0-9]+" "$1"; }',
-    'failed=0',
+    "  > \"$sumlog\" 2>&1 || sumstatus=$?",
+    "for file in \"$log\" \"$locklog\" \"$sumlog\"; do echo \"== $file\"; cat \"$file\"; done",
+    "found() { grep -Eq \"Fingerprint:[[:space:]]+(\\./)?$2:$3:[0-9]+\" \"$1\"; }",
+    "failed=0",
     CANARY_CHECKS[0],
     CANARY_CHECKS[1],
-    '  echo "::error::the canary database password in apps/api/test/config.test.ts was not found"; failed=1',
-    'fi',
+    "  echo \"::error::the canary database password in apps/api/test/config.test.ts was not found\"; failed=1",
+    "fi",
     CANARY_CHECKS[2],
-    '  echo "::error::the canary Bearer token in apps/api/test/qa-di-03-create.test.ts was not found"; failed=1',
-    'fi',
+    "  echo \"::error::the canary Bearer token in apps/api/test/qa-di-03-create.test.ts was not found\"; failed=1",
+    "fi",
     CANARY_CHECKS[3],
-    '  echo "::error::the canary key in apps/api/test/qa-di-02-data-issue-db.test.ts was not found"; failed=1',
-    'fi',
+    "  echo \"::error::the canary key in apps/api/test/qa-di-02-data-issue-db.test.ts was not found\"; failed=1",
+    "fi",
     CANARY_CHECKS[4],
-    '  echo "::error::gitleaks now reads pnpm-lock.yaml with .gitleaks.toml: check both lockfile allow-lists (Q792)"; failed=1',
-    'fi',
+    "  echo \"::error::gitleaks now reads pnpm-lock.yaml with .gitleaks.toml: check both lockfile allow-lists (Q792)\"; failed=1",
+    "fi",
     CANARY_CHECKS[5],
+    "count() { grep -Ec \"Fingerprint:[[:space:]]+(\\./)?pnpm-lock\\.yaml:$2:($3)([^0-9]|$)\" \"$1\" || true; }",
+    "planted() {",
+    "  if [ \"$(count \"$locklog\" \"$1\" \"$2\")\" -ne 5 ]; then",
+    "    echo \"::error::the lockfile scan did not find all five canary $3 (rule $1, Q790)\"; failed=1",
+    "  fi",
+    "}",
     CANARY_CHECKS[6],
-    '  echo "::error::the canary token in pnpm-lock.yaml was not found by the lockfile scan (Q790)"; failed=1',
-    'fi',
     CANARY_CHECKS[7],
-    '  echo "::error::the lockfile scan found something outside pnpm-lock.yaml: check the path of its rules (Q790)"; failed=1',
-    'fi',
     CANARY_CHECKS[8],
-    '  echo "::error::the lockfile scan of the integrity lines ended with $sumstatus or found one: check its allow-list (Q790)"; failed=1',
-    'fi',
-    'exit "$failed"',
+    CANARY_CHECKS[9],
+    CANARY_CHECKS[10],
+    CANARY_CHECKS[11],
+    "  echo \"::error::the lockfile scan found a package or integrity line of the canary lockfile: check its allow-list (Q790)\"; failed=1",
+    "fi",
+    CANARY_CHECKS[12],
+    "  echo \"::error::the lockfile scan found something outside pnpm-lock.yaml: check the path of its rules (Q790)\"; failed=1",
+    "fi",
+    CANARY_CHECKS[13],
+    "  echo \"::error::the lockfile scan of the integrity lines ended with $sumstatus or found one: check its allow-list (Q790)\"; failed=1",
+    "fi",
+    "exit \"$failed\"",
     '',
   ].join('\n');
 
@@ -1383,7 +1436,16 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
   refuses(checkLockfileConfig, {
     "gitleaks' default config, which skips every lockfile": [LOCK_DATA, lockEdit(lockTitle, `${lockTitle}\n[extend]\nuseDefault = true\n`)],
     'a rule on every file': [LOCK_DATA, lockEdit(`${bearerRegex}${lockPath}`, bearerRegex)],
-    'the root lockfile only': [LOCK_DATA, lockEdit(lockPath, "path = '''^pnpm-lock\\.yaml$'''\n", 4)],
+    'the root lockfile only': [LOCK_DATA, lockEdit(lockPath, "path = '''^pnpm-lock\\.yaml$'''\n", 8)],
+    // Review nit 2: the lockfile-only rules are pinned too.
+    'a lockfile-only rule less': [
+      LOCK_DATA,
+      lockEdit(lockToml.slice(lockToml.indexOf('[[rules]]\nid = "nexus-lockfile-npm-token"'), lockToml.indexOf('[[rules]]\nid = "nexus-lockfile-auth-token"')), ''),
+    ],
+    'the npm rule on every file': [LOCK_DATA, lockEdit("regex = '''\\b(npm_[A-Za-z0-9]{36})\\b'''\n" + lockPath, "regex = '''\\b(npm_[A-Za-z0-9]{36})\\b'''\n")],
+    'the AWS key rule never matches': [LOCK_DATA, lockEdit('AKIA[0-9A-Z]{16}', 'AKIA[0-9A-Z]{99}')],
+    'the signature rule with an entropy': [LOCK_DATA, lockEdit('id = "nexus-lockfile-aws-signature"\n', 'id = "nexus-lockfile-aws-signature"\nentropy = 9.0\n')],
+    'the auth token rule with keywords never in a file': [LOCK_DATA, lockEdit('keywords = ["_authtoken"]', 'keywords = ["never-there"]')],
     'a global allow-list': [LOCK_DATA, () => `${lockToml}\n[[allowlists]]\npaths = ['''^pnpm-lock\\.yaml$''']\n`],
     'a rule switched off': [LOCK_DATA, lockEdit(lockTitle, `${lockTitle}\n[extend]\ndisabledRules = ["nexus-high-entropy-key"]\n`)],
     'the lockfiles whole again': [LOCK_DATA, lockEdit('  regexTarget = "line"\n', '')],
@@ -1565,11 +1627,26 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
         'the canary without the key of qa-di-02',
         'the canary accepts a lockfile finding of .gitleaks.toml',
         'the canary passes on any end of the lockfile scan',
-        'the canary without the lockfile token',
+        'the canary without the tarball tokens',
+        'the canary without the npm tokens',
+        'the canary without the AWS access key ids',
+        'the canary without the AWS signatures',
+        'the canary without the _authToken settings',
+        'the canary accepts a found package or integrity line',
         'the canary accepts a lockfile scan of other files',
-        'the canary accepts a found integrity line',
+        'the canary accepts a found integrity line in the folder of checksums',
       ].map((name, index) => [name, [NOT_FAILED, never(CANARY_CHECKS[index])]]),
     ),
+    // Review nit 1: the planted lines are counted by line number, all five of each kind.
+    'the tarball tokens counted on any line': [
+      NOT_FAILED,
+      inCi(`          ${CANARY_CHECKS[6]}\n`, "          planted nexus-high-entropy-key '[0-9]+' 'tokens in a tarball address'\n"),
+    ],
+    'one tarball token enough': [/ci\.yml: the job secrets is not its copy/, inCi(' -ne 5 ]; then\n', ' -lt 1 ]; then\n')],
+    'the token back on the integrity line': [
+      /ci\.yml: the job secrets is not its copy/,
+      atInCi(String.raw`    resolution: {integrity: sha512-%s}\n' "$n" "$(checksum)"`, String.raw`    resolution: {integrity: sha512-%s, tarball: x?token=%s}\n' "$n" "$(checksum)" "$(made_up)"`),
+    ],
     'the canary always passes': [/ci\.yml: the canary does not fail the job without its findings \(exit\)/, inCi(canaryEnd, '          exit 0\n')],
     'the canary may fail': [/ci\.yml: a step of the job secrets has continue-on-error/, inCi(`      - name: ${CANARY_STEP}\n`, `      - name: ${CANARY_STEP}\n        continue-on-error: true\n`)],
     'the canary skipped': [/ci\.yml: a step of the job secrets has if/, inCi(`      - name: ${CANARY_STEP}\n`, `      - name: ${CANARY_STEP}\n        if: false\n`)],
@@ -1835,8 +1912,12 @@ test('P2-SEC-b: the lockfile scan reads every pnpm-lock.yaml and nothing else, a
   const toml = readRepo(LOCKFILE_CONFIG_FILE);
   checkLockfileConfig(toml);
   const { rules, findings } = nexusSecretRules(parseConfig(toml, LOCKFILE_CONFIG_FILE));
-  // The four rules of .gitleaks.toml, each limited to the lockfiles.
-  same(rules.map((rule) => rule.id), GITLEAKS_CONFIG.rules.map((rule) => rule.id), 'the rules of the lockfile scan');
+  // The four rules of .gitleaks.toml, each limited to the lockfiles, then the four lockfile-only rules.
+  same(
+    rules.map((rule) => rule.id),
+    [...GITLEAKS_CONFIG.rules, ...LOCKFILE_ONLY_RULES].map((rule) => rule.id),
+    'the rules of the lockfile scan',
+  );
   // Put together here, so that this file holds no long text and no address with a password itself.
   const token = ['aB3dE5fG7hJ9kL1m', 'N2pQ4rS6tU8vW0xYz'].join('');
   const sum = createHash('sha512').update('nexus').digest('base64');
@@ -1850,9 +1931,25 @@ test('P2-SEC-b: the lockfile scan reads every pnpm-lock.yaml and nothing else, a
   }
   // Every pnpm-lock.yaml, at any depth, is read; the integrity lines are allowed in the two lockfiles only.
   same(findings('apps/web/pnpm-lock.yaml', tarball), ['nexus-high-entropy-key'], 'a lockfile in a folder');
+  // Review nit 2: registry credentials, put together here so that this file holds none of them.
+  const upper = 'QWERTYUIOPASDFGH';
+  const npm = ['npm_Ab1Cd2Ef3Gh4Ij5Kl6', 'Mn7Op8Qr9St0Uv1Wx2'].join('');
+  const hex = 'a1'.repeat(32);
+  for (const lock of LOCKFILES) {
+    same(findings(lock, `    awsKey: ${['AKIA', upper].join('')}`), ['nexus-lockfile-aws-access-key'], lock);
+    same(findings(lock, `    tarball: https://bucket.example/x.tgz?${['X-Amz-Signature', hex].join('=')}`), ['nexus-lockfile-aws-signature'], lock);
+    same(findings(lock, `    npmToken: ${npm}`).sort(), ['nexus-high-entropy-key', 'nexus-lockfile-npm-token'], lock);
+    same(findings(lock, `    //registry.example/:${['_authToken', 'abc123'].join('=')}`), ['nexus-lockfile-auth-token'], lock);
+    same(findings(lock, `    "_authToken": "${['$', '{NPM_TOKEN}'].join('')}"`), ['nexus-lockfile-auth-token'], lock);
+    // The same names without a value, or a text that only looks alike, are no finding.
+    for (const line of ['    _authToken:', `    awsKey: ${['AKIA', upper.slice(0, 15)].join('')}`, `    ${['npm', 'short'].join('_')}`]) {
+      same(findings(lock, line), [], `${lock}: ${line}`);
+    }
+  }
   // Every other file is left to .gitleaks.toml: its made-up values are no finding here.
   for (const file of ['apps/api/test/qa-di-02-data-issue-db.test.ts', 'apps/api/src/config/env.ts', 'pnpm-lock.yaml.bak', 'docs/pnpm-lock.md']) {
     same(findings(file, `const key = '${token}';`), [], file);
+    same(findings(file, `const npm = '${npm}';`), [], file);
   }
 
   // The tracked lockfiles, as checked out: no finding (CI runs gitleaks itself on them and on their history).

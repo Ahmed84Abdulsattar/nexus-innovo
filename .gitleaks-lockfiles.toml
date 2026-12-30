@@ -6,12 +6,13 @@
 # Why a file of its own: .gitleaks.toml takes in gitleaks' own default config (`useDefault = true`), and that
 # config's global allow-list skips every pnpm-lock.yaml. So no rule ever reads a lockfile there, and its lockfile
 # allow-list does nothing. This file does NOT extend the default: no global allow-list, and only the four Nexus
-# rules, each limited to the files named pnpm-lock.yaml (`path`), at any depth. A finding prints the file, the
-# line and the rule, never the value, as with .gitleaks.toml.
+# rules, each limited to the files named pnpm-lock.yaml (`path`), at any depth, and four rules of its own for
+# registry credentials (at the end). A finding prints the file, the line and the rule, never the value, as with
+# .gitleaks.toml.
 #
 # infra/scripts/release-checks.test.mjs parses this file and compares the whole of it with its copy there
 # (GITLEAKS_LOCKFILE_CONFIG), as it does .gitleaks.toml, in the same plain form: no `#` behind a setting or inside
-# a list, no character codes. The rules are those of .gitleaks.toml; the test holds both to the same rules.
+# a list, no character codes. The first four rules are those of .gitleaks.toml; the test holds both to the same rules.
 title = "Nexus lockfile secret scan"
 
 [[rules]]
@@ -60,3 +61,38 @@ regex = '''(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?)://[^\s
 path = '''(?:^|/)pnpm-lock\.yaml$'''
 secretGroup = 1
 keywords = ["postgres", "mysql", "mongodb", "redis", "amqp"]
+
+# Lockfile-only rules (P2-SEC-b review nit 2): the forms a registry credential takes when it leaks into a resolved
+# address or a copied .npmrc line. They are not in .gitleaks.toml, whose default config has its own rules for
+# them; the test pins them as a list of their own (LOCKFILE_ONLY_RULES).
+[[rules]]
+id = "nexus-lockfile-aws-access-key"
+description = "An AWS access key id in a lockfile"
+regex = '''\b(AKIA[0-9A-Z]{16})\b'''
+path = '''(?:^|/)pnpm-lock\.yaml$'''
+secretGroup = 1
+keywords = ["akia"]
+
+[[rules]]
+id = "nexus-lockfile-aws-signature"
+description = "A signed AWS address (X-Amz-Signature) in a lockfile"
+regex = '''X-Amz-Signature=([0-9a-f]{64})'''
+path = '''(?:^|/)pnpm-lock\.yaml$'''
+secretGroup = 1
+keywords = ["x-amz-signature"]
+
+[[rules]]
+id = "nexus-lockfile-npm-token"
+description = "An npm access token in a lockfile"
+regex = '''\b(npm_[A-Za-z0-9]{36})\b'''
+path = '''(?:^|/)pnpm-lock\.yaml$'''
+secretGroup = 1
+keywords = ["npm_"]
+
+[[rules]]
+id = "nexus-lockfile-auth-token"
+description = "An _authToken setting with a value in a lockfile"
+regex = '''(?i)_authToken["']?\s*[=:]\s*["']?([^\s"'}]+)'''
+path = '''(?:^|/)pnpm-lock\.yaml$'''
+secretGroup = 1
+keywords = ["_authtoken"]

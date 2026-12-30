@@ -364,8 +364,11 @@ jobs:
       #    that opens its whole file again, or a scan that ends with an error, is caught. It must NOT name the
       #    lockfile: gitleaks' own default config skips every pnpm-lock.yaml; if a gitleaks version reads lockfiles,
       #    this fails and both lockfile allow-lists are checked again (Q792).
-      #  - .gitleaks-lockfiles.toml on the same folder ends with 1 and names the token in the tarball address of the
-      #    lockfile, and nothing outside pnpm-lock.yaml (its rules read lockfiles only).
+      #  - .gitleaks-lockfiles.toml on the same folder ends with 1 and names nothing outside pnpm-lock.yaml (its rules
+      #    read lockfiles only). That lockfile holds five blocks of seven lines: a package line and an integrity line,
+      #    which must NOT be named, then one line each for a token in a tarball address, an npm token, an AWS access
+      #    key id, an AWS signature and an _authToken setting. Each of the five kinds must be named by its rule on
+      #    all five of its lines, by line number: so the scan cannot pass on a checksum alone.
       #  - .gitleaks-lockfiles.toml on a folder whose pnpm-lock.yaml holds only integrity lines ends with 0 and names
       #    nothing: the Q790 allow-list works in gitleaks itself. Each checksum is written without `/`, so without
       #    the allow-list it would be one long random text, a finding.
@@ -381,9 +384,13 @@ jobs:
           mkdir -p "$canary/apps/api/test" "$sums"
           made_up() { head -c 48 /dev/urandom | base64 -w 0 | tr -d '+/='; }
           checksum() { head -c 64 /dev/urandom | base64 -w 0 | tr '/' 'A'; }
+          pick() { local x; x=$(head -c 2000 /dev/urandom | tr -dc "$1"); printf '%s' "${x:0:$2}"; }
           for n in 1 2 3 4 5; do
-            printf '  /canary-%s@1.0.0:\n    resolution: {integrity: sha512-%s, tarball: https://registry.example/canary.tgz?token=%s}\n' \
-              "$n" "$(checksum)" "$(made_up)"
+            printf '  /canary-%s@1.0.0:\n    resolution: {integrity: sha512-%s}\n' "$n" "$(checksum)"
+            printf '    resolution: {tarball: https://registry.example/canary-%s.tgz?token=%s}\n' "$n" "$(made_up)"
+            printf '    npmToken: npm_%s\n    awsKey: AKIA%s\n' "$(pick 'A-Za-z0-9' 36)" "$(pick 'A-Z0-9' 16)"
+            printf '    tarball: https://bucket.example/canary.tgz?X-Amz-Signature=%s\n' "$(pick '0-9a-f' 64)"
+            printf '    //registry.example/:_authToken=%s\n' "$(made_up)"
           done > "$canary/pnpm-lock.yaml"
           for n in 1 2 3 4 5; do
             printf '  /canary-%s@1.0.0:\n    resolution: {integrity: sha512-%s}\n' "$n" "$(checksum)"
@@ -429,8 +436,19 @@ jobs:
             echo "::error::gitleaks now reads pnpm-lock.yaml with .gitleaks.toml: check both lockfile allow-lists (Q792)"; failed=1
           fi
           if [ "$lockstatus" -ne 1 ]; then echo "::error::the canary lockfile scan ended with $lockstatus, not 1 (leaks found)"; failed=1; fi
-          if ! found "$locklog" 'pnpm-lock\.yaml' nexus-high-entropy-key; then
-            echo "::error::the canary token in pnpm-lock.yaml was not found by the lockfile scan (Q790)"; failed=1
+          count() { grep -Ec "Fingerprint:[[:space:]]+(\./)?pnpm-lock\.yaml:$2:($3)([^0-9]|$)" "$1" || true; }
+          planted() {
+            if [ "$(count "$locklog" "$1" "$2")" -ne 5 ]; then
+              echo "::error::the lockfile scan did not find all five canary $3 (rule $1, Q790)"; failed=1
+            fi
+          }
+          planted nexus-high-entropy-key '3|10|17|24|31' 'tokens in a tarball address'
+          planted nexus-lockfile-npm-token '4|11|18|25|32' 'npm tokens'
+          planted nexus-lockfile-aws-access-key '5|12|19|26|33' 'AWS access key ids'
+          planted nexus-lockfile-aws-signature '6|13|20|27|34' 'AWS signatures'
+          planted nexus-lockfile-auth-token '7|14|21|28|35' '_authToken settings'
+          if [ "$(count "$locklog" '[^:]+' '1|2|8|9|15|16|22|23|29|30')" -ne 0 ]; then
+            echo "::error::the lockfile scan found a package or integrity line of the canary lockfile: check its allow-list (Q790)"; failed=1
           fi
           if grep -E 'Fingerprint:' "$locklog" | grep -Ev 'Fingerprint:[[:space:]]+(\./)?pnpm-lock\.yaml:' > /dev/null; then
             echo "::error::the lockfile scan found something outside pnpm-lock.yaml: check the path of its rules (Q790)"; failed=1
