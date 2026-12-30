@@ -42,7 +42,9 @@ import {
  *
  * NOT WIRED (Q678): no reader exists. The Autodesk connector's raw reads are there (`readOutline`,
  * `readGeoreference`), but how they place a building is for the spike to prove (P2-41a, Q504, Q505, Q681), and the
- * keys are not there (Q527). `jobs.module.ts` gives the step to `BIM_SOURCE_SYNC_STEPS` once a reader is provided.
+ * keys are not there (Q527). The production factory takes the reader: `createBimSourceSyncSteps(connector,
+ * { shapeReader })` puts this step right after the model sync once one is given (Q706); `jobs.module.ts` gives the
+ * factory's list to `BIM_SOURCE_SYNC_STEPS`.
  *
  * A read that fails, or for which the source cannot answer yet (`found: false`), writes nothing and keeps the
  * stored shape; that version is not read again for `SHAPE_RETRY_MS` (a new version is read at once). So is a read

@@ -133,11 +133,18 @@ const RUN_RESERVE_MS = 5_000;
 export const WALK_RUN_SHARE = 0.5;
 
 /**
- * A linked project whose last walk finished longer ago than this is behind: the run adds `walks_behind` and is
- * `partial` (Q702). Above `bim.source_linked_walk_hours` (at most a day) on purpose: it shows the folder budget
- * falling behind, not one late walk.
+ * The least age, in hours, of a linked project's last walk for it to be behind (Q702): the run adds `walks_behind`
+ * and is `partial`. The limit of a run is `walksBehindHours`.
  */
 export const WALKS_BEHIND_HOURS = 24;
+
+/**
+ * How old a linked project's last walk must be for the walks to be behind (Q702; P2-50c follow-up F1): twice
+ * `bim.source_linked_walk_hours` (1 to 168), and never less than a day. Twice the interval on purpose: it shows the
+ * folder budget falling behind, not one late walk; a fixed day would make every run partial at a 48 hour interval.
+ */
+export const walksBehindHours = (linkedWalkHours: number): number =>
+  Math.max(WALKS_BEHIND_HOURS, 2 * linkedWalkHours);
 /** One read of the source without the wait for budget room (a page with its retries). */
 const CALL_TIMEOUT_MS = 30_000;
 
@@ -936,7 +943,8 @@ export async function runBimSourceSync(
   // this run walked. One short read, also when the run's time is up (not when it is cancelled).
   if (!ctx.signal.aborted || ctx.timedOut) {
     const at = now();
-    const lag = await closing.walkLag(new Date(at.getTime() - WALKS_BEHIND_HOURS * 3_600_000));
+    const behindHours = walksBehindHours(settings.linkedWalkHours);
+    const lag = await closing.walkLag(new Date(at.getTime() - behindHours * 3_600_000));
     if (lag.behind > 0 && lag.oldest !== null) {
       warnings.push({
         code: 'walks_behind',

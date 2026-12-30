@@ -104,6 +104,7 @@ const pollRun = (): IntegrationRun => ({
 const health = (): IntegrationHealth => ({
   generatedAt: '2026-12-14T08:02:00.000Z',
   sourceSystem: 'datoms',
+  enabled: true,
   jobs: [
     {
       job: 'catalogue_sync',

@@ -1239,6 +1239,32 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('admin projects API on Postg
       expect((await link(b.id, { sourceSystem: 'hse', externalId: 'dup-1' })).statusCode).toBe(201);
     });
 
+    it('P2-50c F3 (Q723): a source of models (bim, autodesk_forma) is 422 source_system_not_linkable; DATOMS is linked', async () => {
+      const p = await makeProject({ name: 'Model sources' });
+      // Both are enabled rows of core.source_system (0028, 0038): only the decision of Q723 refuses them.
+      expect(
+        await q(
+          `SELECT code, enabled FROM core.source_system WHERE code IN ('bim', 'autodesk_forma') ORDER BY code`,
+        ),
+      ).toEqual([
+        { code: 'autodesk_forma', enabled: true },
+        { code: 'bim', enabled: true },
+      ]);
+      const before = await auditTotal();
+      for (const sourceSystem of ['bim', 'autodesk_forma']) {
+        const res = await link(p.id, { sourceSystem, externalId: 'model-src-1' });
+        expect(res.statusCode, sourceSystem).toBe(422);
+        expect(res.json()).toMatchObject({ code: 'source_system_not_linkable' });
+      }
+      expect(
+        await q(`SELECT count(*)::int AS n FROM core.project_source WHERE project_id = $1`, p.id),
+      ).toEqual([{ n: 0 }]);
+      expect(await auditTotal()).toBe(before);
+      expect(
+        (await link(p.id, { sourceSystem: 'datoms', externalId: 'model-src-1' })).statusCode,
+      ).toBe(201);
+    });
+
     it("linking resolves the site's linking to-do item and unlinking reopens it; the link row is kept", async () => {
       const p = await makeProject({ name: 'Todo target' });
       await q(

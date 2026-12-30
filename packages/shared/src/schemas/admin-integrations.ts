@@ -18,6 +18,28 @@ const orNull = <T extends z.ZodType>(schema: T) => z.union([schema, z.null()]);
  */
 export const AUTODESK_SOURCE_SYSTEM = 'autodesk_forma';
 
+/**
+ * `core.source_system.code` of the BIM model registry (migration 0028): the buildings, levels and zones that Nexus
+ * takes from a model carry it. Its rows come from a model, never from a site of a source.
+ */
+export const BIM_REGISTRY_SOURCE_SYSTEM = 'bim';
+
+/**
+ * The sources whose rows are models, not sites (P2-50c follow-up F3, Q723): a project is never linked to one of them
+ * by hand (`POST /v1/admin/projects/{id}/sources` is 422 `source_system_not_linkable`). The model source links its
+ * projects by the project code (Q701), and the registry is Nexus's own. No stored fact tells them apart from a
+ * source of sites yet (`core.source_system` holds only code, name and enabled), so this is the minimum list of codes
+ * the decision allows, kept beside the constants it names.
+ */
+export const MODEL_SOURCE_SYSTEMS: readonly string[] = [
+  BIM_REGISTRY_SOURCE_SYSTEM,
+  AUTODESK_SOURCE_SYSTEM,
+];
+
+/** Whether a project can be linked by hand to a site of this source (Q723): every source but the model ones. */
+export const isSiteLinkSource = (sourceSystem: string): boolean =>
+  !MODEL_SOURCE_SYSTEMS.includes(sourceSystem);
+
 /** The jobs that write `integration.sync_run` rows (the `job` column; `syncRunDetailsSchema` has one member each). */
 export const SYNC_RUN_JOBS = [
   'catalogue_sync',
@@ -302,6 +324,12 @@ export const integrationHealthSchema = z.object({
   /** The database clock when the numbers were read. */
   generatedAt: z.iso.datetime(),
   sourceSystem: z.string().max(INTEGRATION_SOURCE_CODE_MAX),
+  /**
+   * `core.source_system.enabled` as stored, the same value as in the source list (P2-50c follow-up F2). False: the
+   * source is switched off (for the model source the deploy kill switch, Q717). Its job then skips each run and
+   * writes no run row, so `jobs` alone cannot show it.
+   */
+  enabled: z.boolean(),
   jobs: z.array(jobHealthSchema),
   /** null for a source that records no `integration.api_call` rows (`API_CALL_SOURCES`; Q676): shown as "—", never 0. */
   budget: orNull(budgetUsageSchema),

@@ -1,5 +1,9 @@
 import { createTestDatabase, testDatabaseAdminUrl, type TestDatabase } from '@nexus/db/testing';
-import { INTEGRATION_HEALTH_JOBS, integrationSourceListSchema } from '@nexus/shared';
+import {
+  INTEGRATION_HEALTH_JOBS,
+  integrationHealthSchema,
+  integrationSourceListSchema,
+} from '@nexus/shared';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
@@ -75,9 +79,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           lastRun: null,
         })),
       );
-      // The model source is switched off until its keys are wired (Q527), and still listed (Q670).
+      // The model source is listed with its own job; `enabled` is the row's (the Q717 kill switch), checked above.
       expect(items.find((s) => s.sourceSystem === 'autodesk_forma')).toMatchObject({
-        enabled: false,
         jobs: ['bim_source_sync'],
       });
       expect((await one('datoms'))!.jobs).toEqual([
@@ -110,6 +113,37 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         ).toBe(200);
       } finally {
         await admin.query(`DELETE FROM core.source_system WHERE code = 'p2_50c_sample'`);
+      }
+    });
+
+    it('health says whether the source is enabled, as the source list does (P2-50c F2)', async () => {
+      await admin.query(
+        `INSERT INTO core.source_system (code, name, enabled)
+         VALUES ('p2_50c_off', 'Switched off', false), ('p2_50c_on', 'Switched on', true)`,
+      );
+      try {
+        const health = async (code: string) => {
+          const res = await t.get(`/v1/admin/integrations/health?sourceSystem=${code}`);
+          expect(res.statusCode).toBe(200);
+          return integrationHealthSchema.parse(res.json());
+        };
+        expect(await health('p2_50c_off')).toMatchObject({
+          sourceSystem: 'p2_50c_off',
+          enabled: false,
+          jobs: [],
+        });
+        expect(await health('p2_50c_on')).toMatchObject({
+          sourceSystem: 'p2_50c_on',
+          enabled: true,
+        });
+        // Every listed source: the same value in both answers, the row's.
+        for (const item of await sources()) {
+          expect((await health(item.sourceSystem)).enabled, item.sourceSystem).toBe(item.enabled);
+        }
+      } finally {
+        await admin.query(
+          `DELETE FROM core.source_system WHERE code IN ('p2_50c_off', 'p2_50c_on')`,
+        );
       }
     });
 

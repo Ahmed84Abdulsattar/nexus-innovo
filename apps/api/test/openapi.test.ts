@@ -255,6 +255,6 @@ describe('the OpenAPI document', () => {
     );
     expect(
       codesOf(doc.paths['/v1/admin/link-todo/{id}/confirm']?.['post']?.responses['422'])?.codes,
-    ).toEqual(['link_todo_not_site', 'source_system_unavailable']);
+    ).toEqual(['link_todo_not_site', 'source_system_unavailable', 'source_system_not_linkable']);
   });
 });

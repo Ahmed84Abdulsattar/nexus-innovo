@@ -1517,6 +1517,9 @@ paths:
                 type: object
                 description: Only the addition is described. The rest is the phase 1 answer.
                 properties:
+                  enabled:
+                    type: boolean
+                    description: core.source_system.enabled as stored, the same value as in /sources (P2-50c). False when the source is switched off (for the model source the deploy kill switch, Q717); its job then skips each run and writes no run row, so jobs alone cannot show it.
                   jobs:
                     type: array
                     items:
@@ -1561,6 +1564,7 @@ paths:
                     type: [object, 'null']
                     description: As in phase 1; null for a source that records no `integration.api_call` rows, today every source but `datoms` (Q676). Shown as "—", never 0.
               example:
+                enabled: true
                 jobs:
                   - job: bim_source_sync
                     lastRun:

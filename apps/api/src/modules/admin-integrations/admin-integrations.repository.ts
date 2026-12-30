@@ -393,9 +393,11 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
       .execute(async (trx) => {
         await sql`SET LOCAL statement_timeout = '5s'`.execute(trx);
         // Any code of core.source_system, enabled or not: a source that is switched off still has its runs to show.
-        const known = await sql<{ code: string }>`
-          SELECT code FROM core.source_system WHERE code = ${sourceSystem}`.execute(trx);
-        if (known.rows.length === 0) return null;
+        // `enabled` as stored, as the source list gives it (P2-50c F2): a source switched off writes no run row.
+        const known = await sql<{ code: string; enabled: boolean }>`
+          SELECT code, enabled FROM core.source_system WHERE code = ${sourceSystem}`.execute(trx);
+        const source = known.rows[0];
+        if (source === undefined) return null;
         const jobs = [...integrationHealthJobsOf(sourceSystem)];
         const sources = jobs.map(sourceOf);
         const jobSources = sql`unnest(${jobs}::text[], ${sources}::text[]) AS j(job, src)`;
@@ -518,6 +520,7 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
         return {
           generatedAt,
           sourceSystem,
+          enabled: source.enabled,
           jobs: jobHealth,
           budget: await this.budget(trx, sourceSystem),
           linkTodos: await this.linkTodos(trx, sourceSystem),

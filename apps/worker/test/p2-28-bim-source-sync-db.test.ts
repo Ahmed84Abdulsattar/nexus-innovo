@@ -18,6 +18,7 @@ import type {
 } from '../src/jobs/bim-source-sync/bim-source-steps.js';
 import {
   isTransientSourceError,
+  walksBehindHours,
   runBimSourceSync,
   type BimSourceSyncMemory,
   type BimSourceSyncOutcome,
@@ -1469,6 +1470,37 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
     expect(caught.details.walks).toMatchObject({ due: 2, done: 2, left: 0 });
     expect(codes(caught.details)).not.toContain('walks_behind');
     expect(caught.status).toBe('ok');
+  });
+
+  it('Q702, P2-50c F1: the limit of walks_behind is twice bim.source_linked_walk_hours, at least a day', async () => {
+    expect([1, 2, 12, 13, 48, 168].map(walksBehindHours)).toEqual([24, 24, 24, 26, 96, 336]);
+    const a = smallTree();
+    await setting('bim.source_linked_walk_hours', 48);
+    try {
+      expect((await run()).status).toBe('ok');
+      // At a 48 hour interval a walk of 50 hours ago is on time: not behind, the run is ok.
+      const ago = async (hours: number) =>
+        admin.query(
+          `UPDATE bim.source_project SET last_walk_at = $1, last_walk_attempt_at = $1 WHERE external_id = $2`,
+          [new Date(clock - hours * 60 * MINUTE), a.projectId],
+        );
+      await ago(50);
+      nextTick();
+      const onTime = await run({ ctx: context(() => true) });
+      expect(codes(onTime.details)).not.toContain('walks_behind');
+      // Past twice the interval (96 hours) it is behind.
+      await ago(100);
+      nextTick();
+      const behind = await run({ ctx: context(() => true) });
+      expect(behind.status).toBe('partial');
+      expect(behind.details.warnings).toContainEqual({
+        code: 'walks_behind',
+        oldestWalkHours: 100,
+        projects: 1,
+      });
+    } finally {
+      await setting('bim.source_linked_walk_hours', 2);
+    }
   });
 
   it('grants: the API role cannot run the sync or write a catalogue row', async () => {

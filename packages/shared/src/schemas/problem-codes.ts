@@ -40,6 +40,8 @@ export const PROBLEM_CODES = [
   'source_site_project_changed',
   // /admin/projects/{id}/sources (and link-todo confirm, which links through the same code)
   'source_system_unavailable', // 422
+  // the source's rows are models, not sites: never linked by hand (P2-50c F3, Q723)
+  'source_system_not_linkable', // 422
   'source_already_linked',
   'source_link_unlinked',
   'source_feed_taken',
