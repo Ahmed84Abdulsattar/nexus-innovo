@@ -326,6 +326,8 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
     expect(where).toEqual(
       expect.arrayContaining([
         '.github/workflows/ci.yml',
+        // P2-36a review L4: the loading measurement's workflow of its own is read like every other.
+        '.github/workflows/perf.yml',
         'infra/main.bicep',
         'apps/api/Dockerfile',
         'package.json',

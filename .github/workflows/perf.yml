@@ -1,0 +1,72 @@
+# P2-36a: `pnpm perf:full`, the full run of the loading measurement in Chromium (docs/14 "Loading performance").
+# On demand only: add the label `perf-full` to a pull request, or, once this file is on main, Actions, "perf", "Run
+# workflow" or `gh workflow run perf.yml --ref <branch>` (GitHub starts a workflow by hand only from the default
+# branch). A workflow of its own (review L4), so a perf run does not run the whole suite again. The reference machine is the demo laptop; a run
+# here gives the same table on a CI machine. The report and the trace of every failed case are kept as the artifact
+# `perf-full-report`. A trace holds the dev sign-in token of a sample user that only this job's API accepted (its
+# key pair is made in memory at start).
+name: perf
+
+# `pull_request: labeled`: only people with write access can add a label, so a fork cannot start the run. A run for a
+# pull request from a fork gets no secrets and a read-only token whatever this file says; this workflow uses no
+# secret at all and asks only for `contents: read`. Any other label starts nothing (the job's `if`).
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  perf-full:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'perf-full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_ADMIN_URL: postgres://postgres@localhost:5432/postgres
+      # The commit measured: the pull request's head (not GitHub's merge commit), else the branch run by hand.
+      PERF_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # As in e2e.yml: the runner image has the libraries Chromium needs; they are installed only if it does not start.
+      - name: Chromium
+        run: |
+          pnpm --filter @nexus/api exec playwright install chromium
+          start='import("@playwright/test").then(async ({ chromium }) => (await chromium.launch()).close())'
+          if ! pnpm --filter @nexus/api exec node -e "$start"; then
+            pnpm --filter @nexus/api exec playwright install-deps chromium
+            pnpm --filter @nexus/api exec node -e "$start"
+          fi
+      - name: pnpm perf:full
+        run: pnpm perf:full
+      - name: Keep the report and the traces
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: perf-full-report
+          path: apps/api/test/perf/out/
+          if-no-files-found: ignore
+          retention-days: 14

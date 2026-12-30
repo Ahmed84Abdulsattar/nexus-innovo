@@ -11,7 +11,9 @@
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:perf": "vitest run --config vitest.perf.config.ts"
+    "test:perf": "vitest run --config vitest.perf.config.ts",
+    "perf:check": "vitest run --config vitest.perf-check.config.ts",
+    "perf:full": "vitest run --config vitest.perf-full.config.ts"
   },
   "dependencies": {
     "@azure/identity": "catalog:",
@@ -41,6 +43,7 @@
     "@nexus/config": "workspace:*",
     "@nexus/connectors-core": "workspace:*",
     "@nexus/connectors-datoms": "workspace:*",
+    "@playwright/test": "catalog:",
     "@swc-node/register": "catalog:",
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
