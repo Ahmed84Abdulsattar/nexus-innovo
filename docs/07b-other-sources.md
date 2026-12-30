@@ -373,7 +373,7 @@ A review fails a connector that: returns a person or a plate in any field, puts 
 | `two_legged_one_file` (second) | Two-legged (`client_credentials`), for the browser only | `data:read:<version urn>` alone |
 | `service_account_viewables` (third) | The service account's assertion | `viewables:read` alone |
 
-  The version urn is the file version's id as Autodesk lists it, not base64. Choices 4 and 5 of the decision are not token choices of one client and are not built. Which choice is used is fixed after P2-41a and P2-41b (Q430). **The setting (P2-38) is the API's environment variable `AUTODESK_VIEWER_TOKEN_CHOICE`**, not a `core.setting` row (Q570); blank means `service_account_viewables`. The API's sign-in client takes half of the exchange limit (`budgetShare` 0.5, `API_EXCHANGE_BUDGET_SHARE` in `apps/api/src/modules/bim/autodesk/model-host.ts`); the worker has the other half.
+  The version urn is the file version's id as Autodesk lists it, not base64. Choices 4 and 5 of the decision are not token choices of one client and are not built. Which choice is used is fixed after P2-41a and P2-41b (Q430). **The setting (P2-38) is the API's environment variable `AUTODESK_VIEWER_TOKEN_CHOICE`**, not a `core.setting` row (Q570); blank means `service_account_viewables`. The API's sign-in clients take half of the exchange limit together (`API_EXCHANGE_BUDGET_SHARE` 0.5 in `apps/api/src/modules/bim/autodesk/model-host.ts`), each replica that half divided by `API_MAX_REPLICAS` (Q780); the worker has the other half.
 
 ### 8.3 The reads, and the pages they come from
 

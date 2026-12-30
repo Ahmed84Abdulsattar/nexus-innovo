@@ -199,6 +199,10 @@ export const REGION_HEADER_OF: Readonly<Partial<Record<AutodeskEndpointClass, st
  * VERIFY IN P2-41b (Q517): the exact hosts. What the pages show: a stored file is on Amazon S3 or on Autodesk's
  * CDN (the download tutorial and the signeds3download page); a derivative file is on Autodesk's derivative CDN,
  * with CloudFront cookies (the signedcookies page). Narrow this list to the hosts seen on the first real run.
+ *
+ * TODO(P2-41b, Q517, Q783): kept as endings for now (P2-SEC decision). After P2-41b's first real run, replace the
+ * endings with the exact hosts that run saw (and their regional twins), and change the test "knows the hosts by
+ * their ending" in test/connector.test.ts with them. IP addresses, ports, http and other hosts stay refused.
  */
 export const SIGNED_HOST_SUFFIXES = ['.amazonaws.com', '.autodesk.com'] as const;
 

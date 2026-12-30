@@ -14,15 +14,25 @@ import {
   BUILDING_SHAPES_MAX_PROJECTS_MIN,
   BUILDING_SHAPES_MIN_SCALE_MAX,
   BUILDING_SHAPES_MIN_SCALE_MIN,
+  hideSecretValues,
   logLevelEnvSchema,
   type LogLevel,
 } from '@nexus/shared';
 import { z } from 'zod';
 import {
+  AUTODESK_ENV,
+  MAX_REPLICAS_WITHOUT_SHARED_COUNT,
+  ONE_FILE_VIEWER_TOKEN_CHOICES,
   VIEWER_TOKEN_CHOICES,
   type ViewerTokenChoice,
 } from '../modules/bim/autodesk/viewer-token-choices.js';
 import { devModeProblems } from './dev-mode-guards.js';
+
+/** The two Autodesk variables that are secrets: hidden in a logged config (Q795). */
+const AUTODESK_SECRET_NAMES: readonly string[] = [
+  AUTODESK_ENV.clientSecret,
+  AUTODESK_ENV.privateKey,
+];
 
 /**
  * Environment of the API, validated once at startup (docs/04 "Environment variables").
@@ -326,8 +336,31 @@ const envSchema = z
       (v) => (typeof v === 'string' ? (v.trim() === '' ? undefined : v.trim()) : v),
       z.enum(VIEWER_TOKEN_CHOICES).optional(),
     ),
+    /**
+     * The largest number of API replicas that may run at once (Q780). Not a secret. Each replica keeps its own
+     * count of Autodesk token exchanges, so each uses the API's exchange share divided by this number, and N
+     * replicas together keep to the API's share. Default 1. Set it to the scale rule's maximum wherever the API can
+     * run more than one replica (prod). A whole number from 1 to 100; any other value stops the API at start.
+     */
+    API_MAX_REPLICAS: z.preprocess(
+      blankToUndefined,
+      z.coerce.number().int().min(1).max(100).default(1),
+    ),
   })
   .superRefine((env, ctx) => {
+    // A one-file viewer token choice spends one exchange per model version, counted per replica: above
+    // MAX_REPLICAS_WITHOUT_SHARED_COUNT replicas the replicas together could pass the API's share (Q780).
+    if (
+      env.AUTODESK_VIEWER_TOKEN_CHOICE !== undefined &&
+      ONE_FILE_VIEWER_TOKEN_CHOICES.includes(env.AUTODESK_VIEWER_TOKEN_CHOICE) &&
+      env.API_MAX_REPLICAS > MAX_REPLICAS_WITHOUT_SHARED_COUNT
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['API_MAX_REPLICAS'],
+        message: `a one-file AUTODESK_VIEWER_TOKEN_CHOICE allows at most ${MAX_REPLICAS_WITHOUT_SHARED_COUNT} API replicas: more need a token exchange count the replicas share, which is not built (Q780). Lower API_MAX_REPLICAS or use service_account_viewables`,
+      });
+    }
     const cors = parseOrigins(env.CORS_ALLOWED_ORIGINS ?? '', env.APP_ENV);
     for (const message of cors.problems) {
       ctx.addIssue({ code: 'custom', path: ['CORS_ALLOWED_ORIGINS'], message });
@@ -536,14 +569,17 @@ export interface AppConfig {
   };
   autodesk: {
     /**
-     * The Autodesk variables of the environment, by name; undefined when not set. SECRETS: never log this object.
-     * Read only by `apps/api/src/modules/bim/autodesk/`.
+     * The Autodesk variables of the environment, by name; undefined when not set. The client secret and the private
+     * key are hidden (`hideSecretValues`, Q795): they read by name, but JSON, inspect, keys and a spread never show
+     * them. Read only by `apps/api/src/modules/bim/autodesk/`.
      */
     env: Readonly<Record<string, string | undefined>>;
     /** AUTODESK_VIEWER_TOKEN_CHOICE, checked at start; undefined means the default choice. */
     viewerTokenChoice: ViewerTokenChoice | undefined;
     /** APP_ENV: outside `local` a model host with no service account is logged at error level (Q711). */
     appEnv: AppConfig['appEnv'];
+    /** API_MAX_REPLICAS: this replica's exchange share is the API's share divided by it (Q780). */
+    maxReplicas: number;
   };
 }
 
@@ -640,15 +676,20 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
       },
     },
     autodesk: {
-      env: {
-        AUTODESK_CLIENT_ID: e.AUTODESK_CLIENT_ID,
-        AUTODESK_CLIENT_SECRET: e.AUTODESK_CLIENT_SECRET,
-        AUTODESK_SERVICE_ACCOUNT_ID: e.AUTODESK_SERVICE_ACCOUNT_ID,
-        AUTODESK_SERVICE_ACCOUNT_KEY_ID: e.AUTODESK_SERVICE_ACCOUNT_KEY_ID,
-        AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: e.AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY,
-      },
+      // The two secrets read by name but never print in a logged config (Q795, the worker's redactor).
+      env: hideSecretValues(
+        {
+          AUTODESK_CLIENT_ID: e.AUTODESK_CLIENT_ID,
+          AUTODESK_CLIENT_SECRET: e.AUTODESK_CLIENT_SECRET,
+          AUTODESK_SERVICE_ACCOUNT_ID: e.AUTODESK_SERVICE_ACCOUNT_ID,
+          AUTODESK_SERVICE_ACCOUNT_KEY_ID: e.AUTODESK_SERVICE_ACCOUNT_KEY_ID,
+          AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: e.AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY,
+        },
+        AUTODESK_SECRET_NAMES,
+      ),
       viewerTokenChoice: e.AUTODESK_VIEWER_TOKEN_CHOICE,
       appEnv: e.APP_ENV,
+      maxReplicas: e.API_MAX_REPLICAS,
     },
   };
 }

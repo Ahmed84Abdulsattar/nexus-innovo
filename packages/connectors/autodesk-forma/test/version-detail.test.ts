@@ -250,3 +250,33 @@ describe('mapVersionDetail', () => {
     expect(detail.planTies.map((t) => t.levelGuid)).toEqual([revit.levelL01, revit.levelL02]);
   });
 });
+
+describe('mapLevelData: the keys of locationParameters come from the file (P2-SEC, Q784)', () => {
+  it('a key __proto__, constructor or prototype is dropped, and the map has no prototype', () => {
+    // JSON.parse makes `__proto__` an own key, as a parsed answer of Autodesk would.
+    const body: unknown = JSON.parse(
+      '{"locationParameters":{"__proto__":"x","constructor":"y","prototype":3,"placeName":"Synthetic place","polluted":true}}',
+    );
+    const parameters = mapLevelData(body).georeference.locationParameters;
+    expect(parameters).toBeDefined();
+    expect(Object.getPrototypeOf(parameters)).toBeNull();
+    expect(Object.keys(parameters!).sort()).toEqual(['placeName', 'polluted']);
+    expect(parameters!['placeName']).toBe('Synthetic place');
+    expect(Object.prototype.hasOwnProperty.call(parameters, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(parameters, 'constructor')).toBe(false);
+    // Nothing reached the prototype every object shares.
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+    expect(JSON.parse(JSON.stringify(parameters))).toEqual({
+      placeName: 'Synthetic place',
+      polluted: true,
+    });
+  });
+
+  it('an object value under __proto__ changes nothing either', () => {
+    const body: unknown = JSON.parse(
+      '{"locationParameters":{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}}}}',
+    );
+    expect(mapLevelData(body).georeference.locationParameters).toBeUndefined();
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+  });
+});

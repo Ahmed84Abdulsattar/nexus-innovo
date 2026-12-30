@@ -7,7 +7,7 @@ import {
   type DatabaseAuth,
 } from '@nexus/db';
 import { AUTODESK_ENV } from '@nexus/connectors-autodesk-forma';
-import { logLevelEnvSchema, type LogLevel } from '@nexus/shared';
+import { hideSecretValues, logLevelEnvSchema, REDACTED, type LogLevel } from '@nexus/shared';
 import { z } from 'zod';
 
 /**
@@ -89,8 +89,10 @@ export interface WorkerConfig {
   eventsNonProd: boolean;
   /**
    * The Autodesk service account of the model source (P2-28, P2-29; Q706), from the five `AUTODESK_*` variables of
-   * docs/04, by name. Values are SECRETS: never log them. Absent when none of the five is set: then there is no
-   * model source and `bim-source-sync` is not registered. Some but not all set fails the start-up.
+   * docs/04, by name. `AUTODESK_CLIENT_SECRET` and `AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY` are SECRETS: they are read
+   * by name only and a logged config shows `[redacted]` for them (`readAutodeskEnv`, P2-SEC). Absent when none of
+   * the five is set: then there is no model source and `bim-source-sync` is not registered. Some but not all set
+   * fails the start-up.
    */
   autodesk?: { env: Readonly<Record<string, string>> };
   /**
@@ -127,7 +129,27 @@ export function readAutodeskEnv(
       `Invalid environment:\n  ${missing.join(', ')}: not set. The Autodesk service account needs all of ${AUTODESK_ENV_NAMES.join(', ')}, or none of them (then the model source sync does not run)`,
     );
   }
-  return { env: Object.fromEntries(AUTODESK_ENV_NAMES.map((name) => [name, env[name]!])) };
+  return { env: redactedAutodeskEnv(env) };
+}
+
+/** The two Autodesk variables that are secrets (P2-SEC): the APS application's secret and the private key. */
+export const AUTODESK_SECRET_ENV_NAMES: readonly string[] = [
+  AUTODESK_ENV.clientSecret,
+  AUTODESK_ENV.privateKey,
+];
+
+/** What a logged config shows in place of a secret (the shared redactor's word). */
+export { REDACTED };
+
+/**
+ * The five variables, readable by name (`env.AUTODESK_CLIENT_SECRET`, as the connector's factory reads them), but a
+ * logged config never prints the two secrets (P2-SEC, Q795; like the private fields of `AutodeskSignInClient`):
+ * `hideSecretValues` of `@nexus/shared`, the same redactor the API uses for its `config.autodesk.env`.
+ */
+function redactedAutodeskEnv(env: NodeJS.ProcessEnv): Readonly<Record<string, string>> {
+  const values: Record<string, string> = {};
+  for (const name of AUTODESK_ENV_NAMES) values[name] = env[name]!;
+  return hideSecretValues<string>(values, AUTODESK_SECRET_ENV_NAMES);
 }
 
 export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {

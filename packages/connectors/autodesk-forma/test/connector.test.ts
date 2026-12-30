@@ -903,6 +903,8 @@ describe('review of P2-29, M1: a signed address may only point at Autodesk stora
   const HOSTILE = [
     'https://169.254.169.254/latest/meta-data/',
     'https://10.0.0.5/x',
+    'https://127.0.0.1/x',
+    'https://52.216.8.1/x',
     'https://2130706433/x',
     'https://0x7f000001/x',
     'https://[::1]/x',
@@ -917,6 +919,11 @@ describe('review of P2-29, M1: a signed address may only point at Autodesk stora
     'https://autodesk.com.evil.example/x',
     'https://user:pass@bucket.s3.amazonaws.com/x',
     'https://bucket.s3.amazonaws.com:8443/x',
+    'https://bucket.s3.amazonaws.com:80/x',
+    'https://cdn.derivative.autodesk.com:4443/x',
+    'http://cdn.derivative.autodesk.com/x',
+    'https://autodesk.com/x',
+    'https://amazonaws.com/x',
     'https://bucket.s3.amazonaws.com.:443/x',
     'http://bucket.s3.amazonaws.com/x',
     'ftp://bucket.s3.amazonaws.com/x',
@@ -1297,6 +1304,73 @@ describe('review of P2-29: a stored file as it comes', () => {
     await expect(read(await broken.downloadVersion(ref, { maxBytes: 1000 }))).rejects.toMatchObject(
       { code: 'unreachable' },
     );
+  });
+
+  it('P2-SEC (Q785): a stream that sends a byte inside every idle window still ends at the overall deadline, as a timeout', async () => {
+    const fake = fakeAutodesk();
+    let pulls = 0;
+    const endless = (): ReadableStream<Uint8Array> =>
+      new ReadableStream({
+        async pull(controller) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          pulls += 1;
+          controller.enqueue(new TextEncoder().encode('x'));
+        },
+      });
+    const connector = makeConnector(fake, {
+      fetch: withBody(fake, endless),
+      streamIdleTimeoutMs: 200,
+    });
+    const started = Date.now();
+    await expect(
+      read(await connector.downloadVersion(ref, { maxBytes: 1_000_000, deadlineMs: 150 })),
+    ).rejects.toMatchObject({ name: 'AutodeskRequestError', code: 'timeout' });
+    const took = Date.now() - started;
+    expect(took).toBeGreaterThanOrEqual(140);
+    expect(took).toBeLessThan(5000);
+    // The idle timeout alone would never have ended it: bytes kept coming.
+    expect(pulls).toBeGreaterThan(2);
+  });
+
+  it('P2-SEC (Q785): the deadline also ends a request that is still waiting for its answer, and the caller signal still wins as aborted', async () => {
+    const fake = fakeAutodesk();
+    const hanging = ((input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+      String(input).includes('/signeds3download')
+        ? new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), {
+              once: true,
+            });
+          })
+        : fake.fetch(input, init)) as typeof fetch;
+    const connector = makeConnector(fake, { fetch: hanging });
+    const started = Date.now();
+    await expect(
+      connector.downloadVersion(ref, { maxBytes: 1000, deadlineMs: 50 }),
+    ).rejects.toMatchObject({ name: 'AutodeskRequestError', code: 'timeout' });
+    expect(Date.now() - started).toBeLessThan(5000);
+
+    // A caller that leaves while the deadline is still far: an abort, not a timeout.
+    const leaving = new AbortController();
+    setTimeout(() => leaving.abort(), 20);
+    const left = await connector
+      .downloadVersion(ref, { maxBytes: 1000, deadlineMs: 60_000, signal: leaving.signal })
+      .catch((e: unknown) => e);
+    expect(left).toBeInstanceOf(Error);
+    expect(left).not.toMatchObject({ code: 'timeout' });
+  });
+
+  it('P2-SEC (Q785): a download inside its deadline is whole, and a deadline that is not a number above 0 is refused', async () => {
+    const fake = fakeAutodesk();
+    const connector = makeConnector(fake);
+    const bytes = await read(
+      await connector.downloadVersion(ref, { maxBytes: 1000, deadlineMs: 60_000 }),
+    );
+    expect(bytes.toString()).toBe(SYNTHETIC_PDF_TEXT);
+    for (const deadlineMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(connector.downloadVersion(ref, { maxBytes: 1000, deadlineMs })).rejects.toThrow(
+        RangeError,
+      );
+    }
   });
 });
 

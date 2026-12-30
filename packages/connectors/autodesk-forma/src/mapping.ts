@@ -482,6 +482,9 @@ export interface AutodeskLevelData {
   invalidRows: number;
 }
 
+/** Keys a file may not set in a map Nexus builds from it: they name the object machinery, never a place (Q784). */
+const UNSAFE_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function mapLevelData(body: unknown): AutodeskLevelData {
   const root = isRecord(body) ? body : {};
   const levels: AutodeskLevel[] = [];
@@ -537,9 +540,13 @@ export function mapLevelData(body: unknown): AutodeskLevelData {
   }
   // TO NARROW AFTER THE SPIKE (P2-41a, Q504): today every plain value is passed on, because no page lists the
   // keys. Once the spike has shown which keys place a building, only those named keys are kept here.
+  // The keys come from the file (untrusted): the object has no prototype, so a key `__proto__` is a plain key and
+  // never changes what the object is, and the keys that name the object machinery are dropped, because a later
+  // copy into an ordinary object (a spread, a parse) would give them their special meaning again (P2-SEC, Q784).
   if (isRecord(root.locationParameters)) {
-    const plain: Record<string, string | number | boolean> = {};
+    const plain = Object.create(null) as Record<string, string | number | boolean>;
     for (const [key, value] of Object.entries(root.locationParameters).slice(0, 32)) {
+      if (UNSAFE_KEYS.has(key)) continue;
       if (typeof value === 'boolean' || finite(value) !== undefined) {
         plain[key] = value as number | boolean;
       } else if (typeof value === 'string' && value.length <= 200) {
