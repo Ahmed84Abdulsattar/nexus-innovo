@@ -163,6 +163,33 @@ The log lines (`nexus.bim_zone.not_shown`, `nexus.bim_zone.read_failed`, `nexus.
 
 **Retiring a level (Q538).** The zones step retires the zones of retired levels, buildings, models and projects from the state at every run (step 1). A writer that wants them retired in its own transaction may call `retireZonesOfLevels(trx, levelIds, at)`; nothing requires it.
 
+### 1.5 `ModelShapeReader`: the shape of one model version (P2-48b)
+
+A model source that can place a building implements `readShape(version)` next to `ModelSourceConnector` (`packages/connectors/core/src/model-shape-reader.ts`). Read-only.
+
+- **The answer** is `{ found: true, outline, outlineMissing?, box? }` or `{ found: false, reason }`. `outline` is `{ kind: 'outline' | 'bounding_box', geometry }` with the geometry as GeoJSON (Polygon or MultiPolygon) in **WGS 84**; null with `outlineMissing` `no_georeference` (the model has no placement on the earth) or `outline_not_readable`. `box` is the model's bounding box heights in **metres** (`bottomM`, `topM`) and `sharesLevelZero`, true only when it is proven that the box and the level elevations count from one zero. `found: false` means the source cannot answer for this version yet (no manifest, not converted); nothing is changed then.
+- **The source's knowledge stays in the reader (Q679):** it turns model coordinates and the georeference into WGS 84 and its unit into metres. The worker never converts and never places a model by the project's pin.
+- **No source implements it today (Q678).** The Autodesk connector has the raw reads (`readOutline`, `readGeoreference`, section 8.4), but how they become WGS 84 is not proven: the spike P2-41a must confirm the list in **Q681**. The adapter then lives in `packages/connectors/autodesk-forma` and maps the connector's answers: `no_georeference` to `outlineMissing: no_georeference`; `svf2_not_downloadable`, `no_graphics_pack`, `no_bounding_box`, `no_3d_viewable` to `outline_not_readable`; `no_manifest`, `not_converted` to `found: false`.
+
+**The shape fill (`apps/worker/src/jobs/bim-shape-fill/`)** is a step of `bim-source-sync`, right after `model-sync` (`withShapeStep(afterVersions, shape)`; `SHAPE_STEP_RUNS_AFTER`), so the zones stay last. Not wired until a reader and the keys exist. One run:
+
+1. **What to read.** Every live model of the source with a current (`ready`) version and a live building. A model whose current version is not the newest live source version read to the end waits (P2-50 has not written its levels; Q684; one log line counts them, `levels_pending`). The inputs besides the version are hashed (`shapeInputHash`): the building's live levels, the building, the project's point and boundary, `SPATIAL_MAX_SHAPE_DISTANCE_M`. A model whose version and hash match the cursor's `done` is not read; one whose version failed within 24 hours (`SHAPE_RETRY_MS`, `tried`) neither. So a version is read once per set of inputs, whatever the number of users or runs (hard rule 4).
+2. **One read** inside `run.call` with the job's `callOptions` (the request budget and the run's time apply; the reader's `readTimeoutMs`, else 60 s, Q683).
+3. **The plan** (`planShape`, pure): the outline through `cleanBuildingFootprint` of `@nexus/shared` (the checks of a zone outline, shared as `cleanPolygonGeometry`, with a longer or larger outline simplified to at most 500 positions a ring and 60 KB of text, never refused for its length; Q680), its centroid measured from the project's boundary, else its point, else not checked (Q682), and the height (`buildingHeight`, whole centimetres: the last level's top less the lowest level at or above 0; with no such level, the box's height; the box's top less a level's elevation only when `sharesLevelZero`; a value not above 0 or above 1,000 m is null).
+4. **The write**: the unit in one statement (`docs/06` §3 item 28). A read that ends with a reason while an outline of ANOTHER version is stored writes nothing and keeps that outline whole (Q685).
+
+| Case | What happens |
+| --- | --- |
+| An outline that passes | Stored with its kind, `footprint_source = 'model'`, the height, the version and the time. |
+| No georeference, no outline readable | `footprint` null with the reason; never a pin. |
+| An outline refused by a check | `geometry_invalid` (the check's own code in the log, `detail`). |
+| Too far | `too_far_from_project` when the centroid is more than the limit from the project. |
+| A failed read, `found: false` | Nothing written; read again after 24 hours; `notShown` says `outline_not_readable` (Q686). |
+| A failed write | Logged (`write_failed`) and backed off; no `notShown` line. |
+| The budget or the time | Cuts the step, with no back-off. The cursor is saved even then. |
+
+`notShown[]` gets one `building_shape` line per building whose current outline is not on the map (the full list at every run). The log lines (`nexus.bim_shape.not_shown`, `read_failed`, `write_failed`, `simplified`, `height_not_stored`, `cursor_save_failed`) carry the model id, a fixed reason or an error's name, and counts. Never a name and never a message of the source or of the database.
+
 ## 2. Where the code differs from the sketch in `05` section 11.1
 
 ADR 0020 names the interfaces and their methods; the code uses exactly those names. `05` section 11.1 had a sketch of the types "to be fixed in task P2-04". The final types differ from the sketch in these points (the sketch in `05` now shows the final form):

@@ -201,7 +201,7 @@ describe('cleanBuildingFootprint', () => {
 
 describe('where an outline is', () => {
   it('the centroid is the middle of the area, holes taken out', () => {
-    const [x, y] = footprintCentroid({ type: 'Polygon', coordinates: [CCW] });
+    const [x, y] = footprintCentroid({ type: 'Polygon', coordinates: [CCW as [number, number][]] });
     expect(x).toBeCloseTo(55.1005, 9);
     expect(y).toBeCloseTo(25.1005, 9);
   });

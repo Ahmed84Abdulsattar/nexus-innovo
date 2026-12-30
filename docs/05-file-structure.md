@@ -253,6 +253,9 @@ nexus/
 │           │   ├── datoms-auth-gate.ts     # one 15-minute pause for all DATOMS jobs after a 401, or a 403 of the Asset List / bulk
 │           │   │                           #   (an events 403 stops only events-sync)
 │           │   ├── rollup.job.ts           # SQL once per CLOSED 5-min bucket (+2 poll intervals), then 1h, 1d (ADR 0007)
+│           │   ├── bim-shape-fill/         # P2-48b: the building's outline and height from the current model version. A step of
+│           │   │                           #   bim-source-sync (bim-shape-fill.step.ts), the pure plan (bim-shape-plan.ts) and the
+│           │   │                           #   store. NOT WIRED: no shape reader exists until the spike (Q678, Q681)
 │           │   ├── bim-zone-sync/          # P2-51: the model's rooms and areas become core.zone rows. A step of bim-source-sync
 │           │   │                           #   (bim-zone-sync.step.ts), the pure plan (bim-zone-plan.ts) and the store. NOT WIRED: no
 │           │   │                           #   room reader exists (Q506) and there are no keys (Q527)
