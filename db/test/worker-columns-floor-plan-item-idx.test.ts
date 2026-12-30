@@ -6,18 +6,19 @@ import { migrate } from '../src/admin/migrate.js';
 import { createTestDatabase, testDatabaseAdminUrl } from '../src/testing.js';
 
 /**
- * Migration 0036_project_module_worker_columns (P2-50b; docs/06 section 3 item 20 and section 9), its down (review
- * N4): the worker's column grants on core.project_module go back to the table-wide INSERT and UPDATE of 0026 and the index
- * bim.floor_plan_live_item_idx goes; up (and roles.sql after it) narrows the grants again and makes the index.
+ * Migration 0036_worker_columns_floor_plan_item_idx (P2-50b; docs/06 section 3 item 20 and section 9), its down (review
+ * N4): the worker's column grants on core.project_module go back to the table-wide INSERT and UPDATE of 0026, the indexes
+ * bim.floor_plan_live_item_idx and bim.source_project_project_idx go, and bim.api_source_item is the view of 0032
+ * again; up (and roles.sql after it) gives all of it back.
  */
 const FROM_0036 = readdirSync(fileURLToPath(new URL('../migrations/', import.meta.url)))
   .filter((f) => /^\d{4}_.+\.sql$/.test(f))
   .map((f) => f.replace(/\.sql$/, ''))
-  .filter((name) => name >= '0036_project_module_worker_columns')
+  .filter((name) => name >= '0036_worker_columns_floor_plan_item_idx')
   .sort();
 
 describe.skipIf(testDatabaseAdminUrl === undefined)(
-  '0036_project_module_worker_columns (PostgreSQL)',
+  '0036_worker_columns_floor_plan_item_idx (PostgreSQL)',
   () => {
     it('down gives back the table-wide INSERT and UPDATE; up gives the column lists again', async () => {
       const fresh = await createTestDatabase();
@@ -33,7 +34,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
                     has_column_privilege('nexus_worker', 'core.project_module', 'last_data_at', 'INSERT') AS data_insert,
                     has_column_privilege('nexus_worker', 'core.project_module', 'retired_at', 'UPDATE') AS retired_update,
                     has_table_privilege('nexus_worker', 'core.project_module', 'DELETE') AS table_delete,
-                    to_regclass('bim.floor_plan_live_item_idx') IS NOT NULL AS item_idx`,
+                    to_regclass('bim.floor_plan_live_item_idx') IS NOT NULL AS item_idx,
+                    to_regclass('bim.source_project_project_idx') IS NOT NULL AS project_idx,
+                    pg_get_viewdef('bim.api_source_item'::regclass) LIKE '%IS NOT DISTINCT FROM%' AS view_by_key`,
           )
         ).rows[0];
       const narrowed = {
@@ -45,6 +48,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         retired_update: true,
         table_delete: false,
         item_idx: true,
+        project_idx: true,
+        view_by_key: true,
       };
       try {
         expect(await state()).toEqual(narrowed);
@@ -55,7 +60,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           confirmDatabase: fresh.name,
         });
         expect([...down.applied].sort()).toEqual(FROM_0036);
-        // The grant of 0026, for every column; still no DELETE. The index of the live links of a file is gone.
+        // The grant of 0026, for every column; still no DELETE. The two indexes are gone and the view is
+        // that of 0032 again.
         expect(await state()).toEqual({
           table_insert: true,
           table_update: true,
@@ -65,6 +71,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           retired_update: true,
           table_delete: false,
           item_idx: false,
+          project_idx: false,
+          view_by_key: false,
         });
 
         const up = await migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });

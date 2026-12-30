@@ -69,19 +69,35 @@ const MAX_WORST_ANSWER_BYTES = 600_000;
 /** 8 kB pages one statement may touch. The 800 levels of one project fill about 16; a table scan reads over 3,000. */
 const MAX_BUFFERS = 300;
 /**
- * The plan-link statement's own budget (P2-50b, Q677): at most one page per floor it answers for, plus 100, so 900 at
- * this fixture (800 floors). It reads by index the current version of each model, its file and the file's live
- * links, views and versions; measured 504 pages on 2026-12-30, with no whole-table scan.
+ * The plan-link statement's own budget (P2-50b, Q677). The statement is driven per model and per link (it has no
+ * core.level node): each model's current version, file and source version, then each link's view and last-seen
+ * version, all by index. Measured about 16 pages a model and 3 a link (504 at 20 models and 40 links, 2026-12-30), so
+ * the budget is 30 a model, 4 a link and 50.
  */
-const planLinkMaxBuffers = (floors: number): number => floors + 100;
+const planLinkMaxBuffers = (models: number, links: number): number => 30 * models + 4 * links + 50;
 const isPlanLinkStatement = (text: string): boolean => /floor_plan/.test(text);
+/** The tables of the source catalogue and the model table behind the API's two views: never scanned whole. */
+const CATALOGUE_SCAN =
+  /Seq Scan on (floor_plan|source_item|source_view|source_version|source_project|model)\b/;
+/** The largest "Rows Removed by Join Filter" of a plan: 0 when it has none. */
+const joinFilterRowsRemoved = (plan: readonly string[]): number =>
+  Math.max(
+    0,
+    ...plan.map((line) => Number(/Rows Removed by Join Filter: (\d+)/.exec(line)?.[1] ?? 0)),
+  );
 
 /**
- * The floors of each building with a plan link (P2-50b review L4): 2 of 40, so the 251 projects hold 10,040 live
- * links, the 10,000 of the design target (500 sites x 20 floors). Each model's file has 3 source versions (the
+ * The floors of each building with a plan link (P2-50b review L4): 2 of 40, so the 251 projects hold 10,038 live
+ * links (all but the 2 of `UNLINKED_BUILDING`), the 10,000 of the design target (500 sites x 20 floors). Each model's file has 3 source versions (the
  * model's 3), each read, and 4 views: the 2 linked 2D sheets, a 2D view with no link and a 3D view.
  */
 const PLAN_LEVELS = 2;
+const TARGET_PROJECT = 'P2-09 perf project 025';
+/**
+ * The building of the target project whose model file has no live link yet (P2-50b re-check L2): its file is in
+ * `bim.api_source_item` through its model alone, so the view's second EXISTS (the model) runs for it.
+ */
+const UNLINKED_BUILDING = `Building ${String(BUILDINGS).padStart(2, '0')}`;
 
 /** The points of a building's outline, the closing one included. 0 when it has none. */
 function outlinePoints(building: Building): number {
@@ -147,8 +163,10 @@ async function seedCatalogue(admin: pg.Client): Promise<void> {
        JOIN bim.model m ON m.building_id = b.id
        JOIN bim.source_item i ON i.external_id = m.external_id
        JOIN bim.source_view v ON v.source_item_id = i.id AND v.external_id = 'perf-view-' || l.sort_order
-      WHERE b.external_id LIKE 'perf-building-%' AND l.sort_order <= $1::int`,
-    [PLAN_LEVELS],
+       JOIN core.project p ON p.id = b.project_id
+      WHERE b.external_id LIKE 'perf-building-%' AND l.sort_order <= $1::int
+        AND NOT (p.name = $2 AND b.name = $3)`,
+    [PLAN_LEVELS, TARGET_PROJECT, UNLINKED_BUILDING],
   );
 }
 
@@ -231,9 +249,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await seedCatalogue(admin);
       await setOutlines(admin, OUTLINE_POINTS);
       target = (
-        await admin.query<{ id: string }>(
-          `SELECT id FROM core.project WHERE name = 'P2-09 perf project 025'`,
-        )
+        await admin.query<{ id: string }>(`SELECT id FROM core.project WHERE name = $1`, [
+          TARGET_PROJECT,
+        ])
       ).rows[0]!.id;
       autodesk = fakeAutodesk();
       t = await createDbApp(
@@ -269,11 +287,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         true,
       );
       expect(buildings.every((b) => b.levels.every((l) => l.slice !== null))).toBe(true);
-      // The plan links (P2-50b): the first floors of each building have their sheet, the others none, read.
+      // The plan links (P2-50b): the first floors of each building have their sheet, the others none, read; the
+      // building whose file has no link yet has none.
       expect(
         buildings.every((b) =>
           b.levels.every((l, i) =>
-            i < PLAN_LEVELS
+            i < PLAN_LEVELS && b.name !== UNLINKED_BUILDING
               ? l.plan?.viewableGuid === `perf-view-${i + 1}` && l.planMissing === null
               : l.plan === null && l.planMissing === 'no_2d_view_for_level',
           ),
@@ -282,7 +301,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const links = await admin.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM bim.floor_plan WHERE retired_at IS NULL`,
       );
-      expect(links.rows[0]!.n).toBe((OTHER_PROJECTS + 1) * BUILDINGS * PLAN_LEVELS);
+      expect(links.rows[0]!.n).toBe((OTHER_PROJECTS + 1) * BUILDINGS * PLAN_LEVELS - PLAN_LEVELS);
       const models = modelListSchema.parse(
         (await t.get(`/v1/projects/${target}/models`)).json(),
       ).items;
@@ -323,13 +342,23 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       // The statements the API sends for one request, as its pool sends them: the text and the values.
       const query = vi.spyOn(pg.Client.prototype, 'query');
       let sent: SentStatement[] = [];
+      let body: unknown;
       try {
-        expect((await t.get(`/v1/projects/${target}/${route}`)).statusCode).toBe(200);
+        const res = await t.get(`/v1/projects/${target}/${route}`);
+        expect(res.statusCode).toBe(200);
+        body = res.json();
         sent = siteLayoutStatements(query.mock.calls);
       } finally {
         query.mockRestore();
       }
       expect(sent).toHaveLength(statements);
+      // What the plan-link statement answers for: the models with a current version and the floors with a plan.
+      const answered = route === 'buildings' ? buildingListSchema.parse(body).items : [];
+      const models = answered.filter((b) => b.modelId !== null).length;
+      const links = answered.reduce(
+        (n, b) => n + b.levels.filter((l) => l.plan !== null).length,
+        0,
+      );
 
       for (const [i, statement] of sent.entries()) {
         const plan = (
@@ -342,17 +371,31 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         report.push(`EXPLAIN, ${name}:\n  ${plan.join('\n  ')}`);
         const buffers = sharedBuffers(plan);
         expect(buffers, `${name}: the plan has a Buffers line`).not.toBeNull();
-        const budget = isPlanLinkStatement(statement.text)
-          ? planLinkMaxBuffers(BUILDINGS * LEVELS)
-          : MAX_BUFFERS;
+        const planLinks = isPlanLinkStatement(statement.text);
+        const budget = planLinks ? planLinkMaxBuffers(models, links) : MAX_BUFFERS;
         expect(buffers, `${name}: pages read`).toBeLessThan(budget);
+        if (planLinks) {
+          // The links are matched to the project's 2D views by a join filter: at most links x views rows are
+          // tried, and the views are those of the project only (Q677).
+          const views = (
+            await admin.query<{ n: number }>(
+              `SELECT count(*)::int AS n FROM bim.api_source_view WHERE project_id = $1 AND dimension = '2d'`,
+              [target],
+            )
+          ).rows[0]!.n;
+          const removed = joinFilterRowsRemoved(plan);
+          report.push(
+            `  ${name}: ${models} models, ${links} links, ${views} 2D views, ${buffers} pages (budget ${budget}), at most ${removed} rows removed by a join filter`,
+          );
+          expect(removed, `${name}: rows tried by a join filter`).toBeLessThanOrEqual(
+            Math.max(links, models) * Math.max(views, models),
+          );
+        }
         expect(repeatedSeqScans(plan), `${name}: no table is scanned once per row`).toEqual([]);
         // The plan links (P2-50b review L4): the catalogue behind the API's two views is read by index, never by a
-        // scan of a whole table (10,040 links, 20,080 views, 15,060 versions, 5,020 files).
+        // scan of a whole table (10,038 links, 20,080 views, 15,060 versions, 5,020 files).
         expect(
-          plan.filter((line) =>
-            /Seq Scan on (floor_plan|source_item|source_view|source_version)\b/.test(line),
-          ),
+          plan.filter((line) => CATALOGUE_SCAN.test(line)),
           `${name}: the source catalogue is not read by a scan of a whole table`,
         ).toEqual([]);
         // The levels of one project are 0.4% of the table: they are reached by level_live_building_idx.
@@ -531,6 +574,53 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
       it('buildings: still 3 statements, each by index and within the page budget', () =>
         checkPlans('buildings', 3, `buildings, ${WORST_OUTLINE_POINTS} points`));
+    });
+
+    // Declared after the worst case, so it runs last: every floor of the target project gets a plan link (Q677).
+    describe(`every floor has a plan: ${BUILDINGS * LEVELS} links in the project`, () => {
+      beforeAll(async () => {
+        const unlinked = `SELECT l.id AS level_id, i.id AS item_id, last.id AS version_id, l.sort_order
+            FROM core.level l
+            JOIN core.building b ON b.id = l.building_id
+            JOIN bim.model m ON m.building_id = b.id
+            JOIN bim.source_item i ON i.external_id = m.external_id
+            JOIN bim.source_version last ON last.source_item_id = i.id AND last.version_no = 3
+           WHERE b.project_id = $1
+             AND NOT EXISTS (SELECT 1 FROM bim.floor_plan f WHERE f.level_id = l.id AND f.retired_at IS NULL)`;
+        await admin.query(
+          `INSERT INTO bim.source_view (source_item_id, external_id, name, kind, dimension, first_seen_version_id,
+                                        last_seen_version_id)
+           SELECT u.item_id, 'perf-all-' || u.level_id, 'P-' || lpad(u.sort_order::text, 3, '0'), 'sheet', '2d',
+                  u.version_id, u.version_id
+             FROM (${unlinked}) u`,
+          [target],
+        );
+        await admin.query(
+          `INSERT INTO bim.floor_plan (project_id, level_id, source_view_id, source_item_id)
+           SELECT $1, u.level_id, v.id, u.item_id
+             FROM (${unlinked}) u
+             JOIN bim.source_view v ON v.source_item_id = u.item_id AND v.external_id = 'perf-all-' || u.level_id`,
+          [target],
+        );
+        await admin.query('ANALYZE');
+      }, 180_000);
+
+      it('every floor of the project answers its plan', async () => {
+        const buildings = buildingListSchema.parse(
+          (await t.get(`/v1/projects/${target}/buildings`)).json(),
+        ).items;
+        const plans = buildings.flatMap((b) => b.levels.map((l) => l.plan));
+        expect(plans).toHaveLength(BUILDINGS * LEVELS);
+        expect(plans.every((plan) => plan !== null)).toBe(true);
+      });
+
+      it(`buildings: p95 under ${P95_LIMIT_MS} ms`, async () => {
+        const { p95Ms } = await measure('buildings', `buildings, every floor a plan`);
+        expect(p95Ms).toBeLessThan(P95_LIMIT_MS);
+      });
+
+      it('buildings: still 3 statements, each by index and within the page budget', () =>
+        checkPlans('buildings', 3, 'buildings, every floor a plan'));
     });
   },
 );
