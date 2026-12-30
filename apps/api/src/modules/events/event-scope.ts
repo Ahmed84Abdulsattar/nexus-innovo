@@ -128,7 +128,7 @@ function conditions(
       // Not covered by the caller's marker of the event's project (at most one: read_marker_user_project_uq). A
       // NOT EXISTS, not a LEFT JOIN with `received_at > COALESCE(rm.read_before, '-infinity')`: the same rows, but
       // the planner guessed that the filter kept a third of the events, so it expected far too few unread
-      // candidates and probed event_read once per event (docs/06 section 6, "the bell at the design target").
+      // candidates and probed event_read once per event (docs/06 section 6, "Weak shape 3").
       out.push(sql<SqlBool>`NOT EXISTS (SELECT 1 FROM events.read_marker rm
         WHERE rm.user_id = ${userId}::uuid AND rm.project_id = ${sql.ref(markerProject)}
           AND rm.read_before >= e.received_at)`);

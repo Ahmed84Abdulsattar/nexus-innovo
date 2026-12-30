@@ -117,7 +117,8 @@ describe.skipIf(!enabled)(
         )
       ).rows.map((r) => r.project_id);
       // VACUUM as well as ANALYZE (P2-EVENTS-READ): production has autovacuum, which sets the visibility map after a
-      // bulk write; without it every index-only probe also reads the heap, a cost production does not have.
+      // bulk write; without it every index-only probe also reads the heap, a cost production does not have. The
+      // statistics: autovacuum analyses the leaf partitions; maintenance analyses the parents daily (Q734).
       const vacuumStarted = performance.now();
       for (const table of [
         'events.event',

@@ -262,6 +262,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
         WHERE p.prosecdef AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%'
         ORDER BY 1`);
       expect(r.rows.map((x) => x.f)).toEqual([
+        'core.analyze_event_parents()',
         'core.asset_project_period_track()',
         'core.create_range_partitions(text,text,date,integer)',
         'core.drop_partitions_before(text,timestamp with time zone)',
