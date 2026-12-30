@@ -392,6 +392,45 @@ export class BimSourceStore {
   }
 
   /**
+   * The deploy kill switch (Q717): `core.source_system.enabled` of this source. False, or no row: the run is skipped
+   * before any call.
+   */
+  async sourceEnabled(): Promise<boolean> {
+    const row = await this.tx((trx) =>
+      trx
+        .selectFrom('core.source_system')
+        .select('enabled')
+        .where('code', '=', this.sourceSystem)
+        .executeTakeFirst(),
+    );
+    return row?.enabled === true;
+  }
+
+  /**
+   * How far the folder walks are behind (Q702): the live linked projects whose last walk FINISHED before `before`,
+   * and the finish of the oldest of them. A linked project never walked is not counted (it is walked first).
+   */
+  walkLag(before: Date): Promise<{ behind: number; oldest: Date | null }> {
+    return this.tx(async (trx) => {
+      const row = await trx
+        .selectFrom('bim.source_project')
+        .select((eb) => [
+          eb.fn.countAll<string>().as('behind'),
+          eb.fn.min('last_walk_at').as('oldest'),
+        ])
+        .where('source_system', '=', this.sourceSystem)
+        .where('retired_at', 'is', null)
+        .where('project_id', 'is not', null)
+        .where('last_walk_at', '<', before)
+        .executeTakeFirstOrThrow();
+      return {
+        behind: Number(row.behind),
+        oldest: row.oldest === null ? null : new Date(row.oldest),
+      };
+    });
+  }
+
+  /**
    * A walk ran to its end (complete or not), or was given up: no walk is in progress any more. `last_walk_at` is
    * the FINISH (`at`). A request made before the walk started is answered by it; one made while it ran stays, so
    * the next run walks again.

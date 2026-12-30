@@ -41,8 +41,9 @@ import {
  *   3. remembers what it read (`integration.cursor`), so a version is read once per set of inputs, whatever the
  *      number of users or runs (hard rule 4).
  *
- * NOT WIRED: no reader exists (the Autodesk connector cannot list rooms, Q506) and the keys are not there (Q527).
- * `jobs.module.ts` gives the step to `BIM_SOURCE_SYNC_STEPS` when a reader is provided, with `withZoneStep`.
+ * NOT WIRED because of Q506: no zone reader exists (the Autodesk connector cannot list rooms). The rest of the job is
+ * wired (Q706); `createBimSourceSyncSteps(connector, { zoneReader })` adds this step last, with `withZoneStep`, once a
+ * reader exists.
  *
  * WHAT IS NOT SHOWN (Q704): the step returns `notShown[]` lines of kind `zone`, one per Nexus project and reason,
  * with a count and no name: rooms on no known level (`unknown_level`), outlines the shape check refused

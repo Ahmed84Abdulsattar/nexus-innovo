@@ -1429,6 +1429,48 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
     expect(order).toEqual(['after', 'after']);
   });
 
+  it('Q702: walks_behind shows the age of the oldest linked walk over 24 hours, and the run is partial', async () => {
+    const a = smallTree();
+    const b = tree.addProject('Second project');
+    tree.addFile(b.topFolderId, 'Site.pdf');
+    const c = tree.addProject('Never walked');
+    tree.addFile(c.topFolderId, 'Plan.pdf');
+    const first = await run();
+    expect(first.status).toBe('ok');
+    expect(codes(first.details)).not.toContain('walks_behind');
+
+    // A's last walk finished 50 hours ago, B's an hour ago, and C (linked) was never walked: C is not counted.
+    await admin.query(
+      `UPDATE bim.source_project SET last_walk_at = $1, last_walk_attempt_at = $1 WHERE external_id = $2`,
+      [new Date(clock - 50 * 60 * MINUTE), a.projectId],
+    );
+    await admin.query(
+      `UPDATE bim.source_project SET last_walk_at = $1, last_walk_attempt_at = $1 WHERE external_id = $2`,
+      [new Date(clock - 60 * MINUTE), b.projectId],
+    );
+    await admin.query(
+      `UPDATE bim.source_project SET last_walk_at = NULL, last_walk_complete = NULL WHERE external_id = $1`,
+      [c.projectId],
+    );
+    // A run whose time is up at its first call walks nothing, and still measures the lag.
+    nextTick();
+    const behind = await run({ ctx: context(() => true) });
+    expect(behind.status).toBe('partial');
+    expect(behind.details.warnings).toContainEqual({
+      code: 'walks_behind',
+      oldestWalkHours: 50,
+      projects: 1,
+    });
+    expect(syncRunDetailsSchema.parse(behind.details)).toEqual(behind.details);
+
+    // A run that walks them clears it.
+    nextTick();
+    const caught = await run();
+    expect(caught.details.walks).toMatchObject({ due: 2, done: 2, left: 0 });
+    expect(codes(caught.details)).not.toContain('walks_behind');
+    expect(caught.status).toBe('ok');
+  });
+
   it('grants: the API role cannot run the sync or write a catalogue row', async () => {
     smallTree();
     await expect(run({ database: apiDb })).rejects.toMatchObject({ code: '42501' });
@@ -1448,6 +1490,39 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-28 bim-source-sync (Post
     await expect(db.deleteFrom('bim.source_item').execute()).rejects.toMatchObject({
       code: '42501',
     });
+  });
+
+  it('Q717: core.source_system.enabled is a deploy kill switch; migration 0038 sets the source enabled', async () => {
+    expect(await rows(`SELECT enabled FROM core.source_system WHERE code = $1`, [SOURCE])).toEqual([
+      { enabled: true },
+    ]);
+    smallTree();
+    const scheduler = { register: () => {} } as unknown as SchedulerService;
+    const metrics = { increment: () => {} } as unknown as Metrics;
+    const job = new BimSourceSyncJob(
+      db,
+      metrics,
+      scheduler,
+      { connector },
+      { link: linkAll, markTracked: trackRvt },
+    );
+    await admin.query(`UPDATE core.source_system SET enabled = false WHERE code = $1`, [SOURCE]);
+    try {
+      // Switched off: no call, no row, no run record.
+      expect(await job.run(context())).toBeNull();
+      expect(connector.calls).toEqual([]);
+      expect(await counts()).toMatchObject({ projects: 0, items: 0 });
+      expect(await rows(`SELECT 1 FROM integration.sync_run`)).toEqual([]);
+    } finally {
+      await admin.query(`UPDATE core.source_system SET enabled = true WHERE code = $1`, [SOURCE]);
+    }
+    // Switched on: the run goes ahead.
+    const outcome = await job.run(context());
+    expect(outcome?.status).toBe('ok');
+    expect(connector.calls.length).toBeGreaterThan(0);
+    expect((await counts()).projects).toBe(1);
+    expect((await counts()).items).toBeGreaterThan(0);
+    expect(await rows(`SELECT status FROM integration.sync_run`)).toEqual([{ status: 'ok' }]);
   });
 
   it('the job registers only when a model source and its steps are configured', () => {

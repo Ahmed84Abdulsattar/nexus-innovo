@@ -90,8 +90,9 @@ export const HEALTH_NOT_SHOWN_DETAILS_MAX_CHARS = 100_000;
  * against that schema before it leaves the API. Every job's own members pass as they are (a loose object); this
  * names the members that the jobs share and that the model source's job adds (P2-50, ADR 0026):
  * - `warnings`: the job's typed warnings, each with its fixed `code`. `bim_source_sync` adds `model_files_failed`
- *   (`count`), `source_project_ambiguous` (`kept`, `others`: the source's own project ids) and
- *   `source_project_ambiguous_more` (`count`).
+ *   (`count`), `source_project_ambiguous` (`kept`, `others`: the source's own project ids),
+ *   `source_project_ambiguous_more` (`count`), `step_cut` (`step`, `reason`, Q705) and `walks_behind`
+ *   (`oldestWalkHours`, `projects`, Q702).
  * - `notShown`, `notShownCount`, `notShownTruncated`: what the model sync could not show, and why
  *   (`SyncNotShownItem`). The job's full current list, in a fixed order, at most 200 lines.
  */

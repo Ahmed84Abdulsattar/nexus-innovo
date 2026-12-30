@@ -128,6 +128,13 @@ const RUN_RESERVE_MS = 5_000;
  * overrun it by one read (`CALL_TIMEOUT_MS`); its wait for budget room never reaches past it.
  */
 export const WALK_RUN_SHARE = 0.5;
+
+/**
+ * A linked project whose last walk finished longer ago than this is behind: the run adds `walks_behind` and is
+ * `partial` (Q702). Above `bim.source_linked_walk_hours` (at most a day) on purpose: it shows the folder budget
+ * falling behind, not one late walk.
+ */
+export const WALKS_BEHIND_HOURS = 24;
 /** One read of the source without the wait for budget room (a page with its retries). */
 const CALL_TIMEOUT_MS = 30_000;
 
@@ -833,6 +840,19 @@ export async function runBimSourceSync(
       }
     }
     details.walks.left = due.length - ended;
+  }
+  // How far the walks are behind, after this run's walks (Q702): measured from the database, so it holds whatever
+  // this run walked. One short read, also when the run's time is up (not when it is cancelled).
+  if (!ctx.signal.aborted || ctx.timedOut) {
+    const at = now();
+    const lag = await closing.walkLag(new Date(at.getTime() - WALKS_BEHIND_HOURS * 3_600_000));
+    if (lag.behind > 0 && lag.oldest !== null) {
+      warnings.push({
+        code: 'walks_behind',
+        oldestWalkHours: Math.floor((at.getTime() - lag.oldest.getTime()) / 3_600_000),
+        projects: lag.behind,
+      });
+    }
   }
 
   // ---- 4. markTracked: the files the walks found ------------------------------------------------------------

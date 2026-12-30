@@ -171,7 +171,7 @@ export async function runModuleFreshness(
 ): Promise<ModuleFreshnessResult> {
   const pollIntervalSeconds = await loadFreshnessPollSeconds(db);
   const result = await shortTx(db, options.signal, async (trx) => {
-    // It runs at every 60 s poll tick: a slow statement gives up after 10 s, not the 60 s of `shortTx` (Q709).
+    // It runs at every 60 s poll tick: a slow statement gives up after 10 s, not the 60 s of `shortTx` (Q708).
     await sql`SET LOCAL statement_timeout = '10s'`.execute(trx);
     return moduleFreshnessStatement(pollIntervalSeconds, options.checkedSource).execute(trx);
   });

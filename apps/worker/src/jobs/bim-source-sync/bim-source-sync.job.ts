@@ -34,6 +34,9 @@ const STEP_NAME = /^[a-z0-9_-]{1,64}$/;
  * - **Isolated** (`isolatedJob`, docs/07b section 5): its own timer, no overlap, a timeout on every call, a maximum
  *   run time, and the scheduler's leader check before every run. It never delays the 60-second DATOMS poll.
  * - It runs once at start, then every `bim.source_poll_minutes`.
+ * - **A deploy kill switch (Q717):** with `core.source_system.enabled` false for the source, a run is skipped before
+ *   any call: one info line, no `sync_run` row. The five `AUTODESK_*` variables are the real gate; the migration
+ *   `0038_autodesk_source_enabled` sets the source enabled.
  */
 @Injectable()
 export class BimSourceSyncJob implements OnModuleInit {
@@ -92,8 +95,16 @@ export class BimSourceSyncJob implements OnModuleInit {
     );
   }
 
-  async run(ctx: JobRunContext): Promise<BimSourceSyncOutcome> {
+  /** One run. null: the source is switched off in `core.source_system` (Q717), and nothing was called. */
+  async run(ctx: JobRunContext): Promise<BimSourceSyncOutcome | null> {
     if (!this.source) throw new Error('bim-source-sync: no model source connector is configured');
+    const sourceSystem = this.source.connector.sourceSystem;
+    if (!(await new BimSourceStore(this.db, sourceSystem, ctx.signal).sourceEnabled())) {
+      this.logger.log(
+        `bim source sync skipped: the source system ${sourceSystem} is not enabled (core.source_system)`,
+      );
+      return null;
+    }
     const outcome = await runBimSourceSync(
       {
         db: this.db,
