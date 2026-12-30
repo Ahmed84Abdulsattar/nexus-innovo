@@ -11,6 +11,8 @@
 
 /** The one host of the APS REST API. https://aps.autodesk.com/en/docs/oauth/v2/developers_guide/basics */
 export const AUTODESK_API_ORIGIN = 'https://developer.api.autodesk.com';
+/** The host of AUTODESK_API_ORIGIN: the one host of every address this package builds (signed addresses aside). */
+export const AUTODESK_API_HOST = new URL(AUTODESK_API_ORIGIN).hostname;
 
 /**
  * The token address. It is also the required `aud` of the service account's assertion.
@@ -111,6 +113,14 @@ export const autodeskUrls = {
   storedFileAddress: (bucketKey: string, objectKey: string): string =>
     `${AUTODESK_API_ORIGIN}/oss/v2/buckets/${seg(bucketKey)}/objects/${seg(objectKey)}/signeds3download`,
   /**
+   * The objects of one OSS bucket of the APS application (P2-KEYS-CHECK; the buckets of Q815, `AUTODESK_OSS_BUCKETS`),
+   * one page of `limit` (1 to 100). Scope `data:read`, with the application's two-legged token: the buckets belong
+   * to the application. https://aps.autodesk.com/en/docs/data/v2/reference/http/buckets-:bucketKey-objects-GET/
+   * Read only by `pnpm keys:check autodesk` today (counts only). VERIFY ON THE FIRST REAL RUN (Q815).
+   */
+  bucketObjects: (bucketKey: string, limit: number): string =>
+    `${AUTODESK_API_ORIGIN}/oss/v2/buckets/${seg(bucketKey)}/objects?limit=${Math.min(100, Math.max(1, Math.trunc(limit)))}`,
+  /**
    * The EXISTING manifest of a file version: what Autodesk has already converted. Reading it starts nothing.
    * https://aps.autodesk.com/en/docs/model-derivative/v2/reference/http/manifest/urn-manifest-GET/
    */
@@ -123,6 +133,9 @@ export const autodeskUrls = {
   derivativeAddress: (encodedUrn: string, derivativeUrn: string): string =>
     `${AUTODESK_API_ORIGIN}/modelderivative/v2/designdata/${seg(encodedUrn)}/manifest/${seg(derivativeUrn)}/signedcookies`,
 } as const;
+
+/** An OSS bucket key: 3 to 128 of `a-z`, `0-9`, `-`, `_` and `.` (the OSS rule for a bucket key). */
+export const OSS_BUCKET_KEY = /^[-_.a-z0-9]{3,128}$/;
 
 /**
  * The `urn` of the Model Derivative addresses: the file version's id, URL-safe Base64, without padding.
