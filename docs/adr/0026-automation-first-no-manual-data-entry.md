@@ -42,7 +42,7 @@ The phase 2 plan had grown several places where a person enters data: an admin l
    - the levels and their elevations from the model's level data (`elevation_source = 'model'`);
    - the building's height, as a size: its top less its ground level, or the height of the model's bounding box;
    - the outline (`footprint_source = 'model'`), placed on the map by the model's own georeference.
-   - **No georeference means no shape.** `missing[]` says so. An outline whose centre is too far from the project is not shown either (`too_far_from_project`): a model that still has a default location is not put on the map.
+   - **No georeference means no shape.** `missing[]` says so. An outline whose centre is too far from the project is not shown either (`too_far_from_project`): a model whose default location is far from the project is not put on the map. A project with neither a point nor a boundary shows no outline (`no_project_point`, P2-48c, Q767). Neither rule catches a default location within the limit of the project (a city's own coordinates for a site in that city), so the spike records Revit's default coordinates as "not set" in the reader (Q762).
    - **The method that reads the outline is not proven.** The spike (P2-41a) proves one before P2-48b is built. The candidates and their cost are in `05` section 7.2a.
 9. **Zones come from the model's rooms and areas,** read by the worker per new model version (P2-51). The drawing tool is not built. A room or an area whose boundary cannot be read is listed with no outline.
 10. **Materials come from a system.**

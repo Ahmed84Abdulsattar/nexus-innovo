@@ -2701,7 +2701,7 @@ export interface components {
                     }) | null;
                     footprintSource: "model" | null;
                     footprintKind: ("outline" | "bounding_box") | null;
-                    footprintMissingReason: ("not_read_yet" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project") | null;
+                    footprintMissingReason: ("not_read_yet" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_project_point") | null;
                     sourceVersionId: string | null;
                     baseElevationM: number | null;
                     heightM: number | null;

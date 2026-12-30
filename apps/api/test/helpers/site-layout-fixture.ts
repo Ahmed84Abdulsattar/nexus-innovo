@@ -41,7 +41,11 @@ export interface ShapeInput {
   footprintKind?: 'outline' | 'bounding_box';
   /** Why there is no outline. Only without a footprint. */
   missingReason?:
-    'no_georeference' | 'outline_not_readable' | 'geometry_invalid' | 'too_far_from_project';
+    | 'no_georeference'
+    | 'outline_not_readable'
+    | 'geometry_invalid'
+    | 'too_far_from_project'
+    | 'no_project_point';
   heightM?: number | null;
   baseElevationM?: number | null;
   /** The model version the shape was read from. */
