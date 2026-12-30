@@ -200,7 +200,8 @@ export async function seedSyntheticDemo(
     rooms('syn-a', centerA, towerLevels.slice(1, 3), { boundaries: true, unboundedRoom: true }),
   );
 
-  const podium = tree.addFile(modelsA, 'Synthetic Podium A.ifc', 1);
+  // A Revit file: only `rvt` files become models (MODEL_FILE_TYPES of the model sync).
+  const podium = tree.addFile(modelsA, 'Synthetic Podium A.rvt', 1);
   tree.setDetail(tree.newestVersionId(podium), {
     derivativeState: 'success',
     converted: true,

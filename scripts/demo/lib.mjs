@@ -320,17 +320,17 @@ export function baseEnv(env = process.env) {
 }
 
 /**
- * Names a child might otherwise read from the repository's `.env` file: the web dev server (Vite) reads the
- * `VITE_` names of the repo-root `.env` itself (apps/web/vite.config.ts `envDir`). A name that is already in the
- * environment, even empty, is never overridden by a `.env` file, so these are set to "".
+ * Names the web dev server would otherwise read from the repository's `.env` file: Vite reads the `VITE_` names of
+ * the repo-root `.env` itself (apps/web/vite.config.ts `envDir`). A name that is already in the environment, even
+ * empty, is never overridden by a `.env` file, so these are set to "". They are the public names the web app's own
+ * guard allows (apps/web/plugins/envGuards.ts `ALLOWED_VITE_VARS`, and the removed map key it ignores in dev); it
+ * refuses every other `VITE_` name, so nothing else can come through.
  */
 const WEB_BLOCKED = [
   'VITE_DEV_ARCGIS_API_KEY',
   'VITE_ENTRA_TENANT_ID',
   'VITE_ENTRA_WEB_CLIENT_ID',
   'VITE_ENTRA_API_SCOPE',
-  'VITE_ENTRA_AUTHORITY',
-  'VITE_ENTRA_REDIRECT_URI',
 ];
 
 /** The environment of each step and process of the demo. Pure: tested by lib.test.mjs. */

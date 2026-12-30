@@ -124,7 +124,7 @@ It deletes **only** the demo database (`nexus_demo`; `nexus` and `nexus_preview`
 
 What the synthetic content holds, so you know what to point at:
 
-- **Sample project 01**: two buildings. "Synthetic Tower A.rvt" has four levels (B1, Level 00, Level 01, Roof), a floor plan on Level 00 and Level 01, an outline on the map, and rooms with outlines on two floors (one room, "Store", has no outline). "Synthetic Podium A.ifc" has two levels and **no shape**, because its model has no location set (`no_georeference`).
+- **Sample project 01**: two buildings. "Synthetic Tower A.rvt" has four levels (B1, Level 00, Level 01, Roof), a floor plan on Level 00 and Level 01, an outline on the map, and rooms with outlines on two floors (one room, "Store", has no outline). "Synthetic Podium A.rvt" has two levels and **no shape**, because its model has no location set (`no_georeference`).
 - **Sample project 02**: "Synthetic Office B.rvt", three levels, a bounding box as its shape, and rooms listed **without** outlines.
 - Two made-up source projects that the worker could **not** link: one with a job number no Nexus project has, one with no job number.
 - Every other project has no site layout tab: a module with no source has no tab.

@@ -107,7 +107,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(res.statusCode, res.body).toBe(200);
       const buildings = buildingListSchema.parse(res.json()).items;
       expect(buildings.map((b) => b.name)).toEqual([
-        'Synthetic Podium A.ifc',
+        'Synthetic Podium A.rvt',
         'Synthetic Tower A.rvt',
       ]);
       const [podium, tower] = buildings;
@@ -129,7 +129,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         (await t.get(`/v1/projects/${id}/models`, 'admin')).json(),
       ).items;
       expect(models.map((m) => [m.name, m.currentVersion.delivery])).toEqual([
-        ['Synthetic Podium A.ifc', 'aps_viewable'],
+        ['Synthetic Podium A.rvt', 'aps_viewable'],
         ['Synthetic Tower A.rvt', 'aps_viewable'],
       ]);
 
