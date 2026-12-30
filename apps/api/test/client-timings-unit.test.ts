@@ -1,12 +1,28 @@
 import { Logger } from '@nestjs/common';
-import { CLIENT_TIMINGS_MAX_LINES_PER_MINUTE, type ClientTimingMark } from '@nexus/shared';
+import {
+  CLIENT_TIMING_APP_PATTERN,
+  CLIENT_TIMING_CACHES,
+  CLIENT_TIMING_DEVICES,
+  CLIENT_TIMING_MARKS,
+  CLIENT_TIMING_MAX_BYTES,
+  CLIENT_TIMING_MAX_FPS,
+  CLIENT_TIMING_MAX_MEMORY_MB,
+  CLIENT_TIMING_MAX_MS,
+  CLIENT_TIMING_MAX_RESOURCE_VERSION,
+  CLIENT_TIMING_NETWORKS,
+  CLIENT_TIMINGS_MAX_LINES_PER_MINUTE,
+  MODEL_DELIVERIES,
+  type ClientTimingMark,
+} from '@nexus/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLIENT_TIMING_DROPPED_METRIC,
   CLIENT_TIMING_METRIC,
   LineCap,
   LogClientTimingsSink,
+  metricLine,
 } from '../src/modules/client-timings/client-timings.sink.js';
+import { alertHits, blankStrings, parseAlerts, readAlertsBicep } from './helpers/alert-texts.js';
 
 /**
  * P2-36a review L3: the cap of the whole process on the timing lines. The per-user limit (10 calls of 20 marks a
@@ -124,5 +140,146 @@ describe('LogClientTimingsSink, the cap of the whole process', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+/**
+ * No mark can set off a log alert (P2-36a review M1, Q718), the checks that need no database (P2-26, Nit-1 of the
+ * P2-36a review). `client-timings-db.test.ts` sends every text below in a mark and gets a 422.
+ */
+describe('the texts and patterns of the log alerts (alerts.bicep)', () => {
+  const bicep = readAlertsBicep();
+  const alerts = parseAlerts(bicep);
+
+  it('reads the texts of the alerts from alerts.bicep', () => {
+    expect(alerts.queries.length).toBe((bicep.match(/'''/g) ?? []).length / 2);
+    expect(alerts.queries.length).toBeGreaterThanOrEqual(10);
+    expect(alerts.texts).toEqual(
+      expect.arrayContaining([
+        'audit.write_failed',
+        'nexus.migrate.failed',
+        'nexus.worker.heartbeat',
+      ]),
+    );
+    expect(alerts.texts.length).toBeGreaterThanOrEqual(15);
+    expect(alerts.patterns.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('accounts for every Log of the queries: a parsed search, or an extract after one (L-a, L1)', () => {
+    // Counted here on their own: every `Log` token outside a string, and every `extract(@"…", N, Log)`.
+    const tokens = alerts.queries.flatMap((q) => [...blankStrings(q).matchAll(/\bLog\b/g)]);
+    const extracts = alerts.queries.flatMap((q) => [
+      ...blankStrings(q).matchAll(/extract\(\s*@(["'])_*\1\s*,\s*\d+\s*,\s*Log\s*\)/g),
+    ]);
+    expect(extracts.length).toBeGreaterThan(0);
+    expect(alerts.operators.length + extracts.length).toBe(tokens.length);
+    expect([...new Set(alerts.operators)].sort()).toEqual(['contains', 'matches']);
+    const containsCount = alerts.operators.filter((o) => o === 'contains').length;
+    expect(alerts.patterns).toHaveLength(alerts.operators.length - containsCount);
+    // The codes of `Code in (…)` are texts too.
+    expect(alerts.texts.length - containsCount).toBeGreaterThan(0);
+    // The comments of the file are not queries: "Log Analytics" and "Log rules" are not read.
+    expect([...bicep.matchAll(/\bLog\b/g)].length).toBeGreaterThan(tokens.length);
+  });
+
+  it.each([
+    ['has', `| where Log has "x"`],
+    ['startswith', `| where Log startswith "x"`],
+    ['contains_cs', `| where Log contains_cs "x"`],
+    ['!contains', `| where Log !contains "x"`],
+    ['==', `| where Log == "x"`],
+    ['=~', `| where Log =~ "x"`],
+    ['a backslash escape', `| where Log contains "a\\"b"`],
+    ['a verbatim contains', `| where Log contains @"x"`],
+    ['a pattern not verbatim', `| where Log matches regex "x+"`],
+    ['in', `| where Log in ("x")`],
+    ['tolower(Log) contains', `| where tolower(Log) contains "x"`],
+    ['indexof(Log, …)', `| where indexof(Log, "x") >= 0`],
+    ['parse_json(Log).x ==', `| where parse_json(Log).x == "y"`],
+    ['| search', `| search "x"`],
+    ['find', `find "x"`],
+    ['a * column', `| where * contains "x"`],
+    ['an extract before any search', `| extend C = extract(@"(x)", 1, Log)`],
+    ['an extract not verbatim', `| where Log contains "a"\n| extend C = extract("(x)", 1, Log)`],
+  ])('refuses %s', (_name, line) => {
+    const rule = `query: '''\nContainerAppConsoleLogs\n${line}\n| summarize Hits = count()\n'''`;
+    expect(() => parseAlerts(rule)).toThrow(/alerts\.bicep/);
+  });
+
+  it('reads a verbatim pattern with its "" escape as one " (Nit-2), and skips comment lines', () => {
+    const rule = [
+      "query: '''",
+      '// Log has "not a query"',
+      '| where Log matches regex @"say ""hi"" \\d+" or Log contains \'"leader":"true"\'',
+      "'''",
+    ].join('\n');
+    const parsed = parseAlerts(rule);
+    expect(parsed.operators).toEqual(['matches', 'contains']);
+    expect(parsed.patterns.map(String)).toEqual([String(/say "hi" \d+/)]);
+    expect(parsed.texts).toEqual(['"leader":"true"']);
+    expect(alertHits(parsed, 'they say "hi" 42')).toEqual([String(/say "hi" \d+/)]);
+  });
+
+  it('takes an extract after a search, and reads no Log inside a text (L1)', () => {
+    const rule = [
+      "query: '''",
+      '| where Log contains "Log in failed"',
+      `| extend Code = extract(@'"code":"([a-z_]+)"', 1, Log)`,
+      "'''",
+    ].join('\n');
+    const parsed = parseAlerts(rule);
+    expect(parsed.operators).toEqual(['contains']);
+    expect(parsed.texts).toEqual(['Log in failed']);
+    expect(blankStrings(`x "a b" @"c ""d" 'e\\'f'`)).toBe(`x "___" @"_____" '____'`);
+  });
+
+  it('matches a text in any case, as KQL contains does (Q740)', () => {
+    expect(alertHits({ texts: ['ABC.def'], patterns: [] }, 'x abc.DEF y')).toEqual(['ABC.def']);
+  });
+
+  it('no field of a metric line can hold one', () => {
+    // The fields a caller chooses freely are digits, dots, `+`, `-` and lower-case hex (app, resourceId, the
+    // numbers); every alert text has a character outside that set, in any case (KQL contains ignores case), so no
+    // free field can hold a whole one.
+    for (const text of alerts.texts)
+      expect(/[^0-9a-f.+-]/.test(text.toLowerCase()), text).toBe(true);
+    expect(CLIENT_TIMING_APP_PATTERN.test('99999.99999.99999+' + 'f'.repeat(40))).toBe(true);
+    // Every fixed value, with every free field at its widest, in the line as it is written.
+    const widest = {
+      bytes: CLIENT_TIMING_MAX_BYTES,
+      fps: CLIENT_TIMING_MAX_FPS,
+      usedMemoryMb: CLIENT_TIMING_MAX_MEMORY_MB,
+      quality: 0.999999,
+      resourceId: 'ffffffff-ffff-ffff-ffff-ffffffffffff',
+      resourceVersion: CLIENT_TIMING_MAX_RESOURCE_VERSION,
+      app: `99999.99999.99999+${'f'.repeat(40)}`,
+    };
+    let lines = 0;
+    for (const name of CLIENT_TIMING_MARKS)
+      for (const delivery of MODEL_DELIVERIES)
+        for (const cache of CLIENT_TIMING_CACHES)
+          for (const network of CLIENT_TIMING_NETWORKS)
+            for (const device of CLIENT_TIMING_DEVICES) {
+              const line = JSON.stringify(
+                metricLine({
+                  mark: name,
+                  ms: CLIENT_TIMING_MAX_MS,
+                  delivery,
+                  cache,
+                  network,
+                  device,
+                  ...widest,
+                }),
+              );
+              expect(alertHits(alerts, line), line).toEqual([]);
+              lines++;
+            }
+    expect(lines).toBeGreaterThan(500);
+    expect(
+      alertHits(
+        alerts,
+        JSON.stringify({ metric: CLIENT_TIMING_DROPPED_METRIC, dropped: 1_000_000 }),
+      ),
+    ).toEqual([]);
   });
 });
