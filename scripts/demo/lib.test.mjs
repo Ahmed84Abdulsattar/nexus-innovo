@@ -897,3 +897,28 @@ test('demo:reset drops a database with no mark or its own mark, never one marked
   assert.match(resetMarkRefusal(real, 'something else'), /is marked something else/);
   assert.equal(typeof readDatabaseMark, 'function');
 });
+
+test('demo:check --real and demo:reset --real tolerate the live DATOMS lines without reading them', () => {
+  const file = `${accountFile()}\n${liveFile()}`;
+  const config = loadDemoConfig({ env: {}, demoFileText: file, real: true, requireKeys: false });
+  assert.equal(config.secrets.datoms, undefined, 'no DATOMS secret is loaded');
+  assert.equal(config.liveDatoms, false);
+  assert.equal(childEnvs(config, {}).worker.DATOMS_LIVE, 'false');
+  assert.equal(childEnvs(config, {}).worker.DATOMS_TOKEN, undefined);
+  assert.ok(!inspect(config, { depth: 5 }).includes(KEY));
+  // Without keys too (the lines of the live switch alone).
+  assert.equal(loadDemoConfig({ env: {}, demoFileText: liveFile(), real: true, requireKeys: false }).secrets.datoms, undefined);
+  // demo:start --real (keys required) still refuses them without --live-datoms, and the synthetic mode always does.
+  assert.equal(refusalsOf(() => realOf(file)).length, 4);
+  assert.equal(refusalsOf(() => loadDemoConfig({ env: {}, demoFileText: liveFile(), requireKeys: false })).length, 4);
+  // The terminal is never tolerated.
+  assert.ok(
+    refusalsOf(() => loadDemoConfig({ env: { DATOMS_TOKEN: KEY }, demoFileText: '', real: true, requireKeys: false })).some(
+      (l) => l.startsWith('DATOMS_TOKEN:') && !l.includes(KEY),
+    ),
+  );
+  // parseDemoFile: a tolerated name is neither a value nor a refusal; another unknown name still is.
+  const parsed = parseDemoFile('DATOMS_TOKEN=x\nOTHER=y', { tolerate: ['DATOMS_TOKEN'] });
+  assert.deepEqual(Object.keys(parsed.values), ['OTHER']);
+  assert.equal(parsed.refused.length, 1);
+});

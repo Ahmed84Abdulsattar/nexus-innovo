@@ -247,6 +247,7 @@ The real-content mode is ready. It waits for the keys (Q357) and for the answers
   - `DATOMS_TOKEN`;
   - `DATOMS_ORG_ID`;
   - `DEMO_DATOMS_KEY_KIND`, `test` or `contract`, which says which key it is (docs/04). The start prints the kind, never the key.
+  - `pnpm demo:check --real` and `pnpm demo:reset --real` accept these lines in `.env.demo` and never read them. `pnpm demo:start --real` without `--live-datoms`, and every command without `--real`, still refuses them.
 - **One polling environment per key:** the start refuses while another database on the laptop's PostgreSQL polled DATOMS live in the last 15 minutes. That means a DATOMS run (`live_poll`, `catalogue_sync`, `asset_state` or `events_sync`) whose details say mode `live`; a worker on the recorded answers does not count. This includes a developer's `nexus`.
   - Each database is only read, in a read-only session of at most 5 s.
   - A database that cannot be read also refuses, as "could not be checked (error CODE)".

@@ -406,10 +406,21 @@ jobs:
           fi
           psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE nexus_live_canary'
       # demo:reset --real without keys (Q830, Q831): the real-content database is made, marked real, migrated and
-      # seeded WITHOUT the sample projects; a database of that name marked synthetic is never dropped.
+      # seeded WITHOUT the sample projects; a database of that name marked synthetic is never dropped. Both reset --real
+      # and check --real run with the live DATOMS lines in .env.demo (made-up values), as right after a live start:
+      # they leave those lines unread and do not refuse because of them (P2-25-PREP re-check).
       - name: demo:reset --real makes a marked database with no sample project, and keeps one marked synthetic
         run: |
+          printf 'DATOMS_LIVE=true\nDATOMS_TOKEN=%s\nDATOMS_ORG_ID=1\nDEMO_DATOMS_KEY_KIND=test\n' "$(openssl rand -hex 12)" > .env.demo
           pnpm demo:reset --real --yes --skip-build
+          set +e
+          pnpm demo:check --real > check.log 2>&1
+          code=$?
+          set -e
+          cat check.log
+          # Nothing runs here, so the check fails its checks (exit 1); it must not refuse (exit 2) over .env.demo.
+          if [ "$code" -eq 2 ] || grep -q '(in .env.demo)' check.log; then echo "demo:check --real refused (exit $code)"; exit 1; fi
+          rm -f check.log
           real() { psql -h localhost -U postgres -d "$1" -tAc "$2"; }
           mark="$(real postgres "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = 'nexus_demo_real'")"
           if [ "$mark" != "nexus-demo:real" ]; then echo "nexus_demo_real is marked '$mark'"; exit 1; fi
@@ -426,12 +437,13 @@ jobs:
             echo "the database marked synthetic was dropped"; exit 1
           fi
           real postgres 'DROP DATABASE nexus_demo_real'
+          rm -f .env.demo refusal.log
       - name: Remove the demo test files
         if: always()
         run: |
           psql -h localhost -U postgres -d postgres -c 'DROP DATABASE IF EXISTS nexus_live_canary' || true
           psql -h localhost -U postgres -d postgres -c 'DROP DATABASE IF EXISTS nexus_demo_real' || true
-          rm -f .env.demo refusal.log
+          rm -f .env.demo refusal.log check.log
       - name: No demo process left by the refusals
         run: |
           if pgrep -f 'nexus-demo-' > /dev/null; then pgrep -af 'nexus-demo-'; exit 1; fi

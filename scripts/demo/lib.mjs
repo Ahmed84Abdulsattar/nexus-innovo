@@ -264,9 +264,12 @@ export class DemoRefusal extends Error {
  * Reads `.env.demo` text. Only the names of DEMO_FILE_NAMES are accepted, and the names of the real-content mode
  * (REAL_FILE_NAMES, with `--real`) and of live DATOMS (LIVE_DATOMS_FILE_NAMES, with `--live-datoms`) only with their
  * switch; any other name is a refusal, so the file can never carry a secret into a demo that did not ask for it.
+ * `tolerate`: names that may stay in the file but are NOT read (dropped from `values`): demo:check --real and
+ * demo:reset --real tolerate the live DATOMS lines that demo:start --real --live-datoms needs (P2-25-PREP review).
  */
-export function parseDemoFile(text, { real = false, liveDatoms = false } = {}) {
-  const values = parseEnv(text);
+export function parseDemoFile(text, { real = false, liveDatoms = false, tolerate = [] } = {}) {
+  const parsed = parseEnv(text);
+  const values = Object.fromEntries(Object.entries(parsed).filter(([name]) => !tolerate.includes(name)));
   const allowed = [...DEMO_FILE_NAMES, ...(real ? REAL_FILE_NAMES : []), ...(liveDatoms ? LIVE_DATOMS_FILE_NAMES : [])];
   const refused = Object.keys(values)
     .filter((name) => !allowed.includes(name))
@@ -293,7 +296,7 @@ export function demoSwitches(argv = process.argv.slice(2)) {
  * the Autodesk service account, taken from `.env.demo` ONLY: the same names in the terminal are still refused, and
  * without `real` they are refused in the file too. `liveDatoms` (Q833): DATOMS_LIVE=true, the key and the
  * organisation from `.env.demo` only, and only with `real`. The secrets are kept on a property that is not enumerable, so printing or
- * serialising the config shows none of them. `requireKeys` false (demo:reset --real, demo:check --real): the
+ * serialising the config shows none of them. `requireKeys` false (demo:reset --real, demo:check --real): the live DATOMS lines are tolerated, unread, and the
  * account may be missing; then `secrets.autodesk` is undefined.
  */
 export function loadDemoConfig({
@@ -310,7 +313,10 @@ export function loadDemoConfig({
     ]);
   }
   const fileText = demoFileText ?? (existsSync(DEMO_ENV_FILE) ? readFileSync(DEMO_ENV_FILE, 'utf8') : '');
-  const { values: file, refused } = parseDemoFile(fileText, { real, liveDatoms });
+  // demo:check --real and demo:reset --real (real, requireKeys false) tolerate the live DATOMS lines that
+  // demo:start --real --live-datoms reads: they stay in the file and are never read (no secret is loaded).
+  const tolerate = real && !requireKeys && !liveDatoms ? LIVE_DATOMS_FILE_NAMES : [];
+  const { values: file, refused } = parseDemoFile(fileText, { real, liveDatoms, tolerate });
   // The demo settings of the file are checked with the terminal's names (a name not on its list is refused once,
   // above); the names of the switches asked for are read from the file only, below.
   const fileChecked = Object.fromEntries(Object.entries(file).filter(([name]) => DEMO_FILE_NAMES.includes(name)));
@@ -1167,8 +1173,9 @@ export const LIVE_SCAN_CLIENT = {
 
 /**
  * The other databases of the local PostgreSQL that polled DATOMS live in the last LIVE_POLL_RECENT_MINUTES minutes:
- * one polling environment per DATOMS key (Q359). Each is read in a read-only session (two SELECTs, nothing written,
- * 5 s at most), as the local administrator. A database that cannot be read is listed too, as unknown, with its error
+ * one polling environment per DATOMS key (Q359). Each is read in a read-only session, as the local administrator,
+ * with two queries and nothing written: the `to_regclass('integration.sync_run')` check, then LIVE_SIGN_SQL (each
+ * 5 s at most). A database that cannot be read is listed too, as unknown, with its error
  * code: the start refuses either way.
  * `listDatabases` and `query` are for the tests: () => names, and (databaseName, sql) => rowCount or a throw.
  */
