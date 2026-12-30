@@ -227,6 +227,12 @@ erDiagram
     - **No grant changes:** the worker already has UPDATE on every shape column, from migration 0029 (`shape_source_version_id`) with P2-52's worker-only grants (`db/roles.sql`; `base_elevation_m` is granted but unused), and no new table or column is added.
     - **The cursor** of the step is the row of `integration.cursor` with job `bim-shape-fill`: per model, `done` (`v` the source's id of the version read, `bim.model_version.source_version_id`; `h` the hash of the inputs: the levels, the building, the project's point and boundary, the distance limit), `tried` (`v` the source's version id, `at`: a failed read waits 24 hours) and `why` (the reason of the last read that showed no outline, for `notShown[]`). Ids, a hash, times and fixed reasons only.
     - `db/test/building-shape-unit.test.ts` checks the states, the worker's writes and the down and up.
+29. **The Forge bucket source and its conversion bookkeeping (P2-OSS, migration `0041_autodesk_oss_source`, ADR 0027).**
+    - `core.source_system` gains `autodesk_oss` ("Autodesk Forge buckets"), **enabled**: the real gate is the worker's `AUTODESK_OSS_BUCKETS`, and `enabled = false` is the deploy kill switch, as for `autodesk_forma` (Q717). Its catalogue rows (`bim.source_*`, `bim.model`, the run rows) carry `autodesk_oss`; its buildings and levels carry `bim`, as Forma's. A bucket's project is `<bucket>/<job number>` and a version's `external_id` is `<object id>#<sha1>` (`docs/07b-other-sources.md` section 1.6).
+    - `bim.source_version` gains four columns, NULL on every Forma version, written only by the worker's `model-translate` step: `translate_requested_at` (the last conversion order), `translate_checked_at` (the last look), `translate_result` (CHECK `requested`, `waiting`, `ready`, `failed`, `refused`) and `translate_source_state` (Autodesk's own word of a failure, or `http_<status>` of a refused order; CHECK `^[A-Za-z0-9_.-]{1,100}$`). `levels-plans` reads a bucket version only when `translate_result = 'ready'`.
+    - **Grants:** `nexus_worker` gets UPDATE on the four columns; no INSERT, no DELETE. The API reads `bim.source_version` as before.
+    - **The down** refuses (SQLSTATE 55000) while a source project or a run row carries `autodesk_oss`, and changes no row; with none it drops the four columns and the source row (reference data, not a synced row).
+    - `db/test/autodesk-oss-source.test.ts` checks the source row, the worker's and the API's writes, the checks and the down and up.
 
 ## 4. Write paths (worker)
 

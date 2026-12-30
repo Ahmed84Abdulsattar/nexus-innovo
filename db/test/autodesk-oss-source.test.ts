@@ -120,7 +120,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0041_autodesk_oss_source (P
     await c.connect();
     const down = () =>
       migrate({ url: fresh.adminUrl, direction: 'down', count: FROM_0041.length, confirmDatabase: fresh.name });
-    const up = () => migrate({ url: fresh.adminUrl, direction: 'up', appEnv: 'local' });
     try {
       const { version } = await ossVersion(c);
       await c.query(`UPDATE bim.source_version SET translate_result = 'ready' WHERE id = $1`, [version]);

@@ -205,6 +205,28 @@ A model source that can place a building implements `readShape(version)` next to
 
 `notShown[]` gets one `building_shape` line per building whose current outline is not on the map (the full list at every run). The log lines (`nexus.bim_shape.not_shown`, `read_failed`, `write_failed`, `simplified`, `height_not_stored`, `cursor_save_failed`) carry the model id, a fixed reason or an error's name, and counts. Never a name and never a message of the source or of the database.
 
+### 1.6 Models uploaded to Forge buckets (P2-OSS, ADR 0027)
+
+A second model source next to Forma: Revit models that Innovo uploads to Autodesk Platform Services object storage ("Forge buckets"). Source system `autodesk_oss`, code in `packages/connectors/autodesk-forma/src/oss/` (`AutodeskOssConnector`). It is a `ModelSourceConnector` and the same three readers as Forma (`ModelVersionDetailReader`, `ModelViewableRefSource`, the shape reads), so the worker runs the same steps on it. What differs:
+
+| | Forma (`autodesk_forma`) | Forge buckets (`autodesk_oss`) |
+|---|---|---|
+| Where the projects come from | the hubs the service account can see | `AUTODESK_OSS_BUCKETS` (bucket keys, names only) |
+| Project | a Forma project, linked by its job number (Q600) | one per job number: the first part of the keys (`<bucket>/<job>`) |
+| Folders, files | Forma's folders | the key's parts: `<job>/<building>/<file>.rvt` or `<job>/<file>.rvt` (`src/oss/keys.ts`, Q842; `docs/runbooks/how-to-name-uploads.md`) |
+| Version | Forma's version | the object's content: `<objectId>#<sha1>`, numbered by its last change (Q844) |
+| Building name | the file name | the folder below the job, else the file name without `.rvt` (`ossBuildingNameOf`) |
+| Conversion | Forma converts; Nexus orders nothing | Nexus orders it: the `model-translate` step (below) |
+| Token of the reads | the service account (`data:read`) | two-legged (`data:read`): the bucket pages are "App only" |
+| Listing rhythm | the project list daily, walks every `bim.source_linked_walk_hours` | both at every run (`ModelSource.readEveryRun`, Q843) |
+
+- **Pages read (2026-12-30):** `GET oss/v2/buckets/{bucketKey}/objects` (`limit` 1 to 100, `beginsWith`, `startAt`; only whether `next` exists is read, its address is never followed) and `GET .../objects/{objectKey}/details?with=lastModifiedDate` (sha1, size, last change). No OSS rate limit page could be read: Nexus's own caps, 60 list and 300 detail reads a minute (Q843).
+- **What the listing cannot take** is remembered by the connector (`SourceModelListingReport.listingNotShown()`) and becomes `notShown[]` lines of the run: `object_key_no_job_number`, `object_key_not_in_layout`, `several_models_for_building` (kind `model_file`, no project) and `bucket_not_readable` (kind `source_hub`; a bucket that answers 403 or 404, and the list is then not complete, so nothing is retired).
+- **THE ONE WRITE-LIKE CALL: the conversion order** (`ModelTranslator`, connectors-core `model-translation.ts`; `AutodeskOssTranslator`, `src/oss/translate-job.ts`). It is NOT a member of `ModelSourceConnector`, which stays read-only: the worker's `model-translate` step holds the translator. `POST modelderivative/v2/designdata/job`, body `{ input: { urn }, output: { formats: [{ type: 'svf2', views: ['2d', '3d'] }] } }`, the `region` header, and `x-ads-force: true` only to replace the copy of a changed or failed file. Scopes `data:read data:write` (the job page; not `data:create`), two-legged only. Sent once: a 5xx, a timeout or a network error is never retried at once. 200 is "accepted", 201 "exists".
+- **The `model-translate` step** (`apps/worker/src/jobs/bim-source-sync/model-translate-step.ts`, before `levels-plans`): for the newest live version of each tracked file of a linked project, until it is ready: a new version of a changed object is ordered at once, replacing the old copy; otherwise the manifest is read (`translationState`): none or another format, ordered; in progress, waits; failed, ordered again at most once a day (`translation_failed` with `sourceState` until then); ready, marked ready (only from a read in a later run than the order). A refused order (4xx) is `refused` with `http_<status>` and tried again a day later. At most 25 orders a run; calls counted in the run's `calls`. Its bookkeeping is the four `translate_*` columns of `bim.source_version` (migration 0041). `levels-plans` reads a bucket version only when it is ready (`onlyTranslated`), so the stale copy of an object written again is never read for the new content.
+- **Viewer:** the viewer's urn of a bucket version is the object's id (base64url). The token route of ADR 0025 decision 7 is reused unchanged: `two_legged_one_file` scopes the token to the raw object id; `service_account_viewables` on a bucket file is not verified (Q847).
+- **Not verified (no real bucket yet):** the unit of `lastModifiedDate` (milliseconds believed, seconds accepted; Q845), the OSS limits (Q843), that a manifest of a forced job no longer reports the old copy in the next run (Q846), the service account's viewables token on a bucket file (Q847).
+
 ## 2. Where the code differs from the sketch in `05` section 11.1
 
 ADR 0020 names the interfaces and their methods; the code uses exactly those names. `05` section 11.1 had a sketch of the types "to be fixed in task P2-04". The final types differ from the sketch in these points (the sketch in `05` now shows the final form):
@@ -351,9 +373,9 @@ A review fails a connector that: returns a person or a plate in any field, puts 
 
 ### 8.1 Read-only, by construction
 
-- **Every request is a GET**, with one exception: the token exchange, which is a POST by OAuth's design and changes nothing at Autodesk.
+- **Every request is a GET**, with two exceptions: the token exchange, which is a POST by OAuth's design and changes nothing at Autodesk, and, for the Forge bucket source only, the conversion order of section 1.6 (ADR 0027), in `src/oss/translate-job.ts` and nowhere else. The Forma connector never sends it.
 - **No call starts a conversion** (a Model Derivative job), writes a file or changes a project. The connector reads only what Forma has already made. A version that Forma has not converted has no manifest: the connector says so (`exists: false`), nothing is started, and the version waits.
-- **Read scopes only.** The sign-in client refuses any scope that is not `data:read`, `data:read:<urn>` or `viewables:read`, before a request is made. The worker's token carries `data:read` alone.
+- **Read scopes only.** The sign-in client refuses any scope that is not `data:read`, `data:read:<urn>` or `viewables:read`, before a request is made. The worker's token carries `data:read` alone, except the token of the bucket source's conversion order: the worker's client is built with `jobScopes` (`data:read data:write`, two-legged only) when `AUTODESK_OSS_BUCKETS` is set (ADR 0027). The API's client never allows them.
 - `test/no-write.test.ts` guards this three ways: a scan of the source (the only HTTP methods are GET and the one POST; no write or job address, scope or option is named, not even in a comment), a list of the read addresses the package may build, and a run of every method against a fake Autodesk that checks what was sent. The package has no dependency but `@nexus/connectors-core`: no Autodesk SDK that could bring a write call.
 
 ### 8.2 The sign-in client (`src/sign-in.ts`)

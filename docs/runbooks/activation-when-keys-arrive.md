@@ -14,6 +14,7 @@
 | Section | Input | Blocks |
 |---|---|---|
 | [1](#1-the-aps--autodesk-forma-account-and-keys) | The APS application, its service account, and access to Forma | Models, levels, plans and building shapes from Autodesk (P2-41a, P2-41b, the first real run of P2-28 / P2-39 / P2-50, Q527) |
+| [1.9](#19-models-uploaded-to-forge-buckets-p2-oss-adr-0027-ahmed-then-whoever-uploads) | Forge buckets of the same APS application, and uploads named by job number | Models from the buckets (P2-OSS, ADR 0027) |
 | [2](#2-the-datoms-production-key) | The DATOMS production (contract) key | Live data in prod (ADR 0005, Q77) |
 | [3](#3-the-bim-teams-answers-q356-p2-35) | The BIM team's answers | P2-35, then the rules of Q490, Q491 and Q492 |
 | [4](#4-the-name-of-the-materials-system-p2-49) | The name of the materials system | P2-49, then P2-10, P2-11 and P2-12 |
@@ -217,6 +218,34 @@ Two decisions go with this PR:
 3. Restart the apps (`az containerapp revision restart`, or activate a revision with `az containerapp revision activate`, `release.md` section 5).
 
 The references have no version, and a reference without a version reads the latest version, which must be enabled. A revision, old or new, reads it when it starts. Going back to an older revision only restarts the app; the secret version decides what it reads. Disabling only the newest version does **not** fall back to the version before it.
+
+### 1.9 Models uploaded to Forge buckets (P2-OSS, ADR 0027; Ahmed, then whoever uploads)
+
+**What it is.** A second model source beside Forma: Revit models uploaded to Autodesk Platform Services buckets, which Nexus finds, converts once for the viewer and shows, with no step in Nexus (`docs/07b-other-sources.md` section 1.6). It uses **the same APS application** as section 1 (the five `AUTODESK_*`); the bucket reads use that application's two-legged token, so the buckets must belong to it.
+
+**Config names (no values), worker only, not secrets:**
+
+| Name | Notes |
+|---|---|
+| `AUTODESK_OSS_BUCKETS` | A comma list of bucket keys (names only), at most 20. Blank: no bucket source. Set without the five `AUTODESK_*`: the worker refuses to start |
+| `AUTODESK_OSS_REGION` | The region of the converted copies: `US` (blank), `EMEA`, `AUS`, `CAN`, `DEU`, `IND`, `JPN` or `GBR`. Anything else stops the start |
+
+**On the day:**
+
+1. Create the bucket(s) with the APS application of section 1 (any APS tool or the portal; Nexus never creates, writes or deletes a bucket or an object).
+2. Upload the models under keys `<job number>/<building name>/<file>.rvt` or `<job number>/<file>.rvt`, the job number exactly as the Nexus project's code: `docs/runbooks/how-to-name-uploads.md`.
+3. Set `AUTODESK_OSS_BUCKETS` (and `AUTODESK_OSS_REGION` when the buckets' copies are not in the US) in **your own** git-ignored `.env`, beside the five `AUTODESK_*`, and restart the worker (`pnpm dev:local`). Each name the worker reads for this source: `AUTODESK_OSS_BUCKETS`, `AUTODESK_OSS_REGION` (and the five of section 1).
+4. Check the keys with `pnpm keys:check autodesk` (from P2-KEYS-CHECK, when it is merged). It should also read one page of each configured bucket (Q848); until it does, step 5 is the check.
+5. **Check:**
+   - the worker log says `bim source sync ok` (or `partial`) for `bim-source-sync-oss`, and no longer `bim-source-sync-oss is not registered`;
+   - `GET /v1/admin/integrations/health?sourceSystem=autodesk_oss` shows the runs; its `notShown[]` names each key that does not fit, each bucket not readable and each conversion that failed, with a fixed reason;
+   - `GET /v1/admin/integrations/runs?job=bim_source_sync&sourceSystem=autodesk_oss`: the first run's `calls` include one conversion order per new file (step `model-translate`), and a run or two later the models show on their project pages.
+
+**Kill switch:** `core.source_system.enabled` of `autodesk_oss` (migration `0041_autodesk_oss_source`), as for Forma (Q717): false, every run of the bucket source is skipped before any call.
+
+**Go back:** empty `AUTODESK_OSS_BUCKETS` and restart: the bucket source and its job are gone, Forma is unchanged, and nothing written is deleted. Removing an object retires its file at the next runs.
+
+**Azure (P2-47):** the two names are plain settings of the worker; they go into `infra/modules/containerApps.bicep` and `KNOWN_SETTINGS` of `infra/scripts/release.mjs` with the other Autodesk names of 1.8.
 
 ## 2. The DATOMS production key
 

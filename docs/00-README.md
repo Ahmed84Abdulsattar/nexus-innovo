@@ -30,11 +30,12 @@ These docs are the single source of truth for people **and** for Claude Code age
 | — | `runbooks/release.md`, `runbooks/alerts.md` | How a release goes and the way back; what each alert means and the restore test |
 | — | `runbooks/entra-app-registration.md`, `runbooks/database-entra-auth.md`, `runbooks/arcgis-key.md` | Set-up steps for Innovo IT and the owner: the Entra apps, the database sign-in by managed identity, the ArcGIS key (no secret values) |
 | — | `runbooks/activation-when-keys-arrive.md` | The owner's checklist for the day each outside input arrives: the Autodesk keys, the DATOMS production key, the BIM team's answers, the materials system, the rehearsal content, GitHub and the Azure stage (P2-DOCS) |
+| — | `runbooks/how-to-name-uploads.md` | One page for whoever uploads Revit models to the Forge buckets: the key layout `<job number>/<building>/<file>.rvt`, the rules, and where to see what was not shown (P2-OSS, ADR 0027) |
 | — | `sprints/P2.md` | **Phase 2 build plan** (to the demo of 15 January 2027). Its section 0 (ADR 0026) wins over older text. The phase 1 sprint notes are `sprints/S0.md` to `S2.md`, `D21-*.md` and `Q64-data-issue.md` |
 | — | `proposals/phase2/` | Phase 2 research and design: `01` benchmark and brief, `02` 3D / BIM, `03` other sources, `04` security and privacy, `05` architecture, `06` model loading, `08` the Autodesk viewer, `model-route-bakeoff.md`, and `openapi-phase2.yaml` (the API the frontend's mock serves). Where they differ from ADR 0026, the ADR wins |
 | — | `adr/` | Decisions and their reasons (list below) |
 | — | `source/` | Client brief, structure sheet, DATOMS API reference, DATOMS parameter list, sprint sheet (inputs; read-only; `source/README.md` says which file is current). Agents read the markdown copies: `brief.md`, `structure.md`, `datoms-api-v4.md` (the 21 Oct 2026 reference), `datoms-parameters.md`, `backlog.md`. |
-| — | `open-questions.md` | Questions for Innovo, DATOMS, Ahmed or the orchestrator, with their answers (Q1–Q800 on 2026-12-30, with gaps in the numbers; phase 2 questions start at Q342, the plan review, and its build questions at Q496). Never guess these into code. |
+| — | `open-questions.md` | Questions for Innovo, DATOMS, Ahmed or the orchestrator, with their answers (Q1–Q849 on 2026-12-30, with gaps in the numbers; phase 2 questions start at Q342, the plan review, and its build questions at Q496). Never guess these into code. |
 
 ## Decision records (`adr/`)
 | ADR | Decision |
@@ -65,10 +66,11 @@ These docs are the single source of truth for people **and** for Claude Code age
 | 0024 | Open visibility: every signed-in user sees every project, read-only; done by data (`all_projects` on every role, a default viewer role), the scope code stays (amends R-03) |
 | 0025 | Models and floor plans are streamed from Autodesk, in the Autodesk viewer, on the project page (accepted) |
 | 0026 | Automation first: no manual data entry in phase 2, and Nexus records nothing of its own (accepted; wins over older phase 2 text) |
+| 0027 | Models uploaded to Forge buckets: a second model source (`autodesk_oss`), and the one conversion order of Nexus (accepted; amends 0025 decision 2 for that source only) |
 
 ## A new hire's first day, by role
 
-Everyone, first (about two hours): `../CLAUDE.md`, this file, `01`, `runbooks/handover.md` sections 1 to 4 (run Nexus locally and run the checks), then the ADR list above. Then the path of your role. **Phase 2** (everyone, about an hour): `sprints/P2.md` section 0, ADR 0026, ADR 0025, and `07b` sections 1 and 8. The status of every task is in the task table of `sprints/P2.md`; `git log` is newer than any doc.
+Everyone, first (about two hours): `../CLAUDE.md`, this file, `01`, `runbooks/handover.md` sections 1 to 4 (run Nexus locally and run the checks), then the ADR list above. Then the path of your role. **Phase 2** (everyone, about an hour): `sprints/P2.md` section 0, ADR 0026, ADR 0025, ADR 0027, and `07b` sections 1 and 8. The status of every task is in the task table of `sprints/P2.md`; `git log` is newer than any doc.
 
 | Role | Then read, in this order (the rest of the day) |
 |---|---|

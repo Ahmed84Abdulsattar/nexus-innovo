@@ -18,7 +18,7 @@ export const AUTODESK_OSS_CONNECTOR = Symbol('AUTODESK_OSS_CONNECTOR');
 /**
  * The worker's one Autodesk sign-in client (P2-OSS): the Forma connector and the Forge bucket connector share it, so
  * the token exchange limit is counted once. With the bucket source configured it also allows the one write-like
- * scope set, the conversion order's `data:read data:write`, with the two-legged grant only (ADR 0027). Null when the
+ * scope set, the conversion order's `TRANSLATE_JOB_SCOPES`, with the two-legged grant only (ADR 0027). Null when the
  * five `AUTODESK_*` variables are not set. No request is made here.
  */
 export function createWorkerAutodeskSignIn(

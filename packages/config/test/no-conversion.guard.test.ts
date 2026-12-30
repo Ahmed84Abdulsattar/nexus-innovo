@@ -29,6 +29,12 @@ import { describe, expect, it } from 'vitest';
  * model and for the spike of P2-41a: run by hand, with its own credentials (`APS_*`), on sample files that are not
  * Innovo's. It orders a conversion on purpose. It is never deployed, and the last group of tests keeps it that way.
  * Only rules 1 and 2 are lifted for it: the SDK ban (rule 3) holds there too.
+ *
+ * THE ONE ORDER OF NEXUS (P2-OSS, ADR 0027, amending ADR 0025 decision 2 for the Forge bucket source only): the
+ * conversion of a bucket file, so an upload is always ready to view. ONE file may name the job address, the
+ * `x-ads-force` option and the write scope of the order: `packages/connectors/autodesk-forma/src/oss/translate-job.ts`
+ * (`ORDER_FILE`). Only those three things are lifted there, nothing else (no upload address, no other scope, no
+ * other option), and every other file of the repository is scanned as before.
  */
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -93,10 +99,24 @@ const FORBIDDEN: [what: string, pattern: RegExp][] = [
   ['a webhook of Autodesk', /webhooks\/v1/i],
 ];
 
+/** The one file of the conversion order (ADR 0027), and what it alone may name. */
+const ORDER_FILE = 'packages/connectors/autodesk-forma/src/oss/translate-job.ts';
+const ORDER_FILE_MAY_NAME = new Set([
+  'a Model Derivative job address',
+  'a job option',
+  'a write scope',
+]);
+/** In the order file the write scope is `data:write` only, and the option `x-ads-force` only. */
+const ORDER_FILE_EXTRA: RegExp =
+  /data:create|bucket:(create|update|delete)|code:all|account:write|viewables:write|user:write|user-profile:write|generateMasterViews|x-ads-derivative-format/i;
+
 /** What is wrong with one file, by rules 1 and 2. The excepted tooling is the only file these do not apply to. */
 function problemsOf(name: string, text: string): string[] {
   if (isExcepted(name)) return [];
-  const found = FORBIDDEN.filter(([, pattern]) => pattern.test(text)).map(([what]) => what);
+  const found = FORBIDDEN.filter(([, pattern]) => pattern.test(text))
+    .map(([what]) => what)
+    .filter((what) => name !== ORDER_FILE || !ORDER_FILE_MAY_NAME.has(what));
+  if (name === ORDER_FILE && ORDER_FILE_EXTRA.test(text)) found.push('more than the order');
   if (AUTODESK_HOST.test(text) && !HOST_ALLOWED(name)) found.push('an Autodesk host');
   return found;
 }
@@ -185,6 +205,33 @@ describe('no code path can start a conversion at Autodesk', { timeout: 60_000 },
     expect(problemsOf(connector, "'/modelderivative/v2/designdata/job'")).toEqual([
       'a Model Derivative job address',
     ]);
+  });
+
+  it('ADR 0027: the order file may name the order, and nothing more; no other file may', () => {
+    const order =
+      "const URL = '/modelderivative/v2/designdata/job'; const S = ['data:read', 'data:write']; h['x-ads-force'] = 'true';";
+    expect(problemsOf(ORDER_FILE, order)).toEqual([]);
+    expect(problemsOf(ORDER_FILE, `${order} const u = 'signeds3upload';`)).toEqual([
+      'an upload address',
+    ]);
+    expect(problemsOf(ORDER_FILE, `${order} const s = 'data:create';`)).toEqual([
+      'more than the order',
+    ]);
+    expect(problemsOf(ORDER_FILE, `${order} generateMasterViews`)).toEqual(['more than the order']);
+    for (const other of [
+      'packages/connectors/autodesk-forma/src/oss/connector.ts',
+      'packages/connectors/autodesk-forma/src/http.ts',
+      'apps/worker/src/jobs/bim-source-sync/model-translate-step.ts',
+      'packages/connectors/autodesk-forma/src/oss/translate-job.tsx',
+    ]) {
+      expect(problemsOf(other, order), other).toEqual([
+        'a Model Derivative job address',
+        'a job option',
+        'a write scope',
+      ]);
+    }
+    // The file exists and is scanned: the exception is not for a file that is gone.
+    expect(scanned.map((file) => file.name)).toContain(ORDER_FILE);
   });
 
   it('an Autodesk host is named in the connector source only, and nothing names a job address, an upload address, a write scope or a job option', () => {
