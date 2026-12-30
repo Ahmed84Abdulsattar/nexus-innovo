@@ -673,18 +673,22 @@ export interface AutodeskSvfMetadata {
   /** `distance unit`.value, as reported (for example `foot`). */
   distanceUnit?: string;
   /**
-   * `world up vector`.XYZ, three numbers as reported (P2-48c): which model axis is up. The shape reader takes the
-   * box's heights from model Z only when this is absent or `[0, 0, 1]` (`shape-transform.ts`).
+   * `world up vector`.XYZ, three numbers as reported (P2-48c): which model axis is up. `'unreadable'` when the key
+   * is there and its value is not three numbers (review L1): only an absent key is read as Z up. The shape reader
+   * takes the box's heights from model Z only when this is absent or `[0, 0, 1]` (`shape-transform.ts`).
    */
-  worldUpVector?: Triple;
+  worldUpVector?: Triple | 'unreadable';
   /** `georeference.positionLL84`, three numbers as reported. */
   positionLL84?: Triple;
   /** `georeference.refPointLMV`, three numbers as reported. */
   refPointLMV?: Triple;
   /** `custom values`.angleToTrueNorth, as reported (believed degrees). */
   angleToTrueNorth?: number;
-  /** `custom values`.refPointTransform, 12 numbers as reported. */
-  refPointTransform?: number[];
+  /**
+   * `custom values`.refPointTransform, 12 numbers as reported. `'unreadable'` when the key is there and its value
+   * is not 12 numbers (review L2): the shape reader then places nothing, and never falls back to `refPointLMV`.
+   */
+  refPointTransform?: number[] | 'unreadable';
 }
 
 const triple = (value: unknown): Triple | undefined =>
@@ -706,10 +710,12 @@ export function mapSvfMetadata(body: unknown): AutodeskSvfMetadata {
     ? text(metadata['distance unit'].value)
     : undefined;
   if (unit !== undefined && unit.length <= 40) out.distanceUnit = unit;
-  const up = isRecord(metadata['world up vector'])
-    ? triple(metadata['world up vector'].XYZ)
-    : undefined;
-  if (up) out.worldUpVector = up;
+  if (metadata['world up vector'] !== undefined) {
+    const up = isRecord(metadata['world up vector'])
+      ? triple(metadata['world up vector'].XYZ)
+      : undefined;
+    out.worldUpVector = up ?? 'unreadable';
+  }
   const georeference = isRecord(metadata.georeference) ? metadata.georeference : undefined;
   const position = triple(georeference?.positionLL84);
   if (position) out.positionLL84 = position;
@@ -719,12 +725,13 @@ export function mapSvfMetadata(body: unknown): AutodeskSvfMetadata {
   const angle = finite(custom?.angleToTrueNorth);
   if (angle !== undefined) out.angleToTrueNorth = angle;
   const transform = custom?.refPointTransform;
-  if (
-    Array.isArray(transform) &&
-    transform.length === 12 &&
-    transform.every((n) => finite(n) !== undefined)
-  ) {
-    out.refPointTransform = transform as number[];
+  if (transform !== undefined) {
+    out.refPointTransform =
+      Array.isArray(transform) &&
+      transform.length === 12 &&
+      transform.every((n) => finite(n) !== undefined)
+        ? (transform as number[])
+        : 'unreadable';
   }
   return out;
 }

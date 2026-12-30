@@ -4,49 +4,51 @@ import type { AutodeskSvfMetadata, Triple } from './mapping.js';
 /**
  * THE ONE PLACE OF EVERY UNCONFIRMED ASSUMPTION of the Autodesk shape reader (P2-48c; Q681 items 2 to 4, Q761).
  * Pure: no request, no clock. It turns the bounding box of an SVF `metadata.json` (as `readOutline` passes it on)
- * into a WGS 84 rectangle and the box's heights in metres. The reader is OFF until the spike has confirmed this
- * file (`AUTODESK_SHAPE_READER_ENABLED`, Q764).
+ * into a WGS 84 rectangle and the box's heights in metres. The reader is OFF until the no-point rule is in place
+ * (Q767, done) and S1 to S10 are confirmed (`AUTODESK_SHAPE_READER_ENABLED`, Q764).
  *
- * THE SOURCES. No APS reference page names the fields of `metadata.json`. The one documented consumer is the
- * viewer's `Autodesk.Geolocation` extension:
+ * THE SOURCES: public documentation only (review L3). No APS reference page names the fields of `metadata.json`.
+ * The public reference of the viewer's `Autodesk.Geolocation` extension,
  *   https://aps.autodesk.com/en/docs/viewer/v7/reference/Extensions/GeolocationExtension/
- * whose page states that `lmvToLonLat` "Converts viewer coordinates ... into { x: Longitude, y: Latitude, z: Height
- * (meters) } in WGS-84 format" and that `hasGeolocationData` is "true when the model contains geolocation data".
- * How it uses the fields was read (2026-12-30, viewer 7.133) in the viewer's own published build,
- *   https://developer.api.autodesk.com/modelderivative/v2/viewers/7.<latest>/extensions/Geolocation/Geolocation.js
- *   and https://developer.api.autodesk.com/modelderivative/v2/viewers/7.<latest>/viewer3D.js (the path takes `7.`
- *   followed by a star for the latest 7)
- * (proprietary: only the behaviour is restated here, none of its code). The maths below is our own.
+ * states that `lmvToLonLat` "Converts viewer coordinates ... into { x: Longitude, y: Latitude, z: Height (meters) }
+ * in WGS-84 format" and that `hasGeolocationData` is "true when the model contains geolocation data". Revit's public
+ * help (help.autodesk.com) states that the `<Default>` location is "the longitude and latitude of the major city
+ * specified for your locale". Nothing public says how the fields below combine, so S1 to S3 are ASSUMPTIONS until
+ * the spike checks them empirically (S10). The maths below is our own.
  *
  * WHAT THE SPIKE (P2-41a) MUST CONFIRM, each with the reading chosen here. Where nothing is explicit the reading
  * is the one that cannot place a building in a wrong place without saying so; a model that does not state its
  * place gives `no_georeference`, never a guess (hard rule 1).
  *
- * - S1 AXIS ORDER of `georeference.positionLL84`: `[longitude, latitude, height]`, degrees, WGS 84. The viewer
- *   takes element 0 as longitude and element 1 as latitude (and "LL84" is the WGS 84 longitude-latitude code of
- *   Autodesk's coordinate system library). To confirm on a real Forma model. The height is not used.
- * - S2 THE PLAN TRANSFORM. As the viewer: when `custom values.refPointTransform` (12 numbers, a 3 by 4 matrix by
- *   columns: X column, Y column, Z column, then the translation) is given, it ALONE takes a model point to metres
- *   east and north of `positionLL84` once scaled by the unit; `refPointLMV` and the angle are then not used. Only a
- *   matrix whose plan part is a turn (no scale, no shear, no mirror, Z not moving the plan) is used; any other gives
- *   `outline_not_readable` (`transform_not_rotation`). With no matrix, the viewer's fallback: `refPointLMV` is the
- *   model point (the box's frame and unit, before any viewer offset) that stands at `positionLL84`.
- * - S3 THE ANGLE `custom values.angleToTrueNorth` (the fallback only): DEGREES, and a positive angle turns the model
- *   CLOCKWISE seen from above (east = cos a dx + sin a dy, north = -sin a dx + cos a dy, d = p - refPointLMV), as the
- *   viewer's fallback does. `ANGLE_TO_TRUE_NORTH_SIGN` holds the sign. Revit's help states no sign for its own
- *   "Angle to True North". With neither a matrix nor an angle the placement is incomplete: `no_georeference`, never 0.
+ * - S1 AXIS ORDER of `georeference.positionLL84` (assumption): `[longitude, latitude, height]`, degrees, WGS 84,
+ *   as the field's name and the "x: Longitude, y: Latitude" of the public `lmvToLonLat` suggest. The height is not
+ *   used.
+ * - S2 THE PLAN TRANSFORM (assumption). When `custom values.refPointTransform` (12 numbers, read as a 3 by 4 matrix
+ *   by columns: X column, Y column, Z column, then the translation) is given, it ALONE takes a model point to east
+ *   and north of `positionLL84` in the model's unit; `refPointLMV` and the angle are then not used. Only a matrix
+ *   whose plan part is a turn (no scale, no shear, no mirror, Z not moving the plan) is used (else
+ *   `transform_not_rotation`), and a matrix that is there and unreadable is never replaced by the fallback
+ *   (`transform_unreadable`); both give `outline_not_readable`. With no matrix: `refPointLMV` is the model point (the
+ *   box's frame and unit) that stands at `positionLL84`.
+ * - S3 THE ANGLE `custom values.angleToTrueNorth` (with no matrix; assumption): DEGREES, and a positive angle turns
+ *   the model CLOCKWISE seen from above (east = cos a dx + sin a dy, north = -sin a dx + cos a dy, d = p -
+ *   refPointLMV). `ANGLE_TO_TRUE_NORTH_SIGN` holds the sign. Revit's help states no sign for its own "Angle to True
+ *   North". With neither a matrix nor an angle the placement is incomplete: `no_georeference`, never 0.
  * - S4 THE DISTANCE UNIT `distance unit.value`: the spellings in `DISTANCE_UNIT_METRES` (`foot` is the
- *   international foot, 0.3048 m, as in the viewer). A unit not in the table (the US survey foot's spelling is not
- *   known) gives no box and no outline (`outline_not_readable`): a box is never given in an unknown unit.
- * - S5 THE UP AXIS: `world up vector` absent or `[0, 0, 1]` is read as model Z up (Revit; the viewer's geolocation
- *   assumes it). Any other gives no box and no outline (`outline_not_readable`).
- * - S6 WHAT A MODEL AT THE DEFAULT (NEVER SET) LOCATION LOOKS LIKE. The viewer: no `positionLL84` array, no
- *   geolocation. Read here as that, a fallback with no `refPointLMV`, or a position in `UNSET_POSITIONS_LL84`
- *   (today only 0, 0). Each gives `no_georeference`. Revit's help says the `<Default>` location is "the longitude and
- *   latitude of the major city specified for your locale" and names no city, and whether such a model's SVF has a
- *   `georeference` block at all is not stated anywhere (Q762). Until the spike adds that signature here, the
- *   worker's distance check (`too_far_from_project`, `SPATIAL_MAX_SHAPE_DISTANCE_M`) stops such a model from being
- *   drawn far from its project.
+ *   international foot, 0.3048 m). A unit not in the table (the US survey foot's spelling is not known) gives no
+ *   box and no outline (`outline_not_readable`): a box is never given in an unknown unit.
+ * - S5 THE UP AXIS: no `world up vector` key, or `[0, 0, 1]`, is read as model Z up (Revit). Any other, and a key
+ *   that is there and unreadable, gives no box and no outline (`outline_not_readable`).
+ * - S6 WHAT A MODEL AT THE DEFAULT (NEVER SET) LOCATION LOOKS LIKE. Read as no `positionLL84`, a model with no
+ *   matrix and no `refPointLMV`, or a position in `UNSET_POSITIONS_LL84` (today only 0, 0). Each gives
+ *   `no_georeference`. Revit's `<Default>` is a city of the locale, and whether such a model's SVF has a
+ *   `georeference` block at all is not stated anywhere (Q762). THE BACKSTOP IS PARTIAL: the worker's distance
+ *   check (`too_far_from_project`, `SPATIAL_MAX_SHAPE_DISTANCE_M`) stops a default far from the project, and a
+ *   project with neither a point nor a boundary stores no outline (`no_project_point`, Q767); a default city
+ *   within the limit of the project (a UAE city's own coordinates for a site in that city) is caught by NEITHER.
+ *   So the spike must record, from Revit's own Location dialog on a real model, the coordinates of Revit's city
+ *   list (for the UAE cities at least) and of the `<Default>` location, and add them here as unset signatures in
+ *   `UNSET_POSITIONS_LL84`.
  * - S7 THE ZERO OF THE BOX: whether the box's heights and the level elevations count from one zero. Not proven:
  *   `sharesLevelZero` is always false here, so the worker never takes a box top less a level as a height. The
  *   heights are the box's Z as reported, times the unit.
@@ -55,11 +57,17 @@ import type { AutodeskSvfMetadata, Triple } from './mapping.js';
  * - S9 THE FIELDS NOT USED: `AECModelData.json`'s `refPointTransformation` and `locationParameters`
  *   (`readGeoreference`). The reader does not read the level data for the shape (Q760); the spike says whether it
  *   agrees with S2.
+ * - S10 HOW S1 TO S3 ARE CONFIRMED: empirically, through the documented public API only. On a real, georeferenced
+ *   model (with and without a `refPointTransform`, and with a non-zero angle), load it in the viewer (version
+ *   `7.*`), call `Autodesk.Geolocation`'s public `lmvToLonLat` on the box's corners (the viewer's coordinates are
+ *   the model's less the viewer's global offset, so the offset is added back to compare with `metadata.json`), and
+ *   compare with `placeAutodeskBox` on the same `metadata.json`: every corner within a metre. Any other result
+ *   changes this file, and the reader stays off.
  *
- * The plane: the box's corners, in metres east and north, are laid on the plane that touches the WGS 84 ellipsoid
- * at `positionLL84` (metres per degree from the ellipsoid's radii of curvature). The viewer goes through the
- * ellipsoid exactly (earth-centred coordinates); over a building's size the two differ by millimetres, below the 7
- * decimals (about 1 cm) the outline keeps.
+ * The plane: the box's corners, in metres east and north, are laid on a local equirectangular plane at
+ * `positionLL84` (metres per degree from the WGS 84 ellipsoid's radii of curvature). Against the exact ellipsoid
+ * it is off by about 1 cm at 500 m from the position, 4 cm at 1 km and 1 m at 5 km: within the 7 decimals (about
+ * 1 cm) the outline keeps for a building's size.
  */
 
 /**
@@ -92,7 +100,7 @@ export const DISTANCE_UNIT_METRES: Readonly<Record<string, number>> = Object.fre
   yd: 0.9144,
 });
 
-/** S3: +1 turns the model clockwise by a positive angle, as the viewer's fallback does. The spike confirms it. */
+/** S3 (an assumption): +1 turns the model clockwise by a positive angle. The spike confirms it (S10). */
 export const ANGLE_TO_TRUE_NORTH_SIGN: 1 | -1 = 1;
 
 /** S6: `[longitude, latitude]` positions that mean "never set". A position this close to one is not a place. */
@@ -119,7 +127,8 @@ export type AutodeskUnplacedReason =
   | 'unset_location'
   | 'position_out_of_range'
   | 'flat_box'
-  | 'transform_not_rotation';
+  | 'transform_not_rotation'
+  | 'transform_unreadable';
 
 /** What `readOutline` gives when it finds a box: the corners, the unit and the placement, all as reported. */
 export interface AutodeskBoxInput {
@@ -151,9 +160,10 @@ export function metresPerUnit(unit: string | undefined): number | undefined {
   return Object.hasOwn(DISTANCE_UNIT_METRES, key) ? DISTANCE_UNIT_METRES[key] : undefined;
 }
 
-/** S5: whether the reported up vector is model +Z (or not reported). */
-function isZUp(up: Triple | undefined): boolean {
+/** S5: whether the reported up vector is model +Z (or not reported at all; one that is there and unreadable is not). */
+function isZUp(up: Triple | 'unreadable' | undefined): boolean {
   if (up === undefined) return true;
+  if (up === 'unreadable') return false;
   return Math.abs(up[0]) < 1e-9 && Math.abs(up[1]) < 1e-9 && up[2] > 0;
 }
 
@@ -190,9 +200,12 @@ function planTransformOf(
 ):
   | ((x: number, y: number) => [number, number])
   | 'transform_not_rotation'
+  | 'transform_unreadable'
   | 'no_ref_point'
   | 'no_angle' {
   const m = placement.refPointTransform;
+  // A matrix that is there and cannot be read is never replaced by the fallback (review L2).
+  if (m === 'unreadable') return 'transform_unreadable';
   if (m !== undefined) {
     // By columns: x' = m0 x + m3 y + m6 z + m9, y' = m1 x + m4 y + m7 z + m10.
     const [a, c, , b, d, , zx, zy] = m as [
@@ -233,7 +246,7 @@ function planTransformOf(
 
 /**
  * The model's bounding box as a WGS 84 rectangle (`bounding_box`, counter-clockwise, 7 decimals) and its heights
- * in metres; or why it cannot be placed, with the heights when they are known. See the header for S1 to S9.
+ * in metres; or why it cannot be placed, with the heights when they are known. See the header for S1 to S10.
  */
 export function placeAutodeskBox(input: AutodeskBoxInput): AutodeskPlacedBox {
   const { min, max, placement } = input;
@@ -266,7 +279,9 @@ export function placeAutodeskBox(input: AutodeskBoxInput): AutodeskPlacedBox {
   const plan = planTransformOf(placement);
   if (typeof plan === 'string') {
     return unplaced(
-      plan === 'transform_not_rotation' ? 'outline_not_readable' : 'no_georeference',
+      plan === 'transform_not_rotation' || plan === 'transform_unreadable'
+        ? 'outline_not_readable'
+        : 'no_georeference',
       plan,
     );
   }

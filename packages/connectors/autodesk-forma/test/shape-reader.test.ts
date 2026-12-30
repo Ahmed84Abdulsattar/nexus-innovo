@@ -7,6 +7,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import type { AutodeskNothingReason, AutodeskOutlineRead } from '../src/connector.js';
 import { SourceFileTooLargeError } from '../src/errors.js';
+import { MAX_JSON_BYTES } from '../src/http.js';
 import type { AutodeskManifest } from '../src/mapping.js';
 import {
   AUTODESK_OUTLINE_ANSWERS,
@@ -51,7 +52,7 @@ const rvt3 = { externalId: IDS.rvtVersion3, project };
  * 1. Metres from the reference point (1 ft = 0.3048 m):
  *    x from -50 - 100 = -150 ft = -45.72 m to 450 - 100 = 350 ft = 106.68 m;
  *    y from -100 ft = -30.48 m to 100 ft = 30.48 m.
- * 2. The turn (S3, the viewer's fallback: a positive angle turns the model clockwise; east = dx cos t + dy sin t,
+ * 2. The turn (S3, an assumption the spike confirms: a positive angle turns the model clockwise; east = dx cos t + dy sin t,
  *    north = -dx sin t + dy cos t): at 90 degrees, east = dy and north = -dx. So east runs from -30.48 to 30.48 m
  *    and north from -106.68 to 45.72 m: the model's long side (X) now points south.
  * 3. Metres per degree at latitude 24.4539 on WGS 84 (a = 6378137, e^2 = 0.00669438):
@@ -95,13 +96,12 @@ const ringOf = (input: AutodeskBoxInput): [number, number][] => {
 };
 
 describe('the transform to WGS 84 and metres (shape-transform.ts), on hand-built metadata', () => {
-  it('places the Abu Dhabi box within a metre of the corners worked out by hand', () => {
+  it('places the Abu Dhabi box exactly on the corners worked out by hand (7 decimals)', () => {
     const placed = placeAutodeskBox(ABU_DHABI);
     expect(placed.placed).toBe(true);
     if (!placed.placed) return;
     const ring = placed.geometry.coordinates[0]!;
-    expect(ring).toHaveLength(5);
-    expect(ring[4]).toEqual(ring[0]);
+    expect(ring).toEqual([...ABU_DHABI_CORNERS, ABU_DHABI_CORNERS[0]!]);
     for (const [index, expected] of ABU_DHABI_CORNERS.entries()) {
       expect(metresApart(ring[index]!, expected), String(index)).toBeLessThan(1);
     }
@@ -155,7 +155,7 @@ describe('the transform to WGS 84 and metres (shape-transform.ts), on hand-built
     expect(metresApart(ring[0]!, [54.3773 + 100 / 101_391, 24.4539])).toBeLessThan(0.02);
   });
 
-  it('S3: a positive angle turns the model clockwise, as the viewer does (the spike confirms the sign)', () => {
+  it('S3: a positive angle turns the model clockwise (an assumption; the spike confirms the sign, S10)', () => {
     expect(ANGLE_TO_TRUE_NORTH_SIGN).toBe(1);
     // A point 100 m along model +Y (project north), turned by 30 degrees, lies north-east of the position.
     const ring = ringOf({
@@ -316,6 +316,30 @@ describe('the transform to WGS 84 and metres (shape-transform.ts), on hand-built
     expect(placeAutodeskBox({ ...ABU_DHABI, placement: noUp }).placed).toBe(true);
   });
 
+  it('S5, review L1: an up vector that is there and unreadable gives no box and no outline', () => {
+    expect(
+      placeAutodeskBox({
+        ...ABU_DHABI,
+        placement: { ...ABU_DHABI.placement, worldUpVector: 'unreadable' },
+      }),
+    ).toEqual({ placed: false, outlineMissing: 'outline_not_readable', why: 'up_not_z' });
+  });
+
+  it('S2, review L2: a refPointTransform that is there and unreadable is not readable, never the fallback', () => {
+    // refPointLMV and the angle would place it; they are not used in its stead.
+    expect(
+      placeAutodeskBox({
+        ...ABU_DHABI,
+        placement: { ...ABU_DHABI.placement, refPointTransform: 'unreadable' },
+      }),
+    ).toMatchObject({
+      placed: false,
+      outlineMissing: 'outline_not_readable',
+      why: 'transform_unreadable',
+      box: { sharesLevelZero: false },
+    });
+  });
+
   it('S4: the unit table', () => {
     expect(metresPerUnit('foot')).toBe(0.3048);
     expect(metresPerUnit(' Foot ')).toBe(0.3048);
@@ -399,6 +423,41 @@ describe('the adapter: one read per version, through the connector', () => {
         topM: expect.closeTo(88.392, 9) as number,
         sharesLevelZero: false,
       },
+      attempts: 3,
+    });
+  });
+
+  it('review L2: a pack whose refPointTransform is 16 numbers is not readable, never placed by the fallback', async () => {
+    const metadata = structuredClone(ABU_DHABI_METADATA) as unknown as {
+      metadata: Record<string, Record<string, unknown>>;
+    };
+    metadata.metadata['custom values']!.refPointTransform = [
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+    ];
+    const read = await createAutodeskShapeReader(makeConnector(withPack(pack(metadata)))).readShape(
+      rvt3,
+    );
+    expect(read).toMatchObject({
+      found: true,
+      outline: null,
+      outlineMissing: 'outline_not_readable',
+      box: { sharesLevelZero: false },
+      attempts: 3,
+    });
+  });
+
+  it('review L1: a pack whose up vector is unreadable gives no box and no outline', async () => {
+    const metadata = structuredClone(ABU_DHABI_METADATA) as unknown as {
+      metadata: Record<string, unknown>;
+    };
+    metadata.metadata['world up vector'] = { XYZ: 'up' };
+    const read = await createAutodeskShapeReader(makeConnector(withPack(pack(metadata)))).readShape(
+      rvt3,
+    );
+    expect(read).toEqual({
+      found: true,
+      outline: null,
+      outlineMissing: 'outline_not_readable',
       attempts: 3,
     });
   });
@@ -574,34 +633,74 @@ describe('the byte caps: a cut read is outline_not_readable, with its requests c
     });
   });
 
-  it('a manifest over MAX_JSON_BYTES (16 MB) is cut, not read whole', async () => {
-    const fake = withPack();
-    const chunk = new Uint8Array(1024 * 1024).fill(0x20);
-    let sent = 0;
-    fake.respondOnce(
-      (c) => c.path.endsWith('/manifest'),
-      () =>
-        new Response(
-          new ReadableStream<Uint8Array>({
-            pull(controller) {
-              sent += 1;
-              if (sent > 40) controller.close();
-              else controller.enqueue(chunk);
-            },
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        ),
+  /** A JSON answer that never ends: 1 MB chunks, more than `MAX_JSON_BYTES` in all. */
+  const MB = 1024 * 1024;
+  const endless = (counter: { sent: number }) => () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          counter.sent += 1;
+          if (counter.sent > MAX_JSON_BYTES / MB + 24) controller.close();
+          else controller.enqueue(new Uint8Array(MB).fill(0x20));
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
     );
+  const cut = (attempts: number) => ({
+    found: true,
+    outline: null,
+    outlineMissing: 'outline_not_readable',
+    attempts,
+  });
+
+  it('a manifest over MAX_JSON_BYTES (16 MB) is cut, not read whole', async () => {
+    expect(MAX_JSON_BYTES).toBe(16 * MB);
+    const fake = withPack();
+    const counter = { sent: 0 };
+    fake.respondOnce((c) => c.path.endsWith('/manifest'), endless(counter));
     const read = await createAutodeskShapeReader(makeConnector(fake)).readShape(rvt3);
-    expect(read).toEqual({
-      found: true,
-      outline: null,
-      outlineMissing: 'outline_not_readable',
-      attempts: 1,
-    });
-    // It stopped soon after 16 MB, and asked for nothing more.
-    expect(sent).toBeLessThan(20);
+    expect(read).toEqual(cut(1));
+    // It stopped soon after MAX_JSON_BYTES, and asked for nothing more.
+    expect(counter.sent).toBeLessThanOrEqual(MAX_JSON_BYTES / MB + 3);
     expect(fake.apiCalls()).toHaveLength(1);
+  });
+
+  it('review L4: a manifest cut after a retry counts both requests (a 503, then a 401)', async () => {
+    for (const first of [503, 401]) {
+      const fake = withPack();
+      const counter = { sent: 0 };
+      fake.respondOnce(
+        (c) => c.path.endsWith('/manifest'),
+        () => new Response('{}', { status: first }),
+      );
+      fake.respondOnce((c) => c.path.endsWith('/manifest'), endless(counter));
+      const read = await createAutodeskShapeReader(makeConnector(fake)).readShape(rvt3);
+      expect(read, String(first)).toEqual(cut(2));
+      expect(
+        fake.apiCalls().filter((c) => c.path.endsWith('/manifest')),
+        String(first),
+      ).toHaveLength(2);
+    }
+  });
+
+  it('review L4: a pack refused after a retried signed address counts every request (a 503, then a 401)', async () => {
+    for (const first of [503, 401]) {
+      const fake = withPack();
+      fake.respondOnce(
+        (c) => c.path.endsWith('/signedcookies'),
+        () => new Response('{}', { status: first }),
+      );
+      // The address that follows states the pack's size, over the cap: the pack is never fetched.
+      const read = await createAutodeskShapeReader(
+        makeConnector(fake, { maxSvfBytes: 50 }),
+      ).readShape(rvt3);
+      // The manifest (1) and the signed address, twice (2).
+      expect(read, String(first)).toEqual(cut(3));
+      expect(
+        fake.calls.some((c) => c.host === DERIVATIVE_HOST),
+        String(first),
+      ).toBe(false);
+    }
   });
 });
 

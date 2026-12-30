@@ -117,7 +117,8 @@ export function describeModelShapeReaderContract(
       expect(placed).toBeGreaterThan(0);
     });
 
-    it('gives the same answer when a version is read again: nothing is written, nothing remembered', async () => {
+    // Repeatable reads only: that a read writes nothing is each source's own no-write test (review N4).
+    it('gives the same answer when a version is read again', async () => {
       const { reader, versions } = await make();
       for (const version of versions) {
         expect(await reader.readShape(version), version.externalId).toEqual(
