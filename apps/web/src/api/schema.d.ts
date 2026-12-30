@@ -932,6 +932,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/client-timings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Timing marks of the model and sheet viewer (no user data). */
+        post: operations["sendClientTimings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2752,6 +2769,29 @@ export interface components {
             token: string;
             /** Format: date-time */
             expiresAt: string;
+        };
+        ClientTimingsBodyDto: {
+            marks: {
+                /** @enum {string} */
+                mark: "model.open" | "model.access" | "model.first_visible" | "model.full_detail" | "model.level" | "plan.open" | "plan.first_view" | "plan.zoom";
+                ms: number;
+                /** @enum {string} */
+                delivery: "aps_viewable" | "arcgis_scene_layer";
+                /** @enum {string} */
+                cache: "cold" | "warm" | "first_3d_use";
+                /** @enum {string} */
+                network: "slow-2g" | "2g" | "3g" | "4g" | "unknown";
+                /** @enum {string} */
+                device: "phone" | "tablet" | "desktop";
+                bytes?: number;
+                fps?: number;
+                usedMemoryMb?: number;
+                quality?: number;
+                /** Format: uuid */
+                resourceId?: string;
+                resourceVersion?: number;
+                app: string;
+            }[];
         };
         ProblemFieldError: {
             path: string;
@@ -6773,6 +6813,72 @@ export interface operations {
                          * @enum {string}
                          */
                         code: "model_host_unavailable";
+                    };
+                };
+            };
+        };
+    };
+    sendClientTimings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientTimingsBodyDto"];
+            };
+        };
+        responses: {
+            /** @description The marks were written as metrics. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description This user sent more than 10 calls in a minute; the marks of this call were not written. Always carries `Retry-After` (seconds). The flood guards (per address, per user) answer 429 without `code`. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before trying again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code?: "client_timings_rate_limited";
                     };
                 };
             };

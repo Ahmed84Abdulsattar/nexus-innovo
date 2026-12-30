@@ -1558,6 +1558,8 @@ describe('coverage of the YAML', () => {
       shared.materialDetailSchema,
     'GET /v1/projects/{projectId}/materials/{materialId} 200#sourceHistory':
       shared.materialDetailSchema,
+    'POST /v1/client-timings request': shared.clientTimingsBodySchema,
+    'POST /v1/client-timings 429': shared.problemDetailsSchema,
   };
 
   it('has a schema for every example of the YAML, and no entry for an example that is gone', () => {
@@ -1574,12 +1576,14 @@ describe('coverage of the YAML', () => {
         }
       }
     }
-    // What is left: asking for access or a ticket, ending a session, two app settings of a camera, and the
-    // gateway's own question on its private listener.
+    // What is left: asking for access or a ticket, ending a session, two app settings of a camera, the
+    // gateway's own question on its private listener, and the viewer's timing marks (P2-36a: written to the
+    // log only, never to project data).
     expect(writes.sort()).toEqual([
       'DELETE /v1/projects/{projectId}/cameras/{cameraId}/stream-sessions/{sessionId}',
       'PATCH /v1/admin/projects/{projectId}/cameras/{cameraId}',
       'POST /internal/media/authorize',
+      'POST /v1/client-timings',
       'POST /v1/projects/{projectId}/cameras/{cameraId}/stream-tickets',
       'POST /v1/projects/{projectId}/models/{modelId}/access',
     ]);

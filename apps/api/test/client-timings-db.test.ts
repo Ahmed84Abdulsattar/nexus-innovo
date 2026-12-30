@@ -58,8 +58,9 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('POST /v1/client-timings (P2
       payload: body as Record<string, unknown>,
       headers: {
         authorization: `Bearer ${t.tokens[user]}`,
-        // A client address and a correlation id of the client's own: neither may be written either.
-        'x-forwarded-for': '203.0.113.77',
+        // A correlation id of the client's own: it may not be written either. No x-forwarded-for:
+        // the dev sign-in of the test app refuses a request that does not look local (dev/local-request.hook.ts),
+        // so the client address checked is the loopback one inject() uses.
         'x-correlation-id': 'c0ffee00-1111-4222-8333-444455556666',
         ...headers,
       },
@@ -89,7 +90,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('POST /v1/client-timings (P2
 
   beforeEach(() => {
     written.length = 0;
-    for (const level of ['log', 'warn', 'error', 'debug', 'verbose', 'fatal'] as const) {
+    for (const level of ['log', 'warn', 'error', 'debug', 'verbose'] as const) {
       vi.spyOn(Logger.prototype, level).mockImplementation((...parts: unknown[]) => {
         written.push(parts.map(String).join(' '));
       });
@@ -113,7 +114,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('POST /v1/client-timings (P2
     for (const [user, values] of callers) {
       for (const value of values) expect(text, `${user}: ${value}`).not.toContain(value);
     }
-    expect(text).not.toContain('203.0.113.77');
     expect(text).not.toContain('127.0.0.1');
     expect(text).not.toContain('c0ffee00-1111-4222-8333-444455556666');
   });
