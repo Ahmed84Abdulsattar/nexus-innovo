@@ -39,7 +39,7 @@ const URL = '/v1/client-timings';
  * metric line goes to the API's console, which the alerts read, so no mark may carry one of them.
  */
 const alerts = readFileSync(
-  fileURLToPath(new URL('../../../infra/modules/alerts.bicep', import.meta.url)),
+  fileURLToPath(new globalThis.URL('../../../infra/modules/alerts.bicep', import.meta.url)),
   'utf8',
 );
 const ALERT_TEXTS = [
