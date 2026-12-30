@@ -1661,6 +1661,7 @@ export interface components {
             /** Format: date-time */
             generatedAt: string;
             sourceSystem: string;
+            enabled: boolean;
             jobs: {
                 /** @enum {string} */
                 job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync";
@@ -4818,7 +4819,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unknown or disabled source system. A request that fails validation has no `code` and lists `errors`. */
+            /** @description Unknown or disabled source system, or a source of models that has no sites. A request that fails validation has no `code` and lists `errors`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -4829,7 +4830,7 @@ export interface operations {
                          * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
                          * @enum {string}
                          */
-                        code?: "source_system_unavailable";
+                        code?: "source_system_unavailable" | "source_system_not_linkable";
                     };
                 };
             };
@@ -5359,7 +5360,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Not a site item, or a disabled source system. A request that fails validation has no `code` and lists `errors`. */
+            /** @description Not a site item, a disabled source system, or a source of models that has no sites. A request that fails validation has no `code` and lists `errors`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -5370,7 +5371,7 @@ export interface operations {
                          * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
                          * @enum {string}
                          */
-                        code?: "link_todo_not_site" | "source_system_unavailable";
+                        code?: "link_todo_not_site" | "source_system_unavailable" | "source_system_not_linkable";
                     };
                 };
             };

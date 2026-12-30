@@ -3262,7 +3262,7 @@
             }
           },
           "422": {
-            "description": "Unknown or disabled source system. A request that fails validation has no `code` and lists `errors`.",
+            "description": "Unknown or disabled source system, or a source of models that has no sites. A request that fails validation has no `code` and lists `errors`.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3276,7 +3276,8 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "source_system_unavailable"
+                            "source_system_unavailable",
+                            "source_system_not_linkable"
                           ],
                           "description": "Stable machine-readable case (docs/10 \"Errors\"). Tell the cases apart by `code`, never by parsing `detail`."
                         }
@@ -4211,7 +4212,7 @@
             }
           },
           "422": {
-            "description": "Not a site item, or a disabled source system. A request that fails validation has no `code` and lists `errors`.",
+            "description": "Not a site item, a disabled source system, or a source of models that has no sites. A request that fails validation has no `code` and lists `errors`.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4226,7 +4227,8 @@
                           "type": "string",
                           "enum": [
                             "link_todo_not_site",
-                            "source_system_unavailable"
+                            "source_system_unavailable",
+                            "source_system_not_linkable"
                           ],
                           "description": "Stable machine-readable case (docs/10 \"Errors\"). Tell the cases apart by `code`, never by parsing `detail`."
                         }
@@ -11294,6 +11296,9 @@
             "type": "string",
             "maxLength": 60
           },
+          "enabled": {
+            "type": "boolean"
+          },
           "jobs": {
             "type": "array",
             "items": {
@@ -12134,6 +12139,7 @@
         "required": [
           "generatedAt",
           "sourceSystem",
+          "enabled",
           "jobs",
           "budget",
           "linkTodos"
