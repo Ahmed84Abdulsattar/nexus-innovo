@@ -162,6 +162,11 @@ export interface StoredShapeState {
   hasFootprint: boolean;
   /** `core.building.shape_source_version_id`: the version the stored shape was read from. */
   versionId: string | null;
+  /**
+   * That version is retired: the source took it away. Its outline then counts as no outline (review L3, Q685), so
+   * after a rollback (Q612) the version shown again replaces it, even with only a reason.
+   */
+  versionRetired?: boolean;
 }
 
 /** The one unit to write: every shape column the worker owns, from one version. */
@@ -243,8 +248,13 @@ export function planShape(input: ShapePlanInput): ShapePlan {
       ...extra,
     };
   }
-  // An outline of another version stays as it is, whole: nothing of this version is mixed into it.
-  if (input.stored.hasFootprint && input.stored.versionId !== input.versionId) {
+  // An outline of another version stays as it is, whole: nothing of this version is mixed into it. Unless that
+  // version is retired: an outline the source took away is not kept over the version shown (L3).
+  if (
+    input.stored.hasFootprint &&
+    input.stored.versionId !== input.versionId &&
+    input.stored.versionRetired !== true
+  ) {
     return { unit: null, notShown: reason, ...extra };
   }
   return {

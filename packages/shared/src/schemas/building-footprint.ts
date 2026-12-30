@@ -1,4 +1,4 @@
-import { FOOTPRINT_RING_MAX_POINTS } from './spatial.js';
+import { FOOTPRINT_RING_MAX_POINTS, ZONE_BOUNDARY_MAX_POINTS } from './spatial.js';
 import {
   cleanPolygonGeometry,
   storedTextLength,
@@ -17,28 +17,36 @@ import {
  * in a polygon. Refused, never repaired: a ring that is not closed, crosses itself or has no area, a hole outside its
  * outer ring, holes or polygons that overlap. The worker stores such an outline as no outline, `geometry_invalid`.
  *
- * Two limits differ from a zone, because an outline is simplified, NEVER REFUSED for its length:
- * - a ring keeps at most `FOOTPRINT_RING_MAX_POINTS` (500) positions, the bound of the contract
- *   (`buildingFootprintSchema`). A longer ring is simplified to 500;
- * - the stored text fits `FOOTPRINT_TEXT_TARGET` bytes, under the 64 KB of `building_footprint_chk`. A larger
- *   outline is simplified until it fits.
+ * An outline is simplified, NEVER REFUSED FOR ITS LENGTH, to:
+ * - at most `FOOTPRINT_MAX_POINTS` (500) positions IN ALL, over every ring of the outline ("at most 500 points" of
+ *   `05` section 7.2a, which the read side's budget assumes; review M2, Q680). So no ring is over the contract's
+ *   bound either (`FOOTPRINT_RING_MAX_POINTS`, also 500);
+ * - stored text within `FOOTPRINT_TEXT_TARGET` bytes, under the 64 KB of `building_footprint_chk`: a backstop, since
+ *   500 positions are far less.
  * The simplification (Visvalingam-Whyatt: the corner that adds the least area goes first) never moves a corner,
- * never makes a side cross another, and never sweeps over a corner of another ring. The result is checked again in
- * full; one that does not pass is refused (`cannot_simplify`), never stored half-checked.
+ * never makes a side cross another, and never sweeps over a corner of another ring. Each ring keeps the sign of its
+ * area (N6), and the result is checked again in full; one that fails either is refused (`cannot_simplify`), never
+ * stored half-checked. So is an outline of more than 125 rings: each ring keeps at least 4 positions, so 500 cannot
+ * be reached.
  *
- * An outline of more than `FOOTPRINT_INPUT_MAX_POINTS` positions is not read at all (`too_many_points`): the checks
- * compare every pair of sides, so this bounds the time one outline takes. A building's plan outline is far smaller.
+ * An outline of more than `FOOTPRINT_INPUT_MAX_POINTS` (2,000, the bound of a zone) positions is not read at all
+ * (`too_many_points`): the checks compare pairs of sides, so this bounds the time one outline takes (review M1; a
+ * test holds the worst input the limits allow under a second). A building's plan outline is far smaller.
  */
 
-/** Most positions an outline may have as the source gives it, over all rings. */
-export const FOOTPRINT_INPUT_MAX_POINTS = 5000;
+/** Most positions an outline may have as the source gives it, over all rings: the bound of a zone's boundary. */
+export const FOOTPRINT_INPUT_MAX_POINTS = ZONE_BOUNDARY_MAX_POINTS;
+/** Most positions a stored outline has, over all its rings (`05` section 7.2a; Q680). */
+export const FOOTPRINT_MAX_POINTS = 500;
 /**
  * The stored text an outline is simplified to fit, in bytes: under the 65,536 of `building_footprint_chk`, for a
  * margin on how PostgreSQL writes a number (`1e-7` is `0.0000001` there).
  */
 export const FOOTPRINT_TEXT_TARGET = 60_000;
-/** Rounds of simplification for the size before the outline is refused. Each round asks about 10 % less. */
+/** Rounds of simplification before the outline is refused. Each round asks about 10 % less. */
 const SIZE_ROUNDS = 12;
+/** The fewest positions a closed ring can keep. */
+const RING_MIN_POINTS = 4;
 
 /** Why an outline is not stored. Fixed words: they go into a log line, never into a value. */
 export type FootprintRefusal = ZoneBoundaryRefusal | 'cannot_simplify';
@@ -62,8 +70,30 @@ function ringsOf(geometry: CleanZoneBoundary): ZoneRing[] {
 }
 
 const fits = (geometry: CleanZoneBoundary): boolean =>
+  pointsOf(geometry) <= FOOTPRINT_MAX_POINTS &&
   ringsOf(geometry).every((ring) => ring.length <= FOOTPRINT_RING_MAX_POINTS) &&
   storedTextLength(geometry) <= FOOTPRINT_TEXT_TARGET;
+
+/** Twice the signed area of a closed ring: positive when it runs counter-clockwise. */
+function signedArea2(ring: ZoneRing): number {
+  let sum = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    const [x1, y1] = ring[i] as ZonePosition;
+    const [x2, y2] = ring[i + 1] as ZonePosition;
+    sum += x1 * y2 - x2 * y1;
+  }
+  return sum;
+}
+
+/** Every ring of the simplified outline runs the way it did (N6): a ring that turned over is not the same ring. */
+const keepsDirection = (before: CleanZoneBoundary, after: CleanZoneBoundary): boolean => {
+  const a = ringsOf(before);
+  const b = ringsOf(after);
+  return (
+    a.length === b.length &&
+    a.every((ring, i) => Math.sign(signedArea2(ring)) === Math.sign(signedArea2(b[i] as ZoneRing)))
+  );
+};
 
 /** The outline to store, or why there is none. `value` is what the reader gave: anything. */
 export function cleanBuildingFootprint(value: unknown): BuildingFootprintResult {
@@ -75,24 +105,35 @@ export function cleanBuildingFootprint(value: unknown): BuildingFootprintResult 
   const original = first.boundary;
   const before = pointsOf(original);
   if (fits(original)) return { ok: true, footprint: original, points: before };
+  // Each ring keeps at least 4 positions: over 125 rings, 500 in all cannot be reached.
+  if (ringsOf(original).length * RING_MIN_POINTS > FOOTPRINT_MAX_POINTS) {
+    return { ok: false, reason: 'cannot_simplify' };
+  }
 
-  // First the bound of a ring alone; then, while the text is too large, about 10 % fewer positions in all.
-  let total = Number.POSITIVE_INFINITY;
+  // 500 in all; then, should the text still be too large, about 10 % fewer each round.
+  let total = Math.min(before, FOOTPRINT_MAX_POINTS);
+  if (before <= FOOTPRINT_MAX_POINTS) {
+    total = Math.floor(before * Math.min(0.9, FOOTPRINT_TEXT_TARGET / storedTextLength(original)));
+  }
   for (let round = 0; round < SIZE_ROUNDS; round++) {
     const { geometry: simplified, changed } = simplifyGeometry(original, total);
     const points = pointsOf(simplified);
     if (fits(simplified)) {
+      if (!keepsDirection(original, simplified)) return { ok: false, reason: 'cannot_simplify' };
       const again = cleanPolygonGeometry(simplified, {
-        maxPoints: before,
+        maxPoints: FOOTPRINT_MAX_POINTS,
         maxBytes: FOOTPRINT_TEXT_TARGET,
       });
       if (!again.ok) return { ok: false, reason: 'cannot_simplify' };
       return { ok: true, footprint: again.boundary, points, simplifiedFrom: before };
     }
-    // Asked for fewer and nothing more could go: every corner left is needed to keep the outline sound.
-    if (!changed && Number.isFinite(total)) break;
-    const size = storedTextLength(simplified);
-    total = Math.floor(points * Math.min(0.9, FOOTPRINT_TEXT_TARGET / size));
+    // Nothing more could go: every corner left is needed to keep the outline sound.
+    if (!changed) break;
+    const ask = Math.floor(
+      Math.min(points, total) *
+        Math.min(0.9, FOOTPRINT_TEXT_TARGET / Math.max(1, storedTextLength(simplified))),
+    );
+    total = Math.max(ringsOf(original).length * RING_MIN_POINTS, ask);
   }
   return { ok: false, reason: 'cannot_simplify' };
 }
@@ -139,9 +180,10 @@ function inTriangle(p: ZonePosition, a: ZonePosition, b: ZonePosition, c: ZonePo
 }
 
 /**
- * The geometry with each ring simplified to its share of `total` positions (and never above the bound of a ring,
- * never below 4). Rings are done one after another; each is guarded against the rings in their state at that
- * moment, so every pair is compared once in its final form. `changed`: a position was taken away.
+ * The geometry with each ring simplified to its share of `total` positions: every ring keeps at least 4, and the
+ * rest of `total` is shared by what each ring has above 4, so the shares never add up to more than `total`
+ * (the caller makes sure 4 a ring fits). Rings are done one after another; each is guarded against the rings in
+ * their state at that moment, so every pair is compared once in its final form. `changed`: a position was taken away.
  */
 function simplifyGeometry(
   geometry: CleanZoneBoundary,
@@ -149,15 +191,14 @@ function simplifyGeometry(
 ): { geometry: CleanZoneBoundary; changed: boolean } {
   const polygons = geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
   const all = polygons.flat();
-  const count = all.reduce((sum, ring) => sum + ring.length, 0);
+  const spare = all.reduce((sum, ring) => sum + (ring.length - RING_MIN_POINTS), 0);
+  const room = Math.max(0, total - all.length * RING_MIN_POINTS);
   const share = (ring: ZoneRing): number =>
-    Math.max(
-      4,
-      Math.min(
-        FOOTPRINT_RING_MAX_POINTS,
-        ring.length,
-        Number.isFinite(total) ? Math.floor((ring.length * total) / count) : ring.length,
-      ),
+    Math.min(
+      FOOTPRINT_RING_MAX_POINTS,
+      ring.length,
+      RING_MIN_POINTS +
+        (spare === 0 ? 0 : Math.floor(((ring.length - RING_MIN_POINTS) * room) / spare)),
     );
   const current = all.map((ring) => ring);
   let changed = false;
@@ -215,10 +256,25 @@ function simplifyRing(ring: ZoneRing, keep: number, others: readonly ZoneRing[])
       if (segmentsMeet(pa, pb, at(s), at(next[s]!))) return true;
     }
     // A ring of three corners has no such side; folding back onto a neighbour is refused by the last check.
+    // The box of the triangle a-i-b holds the new side and the area it sweeps. A side of another ring wholly
+    // outside it is skipped (only for speed: the result is checked again in full).
+    const w = Math.min(pa[0], pb[0], pi[0]);
+    const e = Math.max(pa[0], pb[0], pi[0]);
+    const so = Math.min(pa[1], pb[1], pi[1]);
+    const n = Math.max(pa[1], pb[1], pi[1]);
     for (const other of others) {
       for (let k = 0; k < other.length - 1; k++) {
         const c = other[k] as ZonePosition;
-        if (segmentsMeet(pa, pb, c, other[k + 1] as ZonePosition)) return true;
+        const d = other[k + 1] as ZonePosition;
+        if (
+          (c[0] < w && d[0] < w) ||
+          (c[0] > e && d[0] > e) ||
+          (c[1] < so && d[1] < so) ||
+          (c[1] > n && d[1] > n)
+        ) {
+          continue;
+        }
+        if (segmentsMeet(pa, pb, c, d)) return true;
         if (inTriangle(c, pa, pi, pb)) return true;
       }
     }

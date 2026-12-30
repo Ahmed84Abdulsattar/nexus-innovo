@@ -10,6 +10,7 @@ import {
   type ShapePlanInput,
 } from '../src/jobs/bim-shape-fill/bim-shape-plan.js';
 import {
+  attemptsOf,
   BIM_SHAPE_FILL_STEP,
   BimShapeFillStep,
   createShapeFillStep,
@@ -320,6 +321,31 @@ describe('planShape: one unit from one version', () => {
     }
   });
 
+  it('an outline of a RETIRED version counts as none: the version shown again replaces it, even with a reason (L3)', () => {
+    const stored = { hasFootprint: true, versionId: 'version-3', versionRetired: true };
+    const plan = planShape(
+      input({ read: read({ outline: null, outlineMissing: 'no_georeference' }), stored }),
+    );
+    expect(plan.unit).toMatchObject({
+      footprint: null,
+      reason: 'no_georeference',
+      versionId: 'version-2',
+    });
+    expect(plan.notShown).toBe('no_georeference');
+  });
+
+  it('the requests a read says it made are a whole number, 0 or more (N2)', () => {
+    expect([
+      attemptsOf(3),
+      attemptsOf(0),
+      attemptsOf(2.7),
+      attemptsOf(-4),
+      attemptsOf(Number.NaN),
+      attemptsOf(undefined),
+      attemptsOf(Infinity),
+    ]).toEqual([3, 0, 2, 0, 1, 1, 1]);
+  });
+
   it('a reason for the version whose outline is stored (read again for new inputs): the unit is written', () => {
     const plan = planShape(
       input({
@@ -419,10 +445,15 @@ describe('notShown[]', () => {
   it("one line per building whose outline is not on the map: the last read's reason, else the stored one", () => {
     const lines = notShownOf(
       [
-        model('1', { hasFootprint: true, reason: null, versionId: 'v0' }),
-        model('2', { hasFootprint: false, reason: 'no_georeference', versionId: 'v' }),
-        model('3', { hasFootprint: true, reason: null, versionId: 'v0' }),
-        model('4', { hasFootprint: false, reason: null, versionId: null }),
+        model('1', { hasFootprint: true, reason: null, versionId: 'v0', versionRetired: false }),
+        model('2', {
+          hasFootprint: false,
+          reason: 'no_georeference',
+          versionId: 'v',
+          versionRetired: false,
+        }),
+        model('3', { hasFootprint: true, reason: null, versionId: 'v0', versionRetired: false }),
+        model('4', { hasFootprint: false, reason: null, versionId: null, versionRetired: false }),
       ],
       { why: { '3': 'outline_not_readable' } },
     );

@@ -118,6 +118,7 @@ GRANT UPDATE (name, emirate) ON core.district TO nexus_api;
 -- session never writes one (defence in depth: the API has no grant). For every session, a zone on a level is in the
 -- project of that level's building (SQLSTATE 23514).
 GRANT INSERT (id, project_id, name, code, bim_ref, source_system, external_id) ON core.building TO nexus_worker;
+-- base_elevation_m is granted but unused: no source gives it, and the shape fill never writes it (P2-48b review N5).
 GRANT UPDATE (name, bim_ref, retired_at, footprint, footprint_source, footprint_kind, footprint_missing_reason,
               base_elevation_m, height_m, shape_updated_at, shape_source_version_id) ON core.building TO nexus_worker;
 -- model_level_guid (migration 0032): the level's unique id inside its model. Worker only; the API reads it.

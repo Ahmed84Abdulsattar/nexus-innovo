@@ -30,11 +30,15 @@ export interface ShapeModel {
   projectPoint?: { longitude: number; latitude: number };
   /** `core.project.boundary` as stored (any JSON), or null. */
   projectBoundary: unknown;
-  /** The stored shape: is there an outline, the stored reason, and the version it came from. */
+  /**
+   * The stored shape: is there an outline, the stored reason, the version it came from, and whether that version is
+   * retired (the source took it away; Q685 as changed by the P2-48b review, L3).
+   */
   stored: {
     hasFootprint: boolean;
     reason: StoredFootprintReason | null;
     versionId: string | null;
+    versionRetired: boolean;
   };
 }
 
@@ -98,6 +102,7 @@ interface ModelRow {
   has_footprint: boolean | null;
   footprint_missing_reason: string | null;
   shape_source_version_id: string | null;
+  stored_version_retired: boolean;
   levels_shown: boolean;
 }
 
@@ -132,6 +137,9 @@ export class BimShapeStore {
                  pr.latitude::text AS latitude, pr.longitude::text AS longitude, pr.boundary,
                  b.footprint IS NOT NULL AS has_footprint, b.footprint_missing_reason,
                  b.shape_source_version_id,
+                 EXISTS (SELECT 1 FROM bim.model_version AS sv
+                          WHERE sv.id = b.shape_source_version_id
+                            AND (sv.status = 'retired' OR sv.retired_at IS NOT NULL)) AS stored_version_retired,
                  coalesce(newest.external_id = v.source_version_id AND newest.read, false) AS levels_shown
             FROM bim.model AS m
             JOIN bim.model_version AS v ON v.model_id = m.id AND v.status = 'ready'
@@ -186,6 +194,7 @@ export class BimShapeStore {
               ? (reason as StoredFootprintReason)
               : null,
           versionId: r.shape_source_version_id,
+          versionRetired: r.stored_version_retired === true,
         },
       };
       if (r.levels_shown) result.models.push(model);
@@ -235,8 +244,8 @@ export class BimShapeStore {
 
   /**
    * THE UNIT, IN ONE STATEMENT: the outline or its reason, the kind, the source, the height, the version and the
-   * time, together (migration 0037 holds them together). Only on the live building of the model, only while the
-   * version is still the model's current one, and only when something differs from what is stored (jsonb compares
+   * time, together (migration 0037 holds them together). Only on the live building of the model (the model live and
+   * still linked to that building, review L2), only while the version is still the model's current one, and only when something differs from what is stored (jsonb compares
    * by value), so the same read twice writes nothing and `shape_updated_at` is the time of the last real change.
    * `base_elevation_m` is never written. Returns the rows written (0 or 1).
    */
@@ -257,6 +266,8 @@ export class BimShapeStore {
          WHERE b.id = ${model.buildingId}::uuid
            AND b.retired_at IS NULL
            AND b.source_system = ${BIM}
+           AND EXISTS (SELECT 1 FROM bim.model AS m
+                        WHERE m.id = ${model.modelId}::uuid AND m.building_id = b.id AND m.retired_at IS NULL)
            AND EXISTS (SELECT 1 FROM bim.model_version AS mv
                         WHERE mv.id = ${unit.versionId}::uuid AND mv.model_id = ${model.modelId}::uuid
                           AND mv.status = 'ready')

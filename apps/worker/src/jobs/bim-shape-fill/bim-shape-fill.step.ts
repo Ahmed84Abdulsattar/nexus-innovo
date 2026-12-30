@@ -9,7 +9,6 @@ import {
   ZONE_BOUNDARY_MAX_POINTS,
   type ProjectPlace,
   type SyncNotShownItem,
-  type SyncNotShownReason,
 } from '@nexus/shared';
 import type {
   BimSourceStepContext,
@@ -109,6 +108,10 @@ export interface BimShapeFillOptions {
   log?: (line: ShapeFillLogLine) => void;
 }
 
+/** The requests a read says it made: a whole number, 0 or more; anything else counts as one (N2). */
+export const attemptsOf = (attempts: unknown): number =>
+  typeof attempts === 'number' && Number.isFinite(attempts) ? Math.max(0, Math.trunc(attempts)) : 1;
+
 /** An error's name only: a message of a source or of the database can carry details. */
 const errorName = (error: unknown): string =>
   error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(error.name) ? error.name : 'Error';
@@ -167,6 +170,7 @@ export class BimShapeFillStep implements BimSourceSyncStep {
         ? Math.min(READ_TIMEOUT_MS_MAX, Math.max(READ_TIMEOUT_MS_MIN, ownTimeout))
         : SHAPE_READ_TIMEOUT_MS_DEFAULT;
     let boundaryUnusable = 0;
+    const places = new Map<string, { place: ProjectPlace; boundaryUnusable: boolean }>();
     let finished = false;
     let saveFailed: { error: unknown } | undefined;
     const tried = (modelId: string, version: string): void => {
@@ -218,22 +222,28 @@ export class BimShapeFillStep implements BimSourceSyncStep {
             reason: errorName(error),
           });
           // The stored shape stays; the version is tried again after the back-off.
-          this.whyNot(cursor, model, 'outline_not_readable');
+          this.whyNot(cursor, model, mark.v);
           tried(model.modelId, mark.v);
           continue;
         }
-        result.calls = (result.calls ?? 0) + (read.attempts ?? 1);
+        result.calls = (result.calls ?? 0) + attemptsOf(read.attempts);
         if (!read.found) {
           const reason = /^[a-z0-9_]{1,64}$/.test(read.reason) ? read.reason : 'not_exposed';
           log({ event: 'nexus.bim_shape.not_shown', modelId: model.modelId, reason });
-          this.whyNot(cursor, model, 'outline_not_readable');
+          this.whyNot(cursor, model, mark.v);
           tried(model.modelId, mark.v);
           continue;
         }
         result.read += 1;
 
-        const { place, boundaryUnusable: unusable } = placeOf(model);
-        if (unusable) boundaryUnusable += 1;
+        // The project's boundary is checked once per project and run (N1).
+        let placed = places.get(model.projectId);
+        if (placed === undefined) {
+          placed = placeOf(model);
+          places.set(model.projectId, placed);
+          if (placed.boundaryUnusable) boundaryUnusable += 1;
+        }
+        const { place } = placed;
         let plan: ShapePlan;
         try {
           plan = planShape({
@@ -242,7 +252,11 @@ export class BimShapeFillStep implements BimSourceSyncStep {
             levels: ownLevels,
             project: place,
             maxDistanceM,
-            stored: { hasFootprint: model.stored.hasFootprint, versionId: model.stored.versionId },
+            stored: {
+              hasFootprint: model.stored.hasFootprint,
+              versionId: model.stored.versionId,
+              versionRetired: model.stored.versionRetired,
+            },
           });
           if (plan.unit) result.written += await store.writeUnit(model, plan.unit, at);
         } catch (error) {
@@ -289,10 +303,13 @@ export class BimShapeFillStep implements BimSourceSyncStep {
 
   /**
    * A read that gave nothing: the outline on the map (if any) is an older version's, or there is none. The line
-   * says so until a read of the model succeeds. A stored reason of the version shown stands as it is.
+   * says `outline_not_readable` until a read of the version succeeds. A reason from a read of THIS version (the
+   * same version read again for new inputs) stands; one of an earlier version is not shown for this one (N3).
    */
-  private whyNot(cursor: ShapeFillCursor, model: ShapeModel, reason: SyncNotShownReason): void {
-    cursor.why[model.modelId] = cursor.why[model.modelId] ?? reason;
+  private whyNot(cursor: ShapeFillCursor, model: ShapeModel, version: string): void {
+    const sameVersion = cursor.done[model.modelId]?.v === version;
+    const known = cursor.why[model.modelId];
+    cursor.why[model.modelId] = sameVersion && known !== undefined ? known : 'outline_not_readable';
   }
 
   /** The log lines of one plan. Counts and fixed codes only. */

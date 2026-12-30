@@ -6,7 +6,7 @@ import {
   cleanZoneBoundary,
   distanceFromProjectM,
   FOOTPRINT_INPUT_MAX_POINTS,
-  FOOTPRINT_RING_MAX_POINTS,
+  FOOTPRINT_MAX_POINTS,
   FOOTPRINT_TEXT_TARGET,
   footprintCentroid,
   sphereDistanceM,
@@ -134,7 +134,7 @@ describe('cleanBuildingFootprint', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.simplifiedFrom).toBe(600);
-    expect(result.points).toBeLessThanOrEqual(FOOTPRINT_RING_MAX_POINTS);
+    expect(result.points).toBeLessThanOrEqual(FOOTPRINT_MAX_POINTS);
     expect(result.points).toBeGreaterThan(400);
     // The result passes every check again and the contract's form; every position is one of the source's.
     expect(
@@ -150,39 +150,68 @@ describe('cleanBuildingFootprint', () => {
     ).toBe(true);
   });
 
-  it(
-    'a large outline is simplified until its stored text fits, never refused for its size',
-    { timeout: 60_000 },
-    () => {
-      // Ten rounds of 499 positions apart from each other: every ring is within 500, the text is over 60 KB.
-      const polygons = Array.from({ length: 10 }, (_, i) => [
-        circle([55.1 + i * 0.01, 25.1], 0.003, 499),
-      ]);
-      const value = { type: 'MultiPolygon', coordinates: polygons };
-      expect(storedTextLength(value as CleanZoneBoundary)).toBeGreaterThan(FOOTPRINT_TEXT_TARGET);
-      const result = cleanBuildingFootprint(value);
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(result.simplifiedFrom).toBe(4990);
-      expect(storedTextLength(result.footprint)).toBeLessThanOrEqual(FOOTPRINT_TEXT_TARGET);
-      expect(ringsOf(result.footprint)).toHaveLength(10);
-      expect(buildingFootprintSchema.safeParse(result.footprint).success).toBe(true);
-    },
-  );
+  it('"at most 500 points" is for the whole outline: four rings of 499 come out at 500 or fewer in all (M2)', () => {
+    const polygons = Array.from({ length: 4 }, (_, i) => [
+      circle([55.1 + i * 0.01, 25.1], 0.003, 499),
+    ]);
+    const result = cleanBuildingFootprint({ type: 'MultiPolygon', coordinates: polygons });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.simplifiedFrom).toBe(1996);
+    expect(result.points).toBeLessThanOrEqual(FOOTPRINT_MAX_POINTS);
+    expect(result.points).toBeGreaterThan(400);
+    const rings = ringsOf(result.footprint);
+    expect(rings).toHaveLength(4);
+    // Shared by size: equal rings keep equal shares.
+    expect(new Set(rings.map((r) => r.length)).size).toBe(1);
+    expect(storedTextLength(result.footprint)).toBeLessThanOrEqual(FOOTPRINT_TEXT_TARGET);
+    expect(buildingFootprintSchema.safeParse(result.footprint).success).toBe(true);
+  });
 
-  it('keeps a hole inside its outer ring while it simplifies', () => {
+  it('an outline of more than 125 rings cannot keep 4 positions a ring within 500: cannot_simplify', () => {
+    // 20 polygons, each a square with 6 square holes: 140 rings of 5 positions, 700 in all.
+    const square = (x: number, y: number, size: number): number[][] => [
+      [r7(x), r7(y)],
+      [r7(x + size), r7(y)],
+      [r7(x + size), r7(y + size)],
+      [r7(x), r7(y + size)],
+      [r7(x), r7(y)],
+    ];
+    const polygons = Array.from({ length: 20 }, (_, i) => [
+      square(55.1 + i * 0.01, 25.1, 0.008),
+      ...Array.from({ length: 6 }, (_, k) =>
+        [...square(55.1 + i * 0.01 + 0.0005 + k * 0.0012, 25.1005, 0.001)].reverse(),
+      ),
+    ]);
+    const value = { type: 'MultiPolygon', coordinates: polygons };
+    expect(
+      cleanPolygonGeometry(value, { maxPoints: 2000, maxBytes: Number.POSITIVE_INFINITY }).ok,
+    ).toBe(true);
+    expect(cleanBuildingFootprint(value)).toEqual({ ok: false, reason: 'cannot_simplify' });
+  });
+
+  it('keeps a hole inside its outer ring while it simplifies, and each ring its direction', () => {
     const outer = circle([55.1, 25.1], 0.002, 700);
     const hole = [...circle([55.1, 25.1], 0.0019, 300)].reverse();
     const result = cleanBuildingFootprint({ type: 'Polygon', coordinates: [outer, hole] });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const [o, h] = ringsOf(result.footprint);
-    expect(o!.length).toBeLessThanOrEqual(FOOTPRINT_RING_MAX_POINTS);
-    expect(h!.length).toBe(300);
+    expect(o!.length + h!.length).toBeLessThanOrEqual(FOOTPRINT_MAX_POINTS);
+    expect(h!.length).toBeLessThan(300);
     expect(cleanZoneBoundary(result.footprint).ok).toBe(true);
+    // The outer ring still runs counter-clockwise and the hole clockwise.
+    const area = (ring: number[][]): number =>
+      ring.slice(0, -1).reduce((sum, [x1, y1], i) => {
+        const [x2, y2] = ring[i + 1]!;
+        return sum + x1! * y2! - x2! * y1!;
+      }, 0);
+    expect(area(o!)).toBeGreaterThan(0);
+    expect(area(h!)).toBeLessThan(0);
   });
 
-  it('does not read an outline of more positions than the bound (the checks compare every pair of sides)', () => {
+  it('does not read an outline of more positions than the bound, the bound of a zone (M1)', () => {
+    expect(FOOTPRINT_INPUT_MAX_POINTS).toBe(ZONE_BOUNDARY_MAX_POINTS);
     const ring = circle([55.1, 25.1], 0.003, FOOTPRINT_INPUT_MAX_POINTS + 1);
     expect(cleanBuildingFootprint({ type: 'Polygon', coordinates: [ring] })).toEqual({
       ok: false,

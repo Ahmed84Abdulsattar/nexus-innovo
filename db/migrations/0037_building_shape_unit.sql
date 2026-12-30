@@ -1,8 +1,8 @@
 -- building_shape_unit (P2-48b; ADR 0026; docs/06 section 3 item 28; the P2-48a review note in docs/sprints/P2.md).
 --
--- Number 0037, FOR NOW: P2-50b (PR #40) takes 0036_worker_columns_floor_plan_item_idx and merges first. If another
--- branch takes 0037 before this one merges, this file takes the next free number at the merge. It depends on 0028
--- (the shape columns) and 0029 (shape_source_version_id's foreign key) only.
+-- Number 0037: it follows 0036_worker_columns_floor_plan_item_idx (P2-50b, merged). If another branch takes 0037
+-- before this one merges, this file takes the next free number at the merge. It depends on 0028 (the shape columns)
+-- and 0029 (shape_source_version_id's foreign key) only.
 --
 -- The shape of a building is ONE UNIT FROM ONE VERSION (05 section 7.2a). The worker's shape fill
 -- (apps/worker/src/jobs/bim-shape-fill/) writes the outline or the reason there is none, its kind and source, the

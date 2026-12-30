@@ -559,4 +559,166 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-48b shape fill (PostgreS
       count: 1,
     });
   });
+
+  /** The reader answers only after `during` ran: what changes in the database while a read is out. */
+  const whileReading = (during: () => Promise<unknown>): void => {
+    const inner = reader.readShape.bind(reader);
+    reader.readShape = async (version, options) => {
+      await during();
+      return inner(version, options);
+    };
+  };
+
+  it.each([
+    [
+      'the version is superseded',
+      () =>
+        admin.query(`UPDATE bim.model_version SET status = 'superseded' WHERE model_id = $1`, [
+          modelId,
+        ]),
+    ],
+    [
+      'the building is retired',
+      () => admin.query(`UPDATE core.building SET retired_at = now() WHERE id = $1`, [buildingId]),
+    ],
+    [
+      'the model is retired (L2)',
+      () => admin.query(`UPDATE bim.model SET retired_at = now() WHERE id = $1`, [modelId]),
+    ],
+    [
+      'the model is linked to no building (L2)',
+      () => admin.query(`UPDATE bim.model SET building_id = NULL WHERE id = $1`, [modelId]),
+    ],
+  ])(
+    'the write is guarded: when %s during the read, nothing is written (L1)',
+    async (_what, during) => {
+      const v1 = await nextVersion();
+      reader.setShape(v1.source, outline());
+      whileReading(during);
+      const result = await run();
+      expect(reader.calls).toHaveLength(1);
+      expect(result).toMatchObject({ read: 1, written: 0 });
+      expect(await shape()).toMatchObject({
+        footprint: null,
+        shape_updated_at: null,
+        shape_source_version_id: null,
+      });
+    },
+  );
+
+  it('a rollback (Q612): the version is withdrawn, the shape waits for the levels, then the version before is read again and its reason replaces the withdrawn outline (L3, L4)', async () => {
+    const v1 = await nextVersion();
+    reader.setShape(v1.source, outline());
+    await run();
+    const v2 = await nextVersion();
+    reader.setShape(v2.source, outline([55.2004, 25.0004]));
+    await run();
+    expect((await shape()).shape_source_version_id).toBe(v2.id);
+
+    // The source takes v2 away. As P2-39 and P2-50 do: the source version retired, the file's reads cleared,
+    // v2 retired and v1 current again.
+    await admin.query(`UPDATE bim.source_version SET retired_at = now() WHERE external_id = $1`, [
+      v2.source,
+    ]);
+    await admin.query(
+      `UPDATE bim.source_version SET detail_read_at = NULL WHERE source_item_id = $1`,
+      [itemId],
+    );
+    await admin.query(
+      `UPDATE bim.model_version SET status = 'retired', retired_at = now() WHERE id = $1`,
+      [v2.id],
+    );
+    await admin.query(`UPDATE bim.model_version SET status = 'ready' WHERE id = $1`, [v1.id]);
+    reader.setNoOutline(v1.source, 'no_georeference');
+
+    // v1's levels are not read again yet: no read.
+    let result = await run();
+    expect(reader.calls).toHaveLength(2);
+    expect(lines).toContainEqual({
+      event: 'nexus.bim_shape.not_shown',
+      reason: 'levels_pending',
+      count: 1,
+    });
+    expect((await shape()).shape_source_version_id).toBe(v2.id);
+
+    // Read again: v1 is read, and its reason replaces the outline of the retired v2.
+    await admin.query(
+      `UPDATE bim.source_version SET detail_read_at = now() WHERE external_id = $1`,
+      [v1.source],
+    );
+    result = await run();
+    expect(reader.calls).toHaveLength(3);
+    expect(reader.calls[2]?.versionExternalId).toBe(v1.source);
+    expect(await shape()).toMatchObject({
+      footprint: null,
+      footprint_kind: null,
+      footprint_missing_reason: 'no_georeference',
+      shape_source_version_id: v1.id,
+    });
+    expect(result.notShown).toEqual([
+      { kind: 'building_shape', projectId, name: 'Synthetic tower', reason: 'no_georeference' },
+    ]);
+  });
+
+  it('new levels or a moved project read the SAME version again; nothing else does (L4)', async () => {
+    const v1 = await nextVersion();
+    reader.setShape(v1.source, outline());
+    await run();
+    expect((await shape()).height_m).toBe('10.80');
+    await run();
+    expect(reader.calls).toHaveLength(1);
+
+    await setLevels([
+      ['g0', 0, null],
+      ['g1', 5, 5],
+    ]);
+    await run();
+    expect(reader.calls).toHaveLength(2);
+    expect(await shape()).toMatchObject({ height_m: '10.00', shape_source_version_id: v1.id });
+
+    await admin.query(`UPDATE core.project SET longitude = $2 WHERE id = $1`, [
+      projectId,
+      SITE[0] + 0.001,
+    ]);
+    await run();
+    expect(reader.calls).toHaveLength(3);
+    expect(reader.calls.every((c) => c.versionExternalId === v1.source)).toBe(true);
+    await run();
+    expect(reader.calls).toHaveLength(3);
+  });
+
+  it('the cursor forgets a model that is gone (L4)', async () => {
+    const v1 = await nextVersion();
+    reader.setShape(v1.source, outline());
+    await run();
+    const cursor = async (): Promise<{ done: Record<string, unknown> }> =>
+      (
+        await rows<{ value: { done: Record<string, unknown> } }>(
+          `SELECT value FROM integration.cursor WHERE source_system = $1 AND job = 'bim-shape-fill'`,
+          [SOURCE],
+        )
+      )[0]!.value;
+    expect(Object.keys((await cursor()).done)).toEqual([modelId]);
+    await admin.query(`UPDATE bim.model SET retired_at = now() WHERE id = $1`, [modelId]);
+    await run();
+    expect((await cursor()).done).toEqual({});
+  });
+
+  it('a failed read of a newer version never shows the reason of an earlier one (N3)', async () => {
+    const v1 = await nextVersion();
+    reader.setNoOutline(v1.source, 'no_georeference');
+    expect((await run()).notShown).toEqual([
+      { kind: 'building_shape', projectId, name: 'Synthetic tower', reason: 'no_georeference' },
+    ]);
+    const v2 = await nextVersion();
+    reader.fail(v2.source, new Error('socket hang up'));
+    expect((await run()).notShown).toEqual([
+      {
+        kind: 'building_shape',
+        projectId,
+        name: 'Synthetic tower',
+        reason: 'outline_not_readable',
+      },
+    ]);
+  });
 });
