@@ -1,5 +1,5 @@
 import { Controller, Get, Header, NotFoundException, Param } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { projectModulesSchema, projectOverviewSchema } from '@nexus/shared';
 import { ZodResponse } from 'nestjs-zod';
 import { RequirePermission } from '../../common/auth/decorators.js';
@@ -26,6 +26,10 @@ export class ModulesController {
    */
   @RequirePermission('project.read')
   @Get('modules')
+  @ApiOperation({
+    operationId: 'listProjectModules',
+    summary: 'The modules connected to a project, with source name and freshness.',
+  })
   @Header('Cache-Control', 'no-store')
   @ZodResponse({ status: 200, description: 'The modules, in tab order.', type: ProjectModulesDto })
   async modules(
@@ -40,6 +44,10 @@ export class ModulesController {
   /** One request for the panel under the map: the header, the modules and one small summary per listed module. */
   @RequirePermission('project.read')
   @Get('overview')
+  @ApiOperation({
+    operationId: 'getProjectOverview',
+    summary: 'One request for the panel under the map and the Overview tab.',
+  })
   @Header('Cache-Control', 'no-store')
   @ZodResponse({
     status: 200,

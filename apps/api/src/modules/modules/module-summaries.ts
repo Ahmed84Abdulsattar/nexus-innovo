@@ -2,7 +2,7 @@ import { MODULE_SUMMARY_MAX_LINES, type ModuleKey, type ModuleSummary } from '@n
 import type { AccessContext } from '../../common/auth/access-context.js';
 import { clipText } from '../../common/text/clip-text.js';
 import type { ModuleFeed } from './freshness.js';
-import type { ModulesRepository } from './modules.repository.js';
+import type { ModulesRepository, SiteLayoutCounts } from './modules.repository.js';
 
 /** Injection token of the list of summary providers (one per module that has a summary). */
 export const MODULE_SUMMARY_PROVIDERS = Symbol('MODULE_SUMMARY_PROVIDERS');
@@ -94,6 +94,45 @@ export class AssetCountSummaryProvider implements ModuleSummaryProvider {
         .sort((a, b) => b.count - a.count || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0))
         .slice(0, MODULE_SUMMARY_MAX_LINES)
         .map((line) => ({ label: clipText(line.label), value: line.count })),
+    };
+  }
+}
+
+/**
+ * The site layout (P2-INTEG-A, Q710): how many models, buildings, levels and zones the project has now, each a plain
+ * count of the rows its own route lists (`models`, `buildings`, `zones`), never a figure made up. The headline is
+ * the models; the lines are the buildings, the levels and the zones, always in that order, with their counts
+ * (0 included: a project can have a model and no zone). The labels are the names of what was counted, like the
+ * `assets` of the equipment box, never a status. `valueOrigin` is `counted`. `no_data` = the module is connected
+ * and the worker has synced no row of any kind yet. `asOf` is the newest time of the module's feeds (the model
+ * sync writes it).
+ *
+ * The provider is called only for a listed module, so its flag (`project.bim`) is on and the caller holds its
+ * permission (`modules.service.ts`); its one statement goes through `withProjectScope` and the pool's statement
+ * timeout, like the equipment and energy count.
+ */
+export class SiteLayoutSummaryProvider implements ModuleSummaryProvider {
+  readonly key = 'site_layout' as const;
+
+  constructor(private readonly repository: ModulesRepository) {}
+
+  async summary(
+    access: AccessContext,
+    projectId: string,
+    feeds: readonly ModuleFeed[],
+  ): Promise<ModuleSummary> {
+    const counts: SiteLayoutCounts = await this.repository.siteLayoutCounts(access, projectId);
+    const none = counts.models + counts.buildings + counts.levels + counts.zones === 0;
+    return {
+      state: none ? 'no_data' : 'ok',
+      headline: { value: counts.models, label: 'models' },
+      valueOrigin: 'counted',
+      asOf: newestDataAt(feeds),
+      lines: [
+        { label: 'buildings', value: counts.buildings },
+        { label: 'levels', value: counts.levels },
+        { label: 'zones', value: counts.zones },
+      ],
     };
   }
 }

@@ -18,6 +18,10 @@ import {
   type LogLevel,
 } from '@nexus/shared';
 import { z } from 'zod';
+import {
+  VIEWER_TOKEN_CHOICES,
+  type ViewerTokenChoice,
+} from '../modules/bim/autodesk/viewer-token-choices.js';
 import { devModeProblems } from './dev-mode-guards.js';
 
 /**
@@ -313,8 +317,15 @@ const envSchema = z
     AUTODESK_SERVICE_ACCOUNT_ID: optionalSecret,
     AUTODESK_SERVICE_ACCOUNT_KEY_ID: optionalSecret,
     AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: optionalSecret,
-    /** Which viewer token a browser gets (ADR 0025 decision 7, Q430). Checked where it is used. Not a secret. */
-    AUTODESK_VIEWER_TOKEN_CHOICE: optionalSecret,
+    /**
+     * Which viewer token a browser gets (ADR 0025 decision 7, Q430). Not a secret. Blank or unset: the default
+     * choice. Any other value that is not on the list stops the API at start (Q711), so a typo is never a silent
+     * 503 of model access; the model host keeps its own check as the second line.
+     */
+    AUTODESK_VIEWER_TOKEN_CHOICE: z.preprocess(
+      (v) => (typeof v === 'string' ? (v.trim() === '' ? undefined : v.trim()) : v),
+      z.enum(VIEWER_TOKEN_CHOICES).optional(),
+    ),
   })
   .superRefine((env, ctx) => {
     const cors = parseOrigins(env.CORS_ALLOWED_ORIGINS ?? '', env.APP_ENV);
@@ -529,8 +540,10 @@ export interface AppConfig {
      * Read only by `apps/api/src/modules/bim/autodesk/`.
      */
     env: Readonly<Record<string, string | undefined>>;
-    /** The raw value of AUTODESK_VIEWER_TOKEN_CHOICE; undefined means the default choice. */
-    viewerTokenChoice: string | undefined;
+    /** AUTODESK_VIEWER_TOKEN_CHOICE, checked at start; undefined means the default choice. */
+    viewerTokenChoice: ViewerTokenChoice | undefined;
+    /** APP_ENV: outside `local` a model host with no service account is logged at error level (Q711). */
+    appEnv: AppConfig['appEnv'];
   };
 }
 
@@ -635,6 +648,7 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
         AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: e.AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY,
       },
       viewerTokenChoice: e.AUTODESK_VIEWER_TOKEN_CHOICE,
+      appEnv: e.APP_ENV,
     },
   };
 }

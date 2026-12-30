@@ -119,6 +119,9 @@ export class ModulesService {
         name: project.name,
         code: clipOrNull(project.code),
         state: project.state,
+        // Optional in the schema; read as stored, like the project list and detail (Q710).
+        type: clipOrNull(project.type),
+        districtId: project.districtId,
         district: clipOrNull(project.district),
         emirate: clipOrNull(project.emirate),
         clientName: clipOrNull(project.clientName),
