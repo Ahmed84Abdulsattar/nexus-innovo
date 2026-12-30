@@ -166,6 +166,10 @@ To change the scan on purpose, change the file and its copy in the test together
 - **Reading a red api-perf part.** The p95 of one statement varies about 1.5 times between GitHub runners (145 to 245 ms in 4 runs on 2026-12-25; the report prints the runner's processor). Red on a time only, with both plan checks passing: re-run the part once. Red twice, or a plan check failing: a real regression.
 - A single user on one machine is not a load test: the p95 of N-04 with many users is for the load test below ("Not done").
 
+## Timing tests in the unit suites (P2-48c)
+- A unit test that holds a product time bound (for example `packages/shared/test/polygon-check-time.test.ts`: the zone check and the building outline check of the worst inputs the limits allow, P2-48b review M1, under 1 s) runs each timed case **5 times**: the **fastest** run must be under the bound, and the **median** under twice it, with a per-test timeout of about 30 s. One slow run on a shared CI runner (one took 1155 ms on the 1000 ms bound, 2026-12-30) no longer fails the suite, and a check that is really slow still does: its fastest run is over the bound. The bound itself is not raised.
+- A new timing test in a unit suite follows the same pattern.
+
 ## Data issue reports (DI-08)
 - **End to end:** `apps/web/e2e-api/{data-issues-report,data-issues-received,qa-di-05,qa-di-06}.spec.ts`, on the real API. `qa-di-06` holds the whole story (a viewer reports from the device card; who receives it and who does not; read, resolved, followed in "My reports", reopened) and checks that the assets, their values and the DATOMS events with their counts are unchanged.
 - **Count polling, small local check only** (`qa-di-06.spec.ts`, "DI-08", 2026-12-16). One visible tab asks, per minute: `events/unread-count` once, `data-issues/unread-count` once, plus its own list: once for "My reports", once **per loaded page** on the reports tab (3 with three pages loaded). A hidden tab asks nothing; shown again, it asks for the two counts at once. Tabs share nothing, so N open tabs ask N times as much. All of it reads Nexus's database; none of it reaches DATOMS.

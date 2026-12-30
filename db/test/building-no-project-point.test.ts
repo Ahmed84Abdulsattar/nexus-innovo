@@ -98,7 +98,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0040_building_no_project_po
       const v = await version(c, p);
       const b = await building(c, p);
       expect(await setReason(c, b, v, 'no_project_point')).toBeUndefined();
-      await expect(down()).rejects.toThrow(/building_no_project_point down: 1 building\(s\)/);
+      // node-pg-migrate rolls back and rethrows the driver's own error, so its SQLSTATE comes through.
+      await expect(down()).rejects.toMatchObject({
+        code: '55000',
+        message: expect.stringMatching(/building_no_project_point down: 1 building\(s\)/),
+      });
       expect((await c.query(`SELECT footprint_missing_reason FROM core.building WHERE id = $1`, [b])).rows).toEqual([
         { footprint_missing_reason: 'no_project_point' },
       ]);

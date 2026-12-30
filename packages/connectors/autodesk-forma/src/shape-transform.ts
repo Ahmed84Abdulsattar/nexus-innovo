@@ -57,12 +57,15 @@ import type { AutodeskSvfMetadata, Triple } from './mapping.js';
  * - S9 THE FIELDS NOT USED: `AECModelData.json`'s `refPointTransformation` and `locationParameters`
  *   (`readGeoreference`). The reader does not read the level data for the shape (Q760); the spike says whether it
  *   agrees with S2.
- * - S10 HOW S1 TO S3 ARE CONFIRMED: empirically, through the documented public API only. On a real, georeferenced
- *   model (with and without a `refPointTransform`, and with a non-zero angle), load it in the viewer (version
- *   `7.*`), call `Autodesk.Geolocation`'s public `lmvToLonLat` on the box's corners (the viewer's coordinates are
- *   the model's less the viewer's global offset, so the offset is added back to compare with `metadata.json`), and
- *   compare with `placeAutodeskBox` on the same `metadata.json`: every corner within a metre. Any other result
- *   changes this file, and the reader stays off.
+ * - S10 HOW S1 TO S3 ARE CONFIRMED: empirically, through the documented public API only, in two checks.
+ *   (a) The viewer: on a real, georeferenced model (with and without a `refPointTransform`, and with a non-zero
+ *   angle), load it in the viewer (version `7.*`); the viewer's coordinates are the model's less the viewer's
+ *   global offset, so for each corner of `metadata.json`'s box pass (corner - globalOffset) to `Autodesk.Geolocation`'s
+ *   public `lmvToLonLat`, and compare with `placeAutodeskBox` on the same `metadata.json`: every corner within a
+ *   metre. (b) An independent truth, since (a) only shows that we read the file as the viewer does: at least one
+ *   corner of a real Innovo building from `placeAutodeskBox` against the site's surveyed coordinates, or against
+ *   the building on the ArcGIS satellite basemap, within a few metres. Any other result of (a) or (b) changes this
+ *   file, and the reader stays off.
  *
  * The plane: the box's corners, in metres east and north, are laid on a local equirectangular plane at
  * `positionLL84` (metres per degree from the WGS 84 ellipsoid's radii of curvature). Against the exact ellipsoid

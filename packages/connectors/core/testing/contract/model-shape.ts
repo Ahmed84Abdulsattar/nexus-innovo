@@ -127,7 +127,7 @@ export function describeModelShapeReaderContract(
       }
     });
 
-    it('reads nothing when the signal is already aborted', async () => {
+    it('refuses when the signal is already aborted', async () => {
       const { reader, versions } = await make();
       // A throw before the promise and a rejected promise are both a refusal.
       const read = async (): Promise<SourceModelShapeRead> =>

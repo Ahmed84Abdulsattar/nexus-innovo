@@ -352,7 +352,9 @@ export class BimShapeFillStep implements BimSourceSyncStep {
 
 /**
  * The shape-fill step, self-contained: the steps' factory of `bim-source-sync` places it after `model-sync`, beside
- * the zones (`SHAPE_STEP_RUNS_AFTER`). Not called until a real `ModelShapeReader` exists (Q678, Q681).
+ * the zones (`SHAPE_STEP_RUNS_AFTER`). Called only when the worker has the Autodesk source AND
+ * `AUTODESK_SHAPE_READER_ENABLED=true` (`workerBimSourceSyncSteps` in `jobs.module.ts`; default false, Q764), with the
+ * Autodesk reader of P2-48c (Q678, Q681).
  */
 export function createShapeFillStep(options: BimShapeFillOptions): BimSourceSyncStep {
   return new BimShapeFillStep(options);
