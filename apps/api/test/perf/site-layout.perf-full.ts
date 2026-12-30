@@ -1,4 +1,5 @@
 import { mkdirSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { cpus } from 'node:os';
 import { join } from 'node:path';
@@ -42,8 +43,9 @@ import {
  * before the freeze, at each rehearsal and before a release that touches the site layout reads; in CI only when the
  * workflow is started by hand.
  *
- * Chromium, driven by Playwright, opens a bare page with no ArcGIS (hard rule 7) on an origin of its own, as the web
- * app is on another origin than the API, and fetches the first view of the made-up large site from the real API on
+ * Chromium, driven by Playwright, opens a bare page with no ArcGIS (hard rule 7) on an origin of its own (a small
+ * server on another loopback port: the web app is on another origin than the API; a page answered by Playwright
+ * itself has no address, so Chromium's local network rule would block its calls to the loopback), and fetches the first view of the made-up large site from the real API on
  * a loopback port: the buildings and the zones of the level the page opens on. Through the browser's debugging
  * protocol each case sets a network profile of `06` section 2.1 and the processor slow-down. 20 runs per case, cold
  * (a new browser context, so an empty cache) and warm (the same context, so every answer is revalidated), on the
@@ -57,8 +59,6 @@ if (testDatabaseAdminUrl === undefined) {
   throw new Error('pnpm perf:full needs TEST_DATABASE_ADMIN_URL (docs/14 "Loading performance").');
 }
 
-/** The origin of the bare page. Nothing listens there: Playwright answers the page itself. */
-const PAGE_ORIGIN = 'http://localhost:47391';
 const PAGE = '<!doctype html><meta charset="utf-8"><title>P2-36a bare page</title>';
 const RUNS = Number(process.env['PERF_RUNS'] ?? FULL_RUNS_PER_CASE);
 
@@ -127,7 +127,11 @@ function fetchFirstView(page: Page, urls: string[], token: string): Promise<numb
       const start = performance.now();
       await Promise.all(
         urls.map(async (url) => {
-          const res = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+          const res = await fetch(url, { headers: { authorization: `Bearer ${token}` } }).catch(
+            (error: unknown) => {
+              throw new Error(`${url}: ${String(error)}`);
+            },
+          );
           if (res.status !== 200) throw new Error(`${url}: ${res.status}`);
           await res.text();
         }),
@@ -143,6 +147,8 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
   let admin: pg.Client;
   let t: DbApp;
   let browser: Browser;
+  let pageServer: Server;
+  let pageOrigin: string;
   let api: string;
   let urls: string[];
   let fingerprint: string;
@@ -167,8 +173,13 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
         [project],
       )
     ).rows[0]!.id;
+    pageServer = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE);
+    });
+    await new Promise<void>((resolve) => pageServer.listen(0, '127.0.0.1', resolve));
+    pageOrigin = `http://127.0.0.1:${(pageServer.address() as AddressInfo).port}`;
     t = await createDbApp(testDb.adminUrl, {
-      CORS_ALLOWED_ORIGINS: PAGE_ORIGIN,
+      CORS_ALLOWED_ORIGINS: pageOrigin,
       RATE_LIMIT_USER_PER_MINUTE: '100000',
       RATE_LIMIT_IP_PER_MINUTE: '100000',
     });
@@ -204,6 +215,7 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
       console.log(`\nperf:full report: ${path}\n`);
     }
     await browser?.close();
+    await new Promise((resolve) => (pageServer ? pageServer.close(resolve) : resolve(undefined)));
     await t?.app.close();
     await admin?.end();
     await testDb?.drop();
@@ -216,10 +228,7 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
       const context = await browser.newContext();
       await context.tracing.start({ screenshots: false, snapshots: false });
       const page = await context.newPage();
-      await page.route(`${PAGE_ORIGIN}/**`, (route) =>
-        route.fulfill({ status: 200, contentType: 'text/html', body: PAGE }),
-      );
-      await page.goto(`${PAGE_ORIGIN}/`);
+      await page.goto(`${pageOrigin}/`);
       return { context, page, net: await watch(context, page, profile, api) };
     };
     const close = async (context: BrowserContext, failed: boolean, name: string) => {
@@ -233,22 +242,33 @@ describe('perf:full, the first view of the site layout in Chromium (P2-36a stage
           run.preflights > FIRST_VIEW_MAX_PREFLIGHTS
         : run.bodies > 0 || run.apiRequests > FIRST_VIEW_MAX_API_REQUESTS || run.preflights > 0;
 
+    // A run that throws (a refused fetch) keeps its trace too.
     if (cache === 'cold') {
       for (let i = 0; i < RUNS; i++) {
         const { context, page, net } = await open();
-        net.reset();
-        const run = net.take(await fetchFirstView(page, urls, token));
-        runs.push(run);
-        await close(context, failedRun(run), `${profile.name}-cold-run-${i + 1}`);
+        let failed = true;
+        try {
+          net.reset();
+          const run = net.take(await fetchFirstView(page, urls, token));
+          runs.push(run);
+          failed = failedRun(run);
+        } finally {
+          await close(context, failed, `${profile.name}-cold-run-${i + 1}`);
+        }
       }
     } else {
       const { context, page, net } = await open();
-      await fetchFirstView(page, urls, token); // fills the cache, not measured
-      for (let i = 0; i < RUNS; i++) {
-        net.reset();
-        runs.push(net.take(await fetchFirstView(page, urls, token)));
+      let failed = true;
+      try {
+        await fetchFirstView(page, urls, token); // fills the cache, not measured
+        for (let i = 0; i < RUNS; i++) {
+          net.reset();
+          runs.push(net.take(await fetchFirstView(page, urls, token)));
+        }
+        failed = runs.some(failedRun);
+      } finally {
+        await close(context, failed, `${profile.name}-warm`);
       }
-      await close(context, runs.some(failedRun), `${profile.name}-warm`);
     }
     if (runs.some(failedRun)) failures.push(`${profile.name} ${cache}`);
     return runs;
