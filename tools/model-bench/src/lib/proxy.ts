@@ -25,6 +25,8 @@ import { Transform, type TransformCallback } from 'node:stream';
  *   already pay the real distance on top of the profile: that asymmetry is written into every result and into
  *   the report (section 4, fairness note 11).
  *
+ * - IT CONNECTS ONLY TO THIS MACHINE, AUTODESK AND THE SAMPLE HOST (`isAllowedProxyTarget`); anything else gets 403.
+ *
  * It listens on 127.0.0.1 and lives for one measurement run.
  */
 
@@ -48,6 +50,34 @@ export interface ProxyOptions {
 export function isLocalHost(host: string): boolean {
   const name = host.replace(/^\[|\]$/g, '').toLowerCase();
   return name === 'localhost' || name === '::1' || /^127\./.test(name);
+}
+
+/**
+ * The one host of the public samples (`samples.ts`). The browser of a run does not load it today; it is allowed so
+ * that a page that opens a sample straight from there still works through the proxy.
+ */
+export const SAMPLE_HOST = 'media.githubusercontent.com';
+
+/**
+ * WHERE THE PROXY MAY CONNECT (P2-SEC item 9): the bench's own server on this machine, on any port; Autodesk
+ * (`autodesk.com` and its subdomains: the viewer, the API, the derivative CDN) and the sample host, on port 443
+ * only. Anything else is refused with 403, so a page of a run cannot use the proxy to reach another host, and the
+ * proxy is no open relay for another program of this machine. An IP address other than this machine's never
+ * passes: a name is needed to tell an Autodesk host. Exported for its test.
+ */
+export function isAllowedProxyTarget(host: string, port: number): boolean {
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) return false;
+  if (isLocalHost(host)) return true;
+  const name = host.toLowerCase();
+  if (port !== 443) return false;
+  return name === SAMPLE_HOST || name === 'autodesk.com' || name.endsWith('.autodesk.com');
+}
+
+/** `host:port` of a CONNECT line, or null when it is not one. `[::1]:443` keeps its brackets in `host`. */
+export function parseConnectTarget(target: string): { host: string; port: number } | null {
+  const match = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+):(\d{1,5})$/.exec(target);
+  if (!match) return null;
+  return { host: match[1]!, port: Number(match[2]) };
 }
 
 const SLICE_BYTES = 8 * 1024;
@@ -160,6 +190,14 @@ export async function startThrottlingProxy(
     socket.on('error', () => socket.destroy());
   };
 
+  /** Each refused target is said once on the console, so a real run that needs another host says which. */
+  const refused = new Set<string>();
+  const refuse = (target: string) => {
+    if (refused.has(target)) return;
+    refused.add(target);
+    console.warn(`proxy: refused ${target} (not this machine, Autodesk or the sample host)`);
+  };
+
   const server: Server = createServer((req, res) => {
     // A plain http request (the bench's own server): forward it, shaping both directions.
     let target: URL;
@@ -171,6 +209,12 @@ export async function startThrottlingProxy(
     }
     if (target.protocol !== 'http:') {
       res.writeHead(400).end();
+      return;
+    }
+    // Plain http goes to the bench's own server only: Autodesk and the sample host are reached over CONNECT.
+    if (!isLocalHost(target.hostname)) {
+      refuse(`${target.hostname}:${target.port || 80}`);
+      res.writeHead(403).end();
       return;
     }
     const hostKey = `${target.hostname}:${target.port || 80}`;
@@ -199,11 +243,17 @@ export async function startThrottlingProxy(
 
   server.on('connection', track);
   server.on('connect', (req, client: Socket, head: Buffer) => {
-    const [host = '', port = '443'] = (req.url ?? '').split(':');
+    const target = parseConnectTarget(req.url ?? '');
+    if (!target || !isAllowedProxyTarget(target.host, target.port)) {
+      refuse(target ? `${target.host}:${target.port}` : '(not host:port)');
+      client.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      return;
+    }
+    const { host, port } = target;
     const hostKey = `${host}:${port}`;
     const rtt = rttOf(host);
     const half = rtt / 2;
-    const remote = connect(Number(port), host, () => {
+    const remote = connect(port, host.replace(/^\[|\]$/g, ''), () => {
       // The answer to CONNECT waits one round trip, as opening a connection does on a slow link.
       setTimeout(() => {
         client.write('HTTP/1.1 200 Connection Established\r\n\r\n');

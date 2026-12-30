@@ -8,7 +8,9 @@ import {
   benchBucketKey,
   exportIfc,
   EXPORT_SCOPES,
+  isSignedDownloadAddress,
   prepareModel,
+  SIGNED_DOWNLOAD_HOSTS,
   takeApsClient,
   takeApsCredentials,
   withoutApsVariables,
@@ -341,5 +343,61 @@ describe('the RVT to IFC spike (aps:ifc-export), against a fake Autodesk', () =>
         sleep: noSleep,
       }),
     ).rejects.toThrow('Autodesk: the IFC export ended as "failed".');
+  });
+});
+
+describe('the signed-cookie download goes to the Autodesk CDN only (P2-SEC item 9)', () => {
+  const URN = Buffer.from('urn:adsk.wipprod:fs.file:vf.abc?version=1').toString('base64url');
+  const DERIVATIVE = 'urn:adsk.viewing:fs.file:abc/output/model.ifc';
+
+  it('takes https on the CDN host, on the default port, and nothing else', () => {
+    expect(SIGNED_DOWNLOAD_HOSTS).toEqual(['cdn.derivative.autodesk.com']);
+    for (const good of [
+      'https://cdn.derivative.autodesk.com/fake/output/model.ifc',
+      'https://cdn.derivative.autodesk.com:443/a?b=c',
+      'https://CDN.Derivative.Autodesk.com/a',
+    ])
+      expect(isSignedDownloadAddress(good), good).toBe(true);
+    for (const bad of [
+      'http://cdn.derivative.autodesk.com/a',
+      'https://cdn.derivative.autodesk.com:8443/a',
+      'https://user:pass@cdn.derivative.autodesk.com/a',
+      'https://developer.api.autodesk.com/a',
+      'https://cdn.derivative.autodesk.com.example.com/a',
+      'https://evil-cdn.derivative.autodesk.com.invalid/a',
+      'https://other.autodesk.com/a',
+      'https://fake-bucket.s3.amazonaws.com/a',
+      'https://52.84.1.1/a',
+      'https://[::1]/a',
+      'https://127.0.0.1/a',
+      'not an address',
+      '',
+    ])
+      expect(isSignedDownloadAddress(bad), bad).toBe(false);
+  });
+
+  it('refuses another download host before it sends the cookies anywhere', async () => {
+    for (const elsewhere of [
+      'https://download.example.invalid/model.ifc',
+      'https://52.84.1.1/model.ifc',
+      'https://cdn.derivative.autodesk.com:8443/model.ifc',
+    ]) {
+      const fake = fakeAps();
+      fake.downloadUrl = elsewhere;
+      const client = new ApsClient(credentials, { fetch: fake.fetch });
+      const error = await client
+        .downloadDerivative(URN, DERIVATIVE, 'US', path.join(dir, 'refused.ifc'))
+        .then(
+          () => null,
+          (e: unknown) => e,
+        );
+      expect(error, elsewhere).toBeInstanceOf(ApsError);
+      expect((error as Error).message).toBe(
+        'Autodesk: the download address is not on the Autodesk CDN host.',
+      );
+      // The host comes from Autodesk's answer, so it is not in the error; and nothing was sent to it.
+      expect((error as Error).message.includes(new URL(elsewhere).hostname)).toBe(false);
+      expect(fake.requests.some((r) => r.url === elsewhere)).toBe(false);
+    }
   });
 });
