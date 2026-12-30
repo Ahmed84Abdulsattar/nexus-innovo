@@ -329,12 +329,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0028_spatial_phase2 (Postgr
     expect(await set(`footprint_kind = NULL`)).toBe('23514');
     expect(await set(`footprint = NULL`)).toBe('23514');
     expect(await set(`footprint = NULL, footprint_source = NULL`)).toBe('23514');
-    // A reason only when there is no outline, and only one of the four. "Not read yet" is never stored: it is what
+    // A reason only when there is no outline, and only one of the five (no_project_point since 0040, Q767). "Not read yet" is never stored: it is what
     // the API says for no outline and no reason (review L7).
     expect(await set(`footprint_missing_reason = 'no_georeference'`)).toBe('23514');
     expect(await set(`footprint = NULL, footprint_source = NULL, footprint_kind = NULL, footprint_missing_reason = 'because'`)).toBe('23514');
     expect(await set(`footprint = NULL, footprint_source = NULL, footprint_kind = NULL, footprint_missing_reason = 'not_read_yet'`)).toBe('23514');
-    for (const reason of ['no_georeference', 'outline_not_readable', 'geometry_invalid', 'too_far_from_project']) {
+    for (const reason of ['no_georeference', 'outline_not_readable', 'geometry_invalid', 'too_far_from_project', 'no_project_point']) {
       expect(await set(`footprint = NULL, footprint_source = NULL, footprint_kind = NULL, footprint_missing_reason = '${reason}'`), reason).toBeUndefined();
     }
     expect(await set(`footprint_source = 'model'`)).toBe('23514'); // a source with no outline

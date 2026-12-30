@@ -310,7 +310,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-48b shape fill (PostgreS
     });
   });
 
-  it('a project with no point and no boundary is not checked', async () => {
+  it('a project with no point and no boundary stores no outline: no_project_point (Q767)', async () => {
     await admin.query(
       `UPDATE core.project SET latitude = NULL, longitude = NULL, boundary = NULL WHERE id = $1`,
       [projectId],
@@ -318,7 +318,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('P2-48b shape fill (PostgreS
     const v1 = await nextVersion();
     reader.setShape(v1.source, outline([10, 10]));
     await run();
-    expect((await shape()).footprint_kind).toBe('outline');
+    expect(await shape()).toMatchObject({
+      footprint_kind: null,
+      footprint_missing_reason: 'no_project_point',
+    });
   });
 
   it('the project boundary wins over its point; a boundary that is not clean geometry counts as none', async () => {

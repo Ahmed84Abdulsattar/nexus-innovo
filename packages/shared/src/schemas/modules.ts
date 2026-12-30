@@ -280,7 +280,10 @@ export const SYNC_NOT_SHOWN_REASONS = [
   'several_views_for_level',
   /** P2-INTEG-W (Q704): rooms of a model with no level, or on a level the model's building does not have. */
   'unknown_level',
-  /** P2-INTEG-W (Q704): room outlines not stored because the Nexus project has no point to measure them from (Q643). */
+  /**
+   * Room outlines (P2-INTEG-W, Q704, Q643) and building outlines (P2-48c, Q767) not stored because the Nexus project
+   * has neither a point nor a boundary to measure them from.
+   */
   'no_project_point',
 ] as const;
 export const syncNotShownReasonSchema = z.enum(SYNC_NOT_SHOWN_REASONS);

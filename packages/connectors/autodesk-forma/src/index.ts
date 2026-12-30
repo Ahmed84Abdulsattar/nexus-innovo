@@ -3,6 +3,8 @@ export * from './connector.js';
 export * from './factory.js';
 export * from './sign-in.js';
 export * from './errors.js';
+export * from './shape-reader.js';
+export * from './shape-transform.js';
 export {
   MANIFEST_STATE_DONE,
   type AutodeskGeoreference,

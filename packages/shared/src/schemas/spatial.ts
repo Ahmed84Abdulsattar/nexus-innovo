@@ -52,6 +52,11 @@ export const FOOTPRINT_MISSING_REASONS = [
   'outline_not_readable',
   'geometry_invalid',
   'too_far_from_project',
+  /**
+   * P2-48c (Q767): the project has neither a point nor a boundary, so nothing shows the outline stands at the
+   * project; it is not stored (the zone sync's word, Q643).
+   */
+  'no_project_point',
 ] as const;
 export const footprintMissingReasonSchema = z.enum(FOOTPRINT_MISSING_REASONS);
 export type FootprintMissingReason = z.infer<typeof footprintMissingReasonSchema>;

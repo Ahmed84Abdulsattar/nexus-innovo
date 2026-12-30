@@ -204,7 +204,7 @@ export interface ShapePlanInput {
   /** `bim.model_version.id` of the version read (the current one). */
   versionId: string;
   levels: readonly ShapeLevel[];
-  /** Where the project is. Neither a boundary nor a point: the distance is not checked. */
+  /** Where the project is. Neither a boundary nor a point: no outline is stored (`no_project_point`, Q767). */
   project: ProjectPlace;
   maxDistanceM: number;
   stored: StoredShapeState;
@@ -237,7 +237,10 @@ export function planShape(input: ShapePlanInput): ShapePlan {
         extra.simplified = { from: clean.simplifiedFrom, to: clean.points };
       }
       const distance = distanceFromProjectM(footprintCentroid(clean.footprint), input.project);
-      if (distance !== null && distance > input.maxDistanceM) reason = 'too_far_from_project';
+      // P2-48c review M1 (Q767): with neither a point nor a boundary nothing shows the outline stands at the
+      // project (a model at a default location would be drawn there), so it is not stored.
+      if (distance === null) reason = 'no_project_point';
+      else if (distance > input.maxDistanceM) reason = 'too_far_from_project';
       else outline = { footprint: clean.footprint, kind: read.outline.kind };
     }
   }
