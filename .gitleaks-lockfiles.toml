@@ -92,7 +92,7 @@ keywords = ["npm_"]
 [[rules]]
 id = "nexus-lockfile-auth-token"
 description = "An _authToken setting with a value in a lockfile"
-regex = '''(?i)_authToken["']?\s*[=:]\s*["']?([^\s"'}]+)'''
+regex = '''(?i)_authToken["']?[ \t]*[=:][ \t]*["']?([^\s"'}]{8,})'''
 path = '''(?:^|/)pnpm-lock\.yaml$'''
 secretGroup = 1
 keywords = ["_authtoken"]

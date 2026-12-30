@@ -720,7 +720,7 @@ const LOCKFILE_ONLY_RULES = [
   {
     id: 'nexus-lockfile-auth-token',
     description: 'An _authToken setting with a value in a lockfile',
-    regex: String.raw`(?i)_authToken["']?\s*[=:]\s*["']?([^\s"'}]+)`,
+    regex: String.raw`(?i)_authToken["']?[ \t]*[=:][ \t]*["']?([^\s"'}]{8,})`,
     keywords: ['_authtoken'],
   },
 ].map((rule) => ({ ...rule, path: LOCKFILE_PATH, secretGroup: 1 }));
@@ -906,7 +906,7 @@ const canaryScript = (image) =>
     "  echo \"::error::gitleaks now reads pnpm-lock.yaml with .gitleaks.toml: check both lockfile allow-lists (Q792)\"; failed=1",
     "fi",
     CANARY_CHECKS[5],
-    "count() { grep -Ec \"Fingerprint:[[:space:]]+(\\./)?pnpm-lock\\.yaml:$2:($3)([^0-9]|$)\" \"$1\" || true; }",
+    "count() { { grep -E \"Fingerprint:[[:space:]]+(\\./)?pnpm-lock\\.yaml:$2:($3)([^0-9]|$)\" \"$1\" || true; } | sort -u | wc -l; }",
     "planted() {",
     "  if [ \"$(count \"$locklog\" \"$1\" \"$2\")\" -ne 5 ]; then",
     "    echo \"::error::the lockfile scan did not find all five canary $3 (rule $1, Q790)\"; failed=1",
@@ -1446,6 +1446,8 @@ test('P1-GITLEAKS-PIN: the config, the three scans, the workflows around them an
     'the AWS key rule never matches': [LOCK_DATA, lockEdit('AKIA[0-9A-Z]{16}', 'AKIA[0-9A-Z]{99}')],
     'the signature rule with an entropy': [LOCK_DATA, lockEdit('id = "nexus-lockfile-aws-signature"\n', 'id = "nexus-lockfile-aws-signature"\nentropy = 9.0\n')],
     'the auth token rule with keywords never in a file': [LOCK_DATA, lockEdit('keywords = ["_authtoken"]', 'keywords = ["never-there"]')],
+    'the auth token rule across lines': [LOCK_DATA, lockEdit('_authToken["\']?[ \\t]*[=:][ \\t]*', '_authToken["\']?\\s*[=:]\\s*')],
+    'the auth token rule on any length': [LOCK_DATA, lockEdit('([^\\s"\'}]{8,})', '([^\\s"\'}]+)')],
     'a global allow-list': [LOCK_DATA, () => `${lockToml}\n[[allowlists]]\npaths = ['''^pnpm-lock\\.yaml$''']\n`],
     'a rule switched off': [LOCK_DATA, lockEdit(lockTitle, `${lockTitle}\n[extend]\ndisabledRules = ["nexus-high-entropy-key"]\n`)],
     'the lockfiles whole again': [LOCK_DATA, lockEdit('  regexTarget = "line"\n', '')],
@@ -1939,10 +1941,10 @@ test('P2-SEC-b: the lockfile scan reads every pnpm-lock.yaml and nothing else, a
     same(findings(lock, `    awsKey: ${['AKIA', upper].join('')}`), ['nexus-lockfile-aws-access-key'], lock);
     same(findings(lock, `    tarball: https://bucket.example/x.tgz?${['X-Amz-Signature', hex].join('=')}`), ['nexus-lockfile-aws-signature'], lock);
     same(findings(lock, `    npmToken: ${npm}`).sort(), ['nexus-high-entropy-key', 'nexus-lockfile-npm-token'], lock);
-    same(findings(lock, `    //registry.example/:${['_authToken', 'abc123'].join('=')}`), ['nexus-lockfile-auth-token'], lock);
+    same(findings(lock, `    //registry.example/:${['_authToken', 'abc123def456'].join('=')}`), ['nexus-lockfile-auth-token'], lock);
     same(findings(lock, `    "_authToken": "${['$', '{NPM_TOKEN}'].join('')}"`), ['nexus-lockfile-auth-token'], lock);
     // The same names without a value, or a text that only looks alike, are no finding.
-    for (const line of ['    _authToken:', `    awsKey: ${['AKIA', upper.slice(0, 15)].join('')}`, `    ${['npm', 'short'].join('_')}`]) {
+    for (const line of ['    _authToken:', `    ${['_authToken', 'abc123'].join('=')}`, `    awsKey: ${['AKIA', upper.slice(0, 15)].join('')}`, `    ${['npm', 'short'].join('_')}`]) {
       same(findings(lock, line), [], `${lock}: ${line}`);
     }
   }

@@ -554,7 +554,7 @@ jobs:
             echo "::error::gitleaks now reads pnpm-lock.yaml with .gitleaks.toml: check both lockfile allow-lists (Q792)"; failed=1
           fi
           if [ "$lockstatus" -ne 1 ]; then echo "::error::the canary lockfile scan ended with $lockstatus, not 1 (leaks found)"; failed=1; fi
-          count() { grep -Ec "Fingerprint:[[:space:]]+(\./)?pnpm-lock\.yaml:$2:($3)([^0-9]|$)" "$1" || true; }
+          count() { { grep -E "Fingerprint:[[:space:]]+(\./)?pnpm-lock\.yaml:$2:($3)([^0-9]|$)" "$1" || true; } | sort -u | wc -l; }
           planted() {
             if [ "$(count "$locklog" "$1" "$2")" -ne 5 ]; then
               echo "::error::the lockfile scan did not find all five canary $3 (rule $1, Q790)"; failed=1
