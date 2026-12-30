@@ -21,7 +21,9 @@ import { fileURLToPath } from 'node:url';
  * new rule can never search for a text the client timing checks do not know; so does, anywhere in a query, a `Log_…`
  * column, a string that is exactly `Log` (`['Log']`, `["Log"]`, `column_ifexists("Log", …)`), `pack_all`,
  * `column_ifexists` and any `*` (they reach `Log` without naming it). A new shape is added here and in the list of
- * `client-timings-unit.test.ts` in the same change.
+ * `client-timings-unit.test.ts` in the same change. Every query must also choose its lines by a text of `Log`: a
+ * `where Log contains` or `where Log matches regex` stage, or an `extend X = case(…, "")` (empty default) followed by
+ * `where isnotempty(X)`. And `checkAlertWiring` pins how the Bicep fills the placeholders.
  */
 
 export interface AlertSearches {
@@ -112,7 +114,8 @@ export function blankStrings(kql: string): string {
 const STR = String.raw`(?:"_*"|'_*')`;
 const VERBATIM = String.raw`@(?:"_*"|'_*')`;
 const COLUMN = String.raw`(?!Log\b)[A-Za-z][A-Za-z0-9]*`;
-const NUMBER = String.raw`(?:\d+|__[A-Z0-9_]+__)`;
+/** A number, or the one number placeholder the Bicep fills (`__P95_MS__`, see `checkAlertWiring`). */
+const NUMBER = String.raw`(?:\d+|__P95_MS__)`;
 const EXTRACT = String.raw`extract\(${VERBATIM}, \d+, Log\)`;
 const TAKEN = String.raw`(?:${EXTRACT}|(?:tolong|todouble)\(${EXTRACT}\))`;
 
@@ -128,7 +131,8 @@ export const STAGE_SHAPES: Record<string, RegExp> = {
     String.raw`^extend ${COLUMN} = ${TAKEN}(?:, ${COLUMN} = ${TAKEN})*$`,
   ),
   'extend case': new RegExp(
-    String.raw`^extend ${COLUMN} = case\(Log contains ${STR}, ${STR}(?:, Log contains ${STR}, ${STR})*, ${STR}\)$`,
+    // The default is the empty string: a line no text names stays empty, and `where isnotempty` drops it.
+    String.raw`^extend ${COLUMN} = case\(Log contains ${STR}, ${STR}(?:, Log contains ${STR}, ${STR})*, (?:""|'')\)$`,
   ),
   'where in': new RegExp(String.raw`^where ${COLUMN} in \(${STR}(?:, ${STR})*\)$`),
   'where isnotempty': new RegExp(String.raw`^where isnotempty\(${COLUMN}\)$`),
@@ -149,8 +153,50 @@ const tidy = (stage: string): string =>
     .replace(/\(\s+/g, '(')
     .replace(/\s+\)/g, ')');
 
-/** Parses the searches of the alert rules, and throws on any stage or any use of `Log` it does not allow. */
-export function parseAlerts(bicep: string): AlertSearches {
+/** The one call that turns a rule's query into the query Azure runs: its two placeholders, and nothing else. */
+export const PINNED_REPLACE =
+  "query: replace(replace(rule.query, '__SOURCE__', sources[rule.source]), '__P95_MS__', string(apiResponseTimeMs))";
+
+/**
+ * Checks how alerts.bicep fills the placeholders of its queries (Low 1 of the P2-26-b re-check): `__SOURCE__` is a
+ * value of `var sources`, and each value is one app or job by its name (`ContainerAppName == "${…}"` or `JobName ==
+ * "${…}"`), so no filler can widen or narrow a query; every rule names a source of that list; and the only `replace`
+ * of the file is the pinned call, which fills `__SOURCE__` and `__P95_MS__` (a number) and nothing else.
+ */
+export function checkAlertWiring(bicep: string): void {
+  const fail = (what: string): never => {
+    throw new Error(
+      `alerts.bicep fills its queries in a way the client timing checks do not parse: ${what}`,
+    );
+  };
+  const block = /^var sources = \{\r?\n([\s\S]*?)\r?\n\}/m.exec(bicep);
+  if (!block) fail('no `var sources` block');
+  const keys = new Set<string>();
+  for (const line of block![1]!
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)) {
+    const m = /^(\w+): '(?:ContainerAppName|JobName) == "\$\{[A-Za-z][A-Za-z0-9]*\}"'$/.exec(line);
+    if (!m) fail(`a source that is not one app or job by its name: ${line}`);
+    keys.add(m![1]!);
+  }
+  if (keys.size === 0) fail('an empty `var sources`');
+  const used = [...bicep.matchAll(/^\s*source: '([^']*)'\s*$/gm)].map((m) => m[1] as string);
+  if (used.length !== alertQueries(bicep).length)
+    fail('a rule with no source, or a source with no rule');
+  for (const key of used)
+    if (!keys.has(key)) fail(`a rule names the source ${key}, which is not in the list`);
+  const replaces = (bicep.match(/\breplace\(/g) ?? []).length;
+  if (replaces !== 2 || !bicep.includes(PINNED_REPLACE))
+    fail('the replace() of the queries is not the pinned call');
+}
+
+/**
+ * Parses the searches of the alert rules, and throws on any stage or any use of `Log` it does not allow. With
+ * `wiring` (the default), also `checkAlertWiring`; a test of a lone query block turns it off.
+ */
+export function parseAlerts(bicep: string, options: { wiring?: boolean } = {}): AlertSearches {
+  if (options.wiring !== false) checkAlertWiring(bicep);
   const queries = alertQueries(bicep);
   const operators: string[] = [];
   const texts: string[] = [];
@@ -175,8 +221,15 @@ export function parseAlerts(bicep: string): AlertSearches {
     if (reach) refuse(kql.slice(Math.max(0, reach.index - 10), reach.index + 30).trim());
     const named = literals.find((l) => l.body.trim().toLowerCase() === 'log');
     if (named) refuse(`a string that names the column: ${kql.slice(named.start, named.end)}`);
+    for (const m of code.matchAll(/__[A-Za-z][A-Za-z0-9_]*__/g)) {
+      if (m[0] !== '__SOURCE__' && m[0] !== '__P95_MS__')
+        refuse(`a placeholder the Bicep does not fill: ${m[0]}`);
+    }
     const kinds: string[] = [];
     let searched = false;
+    /** The columns a `case` named lines into, and whether one was then required to be not empty. */
+    const caseColumns = new Set<string>();
+    let caseKept = false;
     let from = 0;
     for (const to of [...[...code.matchAll(/\|/g)].map((m) => m.index), code.length]) {
       const stage = tidy(code.slice(from, to));
@@ -200,15 +253,22 @@ export function parseAlerts(bicep: string): AlertSearches {
         const searchedTexts = own.filter((_, i) => i % 2 === 0 && i < own.length - 1);
         for (const l of searchedTexts) texts.push(plainText(l));
         operators.push(...searchedTexts.map(() => 'contains'));
-        // A case names lines and keeps every one: it is no search an extract may follow.
+        // A case names lines and keeps every one: it is no search an extract may follow. Its column must then be
+        // required not to be empty, which keeps only the lines it named.
+        caseColumns.add(/^extend (\w+) =/.exec(stage)![1]!);
       } else if (kind === 'extend extract') {
         if (!searched) refuse(`an extract before any search of the query: ${stage}`);
         extracts += (stage.match(/\bextract\(/g) ?? []).length;
       } else if (kind === 'where in') {
         for (const l of own) codes.push(plainText(l));
+      } else if (kind === 'where isnotempty') {
+        if (caseColumns.has(/^where isnotempty\((\w+)\)$/.exec(stage)![1]!)) caseKept = true;
       }
       kinds.push(kind!);
     }
+    // Every rule chooses its lines by a text or a pattern of `Log`: a search, or a case and its not-empty filter.
+    if (!searched && !caseKept)
+      refuse(`a query that searches no text of Log: ${tidy(code).slice(0, 80)}`);
     stages.push(kinds);
   }
   return { queries, operators, texts: [...texts, ...codes], patterns, stages, extracts };

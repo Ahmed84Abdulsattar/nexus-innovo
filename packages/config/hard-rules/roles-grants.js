@@ -10,7 +10,7 @@
 // partitions as their owner and is no privilege of a role.
 //
 // The parser fails closed: a GRANT it cannot read and that may remove rows (`ALL`, `ALL TABLES IN SCHEMA`, a GRANT
-// inside a DO block) throws, so the list can never be shorter than the file.
+// inside any dollar-quoted body, such as a DO block) throws, so the list can never be shorter than the file.
 
 /** @param {string} sql */
 function withoutComments(sql) {
@@ -34,7 +34,7 @@ export function deleteGrants(sql) {
   for (const block of text.matchAll(DOLLAR_BODY)) {
     if (/\bGRANT\b/i.test(block[0])) {
       throw new Error(
-        `db/roles.sql grants inside a DO block, which this parser cannot read: ${block[0].slice(0, 80)}`,
+        `db/roles.sql grants inside a dollar-quoted body (a DO block or a function), which this parser cannot read: ${block[0].slice(0, 80)}`,
       );
     }
   }

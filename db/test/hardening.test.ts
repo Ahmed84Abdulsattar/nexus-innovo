@@ -620,25 +620,36 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
 
     it('P2-26 acceptance: no column of a phase 2 table can name a person, and none points at a user', async () => {
       // The phase 2 tables, read from the migrations of phase 2 (0026, P2-02, and later; the Up part of each): every
-      // table or view one creates, and every table one adds columns to. The whole of each is checked. A source sends
-      // who made or changed a file (`createUserName` …); Nexus keeps none of it (ADR 0026, docs/06). Read from the
-      // files because the catalogue does not record which migration made a table.
+      // table, view or materialised view one creates, and every table one alters in any way. The whole of each is
+      // checked. A source sends who made or changed a file (`createUserName` …); Nexus keeps none of it (ADR 0026,
+      // docs/06). Read from the files because the catalogue does not record which migration made a table.
+      // The direction is broad on purpose: a phase 1 table a phase 2 migration touches is checked whole, its old
+      // columns too, so the list can only be too wide, never too narrow.
       const migrations = new URL('../migrations/', import.meta.url);
       const phase2 = new Set<string>();
+      const dynamic: string[] = [];
+      const PART = String.raw`(?:"[^"]+"|[a-z_][a-z0-9_]*)`;
+      const made = new RegExp(
+        String.raw`\b(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:MATERIALIZED\s+|UNLOGGED\s+)?(?:TABLE|VIEW)(?:\s+IF\s+NOT\s+EXISTS)?|ALTER\s+TABLE(?:\s+IF\s+EXISTS)?(?:\s+ONLY)?)\s+(${PART})\s*\.\s*(${PART})`,
+        'gi',
+      );
+      /** A part as the catalogue names it: a quoted part as written, any other in lower case. */
+      const part = (p: string): string => (p.startsWith('"') ? p.slice(1, -1) : p.toLowerCase());
       for (const file of readdirSync(migrations).filter((f) => /^\d{4}_.*\.sql$/.test(f) && Number(f.slice(0, 4)) >= 26)) {
         const up = readFileSync(new URL(file, migrations), 'utf8').split(/^-- Down Migration/m)[0]!.replace(/--[^\n]*/g, '');
-        const made = /\b(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW)(?:\s+IF\s+NOT\s+EXISTS)?|ALTER\s+TABLE(?:\s+IF\s+EXISTS)?(?:\s+ONLY)?)\s+([a-z_]+\.[a-z_]+)(\s+ADD\b)?/gi;
-        for (const m of up.matchAll(made)) {
-          if (/^ALTER/i.test(m[0]) && m[2] === undefined) continue;
-          phase2.add(m[1]!.toLowerCase());
+        for (const m of up.matchAll(made)) phase2.add(`${part(m[1]!)}.${part(m[2]!)}`);
+        // A table made or changed from a string (`EXECUTE format('CREATE TABLE …')`) cannot be read here: fail closed.
+        for (const m of up.matchAll(/\bEXECUTE\s+(?:format\s*\(\s*)?(?:'|\$\w*\$)[^;]*?\b(?:CREATE|ALTER)\b[^;]*?\b(?:TABLE|VIEW)\b/gi)) {
+          dynamic.push(`${file}: ${m[0].slice(0, 60)}`);
         }
       }
+      expect(dynamic, 'a phase 2 migration makes or changes a table from a string: name it here').toEqual([]);
       // The derivation is not empty: the bim schema, the module rows and the spatial tables the model sync fills.
       expect([...phase2]).toEqual(
         expect.arrayContaining(['bim.model', 'bim.source_item', 'core.project_module', 'core.building', 'core.level', 'core.zone']),
       );
       expect(phase2.size).toBeGreaterThanOrEqual(12);
-      const PHASE2 = `format('%I.%I', n.nspname, c.relname) = ANY ($1::text[])`;
+      const PHASE2 = `n.nspname || '.' || c.relname = ANY ($1::text[])`;
       const tables = [[...phase2]];
       const personLike = await admin.query<{ c: string }>(
         `SELECT format('%I.%I.%I', n.nspname, c.relname, a.attname) AS c

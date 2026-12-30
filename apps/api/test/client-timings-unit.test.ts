@@ -27,6 +27,8 @@ import {
   blankStrings,
   parseAlerts,
   readAlertsBicep,
+  checkAlertWiring,
+  PINNED_REPLACE,
   STAGE_SHAPES,
 } from './helpers/alert-texts.js';
 
@@ -252,7 +254,7 @@ describe('the texts and patterns of the log alerts (alerts.bicep)', () => {
     ['an empty stage', `| where Log contains "a" |`],
   ])('refuses %s', (_name, line) => {
     const rule = `query: '''\nContainerAppConsoleLogs\n${line}\n| summarize Hits = count()\n'''`;
-    expect(() => parseAlerts(rule)).toThrow(/alerts\.bicep/);
+    expect(() => parseAlerts(rule, { wiring: false })).toThrow(/alerts\.bicep/);
   });
 
   it('reads a verbatim pattern with its "" escape as one " (Nit-2), and skips comment lines', () => {
@@ -265,7 +267,7 @@ describe('the texts and patterns of the log alerts (alerts.bicep)', () => {
       '| summarize Hits = count()',
       "'''",
     ].join('\n');
-    const parsed = parseAlerts(rule);
+    const parsed = parseAlerts(rule, { wiring: false });
     expect(parsed.operators).toEqual(['matches', 'contains']);
     expect(parsed.patterns.map(String)).toEqual([String(/say "hi" \d+/)]);
     expect(parsed.texts).toEqual(['"leader":"true"']);
@@ -282,7 +284,7 @@ describe('the texts and patterns of the log alerts (alerts.bicep)', () => {
       '| summarize Hits = count() by Code',
       "'''",
     ].join('\n');
-    const parsed = parseAlerts(rule);
+    const parsed = parseAlerts(rule, { wiring: false });
     expect(parsed.operators).toEqual(['contains']);
     expect(parsed.texts).toEqual(['Log in failed', 'a_b', 'c_d']);
     expect(parsed.stages).toEqual([
@@ -290,7 +292,66 @@ describe('the texts and patterns of the log alerts (alerts.bicep)', () => {
     ]);
     expect(blankStrings(`x "a b" @"c ""d" 'e\\'f'`)).toBe(`x "___" @"_____" '____'`);
     // A query that does not start at the table is refused.
-    expect(() => parseAlerts(`query: '''\n| where Log contains "x"\n'''`)).toThrow(/alerts\.bicep/);
+    expect(() =>
+      parseAlerts(`query: '''\n| where Log contains "x"\n'''`, { wiring: false }),
+    ).toThrow(/alerts\.bicep/);
+  });
+
+  // Low 1 of the P2-26-b re-check: every query chooses its lines by a text of Log, and the Bicep fills only the two
+  // placeholders, with a source that is one app or job.
+  it.each([
+    ['a query with no search of Log', '| where __SOURCE__\n| summarize Hits = count()'],
+    [
+      'a case whose default is not empty',
+      '| extend P = case(Log contains "a", "a", "other")\n| where isnotempty(P)\n| summarize Hits = count()',
+    ],
+    [
+      'a case with no isnotempty',
+      '| extend P = case(Log contains "a", "a", "")\n| summarize Hits = count()',
+    ],
+    [
+      'an isnotempty of another column',
+      '| extend P = case(Log contains "a", "a", "")\n| where isnotempty(Q)\n| summarize Hits = count()',
+    ],
+    [
+      'a placeholder the Bicep does not fill',
+      '| where Log contains "a"\n| where X > __OTHER__\n| summarize Hits = count()',
+    ],
+  ])('refuses %s (Low 1)', (_name, body) => {
+    expect(() =>
+      parseAlerts(`query: '''\nContainerAppConsoleLogs\n${body}\n'''`, { wiring: false }),
+    ).toThrow(/alerts\.bicep/);
+  });
+
+  it('takes a case with an empty default and its not-empty filter as the search of a query (Low 1)', () => {
+    const rule = `query: '''\nContainerAppConsoleLogs\n| extend P = case(Log contains "a", "a", "")\n| where isnotempty(P)\n| summarize Hits = count() by P\n'''`;
+    expect(parseAlerts(rule, { wiring: false }).texts).toEqual(['a']);
+  });
+
+  it('pins how alerts.bicep fills its queries: one app or job per source, and the one replace() (Low 1)', () => {
+    expect(() => checkAlertWiring(bicep)).not.toThrow();
+    expect(bicep).toContain(PINNED_REPLACE);
+    const api = `api: 'ContainerAppName == "\${apiAppName}"'`;
+    expect(bicep).toContain(api);
+    for (const [name, changed] of [
+      ['a source that matches every app', bicep.replace(api, `api: 'ContainerAppName != ""'`)],
+      [
+        'a source with an or',
+        bicep.replace(api, `api: 'ContainerAppName == "\${apiAppName}" or true'`),
+      ],
+      [
+        'another replace()',
+        bicep.replace(PINNED_REPLACE, `${PINNED_REPLACE}\n x: replace('a', 'b', 'c')`),
+      ],
+      [
+        'a placeholder filled with another value',
+        bicep.replace("'__P95_MS__', string(apiResponseTimeMs)", "'__P95_MS__', 'Log'"),
+      ],
+      ['a rule naming no listed source', bicep.replace("source: 'worker'", "source: 'other'")],
+    ] as const) {
+      expect(changed, name).not.toBe(bicep);
+      expect(() => parseAlerts(changed), name).toThrow(/alerts\.bicep/);
+    }
   });
 
   it('matches a text in any case, as KQL contains does (Q740)', () => {
