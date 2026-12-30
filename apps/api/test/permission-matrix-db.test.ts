@@ -698,7 +698,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       await q(`UPDATE core.project SET retired_at = now() WHERE id = $1`, R);
     });
 
-    it.each([
+    const RETIRED_GETS = [
       'GET /projects/:projectId',
       'GET /projects/:projectId/modules',
       'GET /projects/:projectId/overview',
@@ -710,17 +710,29 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       'GET /projects/:projectId/buildings',
       'GET /projects/:projectId/models',
       'GET /projects/:projectId/zones',
-    ])('%s of a retired project is 404 for every role, even one granted it', async (key) => {
-      const url = `/v1${key.slice(4).replace(':projectId', R)}`;
-      const wrong: string[] = [];
-      for (const u of ra.all()) {
-        const res = await call({ method: 'GET', url }, u);
-        const outcome = expectedOutcome(handlerOf(key).policy, u, ROUTE_SPECS[key]);
-        const want = outcome.kind === 'allowed' ? 404 : outcome.status;
-        if (res.statusCode !== want) wrong.push(`${u.key}: ${res.statusCode}, expected ${want}`);
-      }
-      expect(wrong).toEqual([]);
+    ];
+
+    it('P2-26: the list below holds every GET of a project, so a new one is tested for a retired project too', () => {
+      const projectGets = Object.keys(ROUTE_SPECS).filter((k) =>
+        /^GET \/projects\/:projectId(\/[a-z/-]+)?$/.test(k),
+      );
+      expect([...projectGets].sort()).toEqual([...RETIRED_GETS].sort());
     });
+
+    it.each(RETIRED_GETS)(
+      '%s of a retired project is 404 for every role, even one granted it',
+      async (key) => {
+        const url = `/v1${key.slice(4).replace(':projectId', R)}`;
+        const wrong: string[] = [];
+        for (const u of ra.all()) {
+          const res = await call({ method: 'GET', url }, u);
+          const outcome = expectedOutcome(handlerOf(key).policy, u, ROUTE_SPECS[key]);
+          const want = outcome.kind === 'allowed' ? 404 : outcome.status;
+          if (res.statusCode !== want) wrong.push(`${u.key}: ${res.statusCode}, expected ${want}`);
+        }
+        expect(wrong).toEqual([]);
+      },
+    );
 
     /**
      * [route, which asset, URL suffix, does an all-projects admin see it]. docs/10: the device card and the asset

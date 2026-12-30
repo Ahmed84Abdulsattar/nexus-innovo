@@ -30,6 +30,23 @@ const ALL = Array.from({ length: 10 }, (_, i) => sample(i + 1));
 const SOME_ID = '99999999-0033-4000-8000-000000000001';
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'] as const;
 
+/**
+ * Every read under a project; every role holds its key (docs/08 section 3). P2-26: the equipment list and the site
+ * layout reads of phase 2 were added, and a test fails when a new GET under a project is not listed here.
+ */
+const PAGE_READS = [
+  'modules',
+  'overview',
+  'equipment',
+  'equipment/summary',
+  'energy/summary',
+  'energy/assets',
+  'assets',
+  'buildings',
+  'models',
+  'zones',
+];
+
 describe.skipIf(testDatabaseAdminUrl === undefined)('open visibility (ADR 0024)', () => {
   let testDb: TestDatabase;
   let admin: pg.Client;
@@ -141,6 +158,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('open visibility (ADR 0024)'
       }
     });
 
+    it('P2-26: every GET under a project is in the list of page reads', () => {
+      const under = handlers
+        .filter((h) => METHODS[h.httpMethod] === 'GET')
+        .map((h) => /^(?:\/v1)?\/projects\/:projectId\/(.+)$/.exec(h.path)?.[1])
+        .filter((suffix): suffix is string => suffix !== undefined);
+      expect(under.length).toBeGreaterThan(0);
+      expect([...under].sort()).toEqual([...PAGE_READS].sort());
+    });
+
     it('every project page and its live reads open for every active caller', async () => {
       for (const p of active()) {
         for (const id of ALL) {
@@ -148,14 +174,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('open visibility (ADR 0024)'
           expect(res.statusCode, `${p.key} ${id}`).toBe(200);
           expect(res.json<{ id: string }>().id).toBe(id);
         }
-        for (const suffix of [
-          'modules',
-          'overview',
-          'equipment/summary',
-          'energy/summary',
-          'energy/assets',
-          'assets',
-        ]) {
+        for (const suffix of PAGE_READS) {
           const res = await get(`/v1/projects/${sample(7)}/${suffix}`, p);
           expect(res.statusCode, `${p.key} ${suffix}`).toBe(200);
         }
@@ -196,6 +215,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('open visibility (ADR 0024)'
       try {
         for (const p of active()) {
           expect((await get(`/v1/projects/${sample(9)}`, p)).statusCode, p.key).toBe(404);
+          // P2-26: every read of its page too, the site layout reads of phase 2 included.
+          for (const suffix of PAGE_READS) {
+            const res = await get(`/v1/projects/${sample(9)}/${suffix}`, p);
+            expect(res.statusCode, `${p.key} ${suffix}`).toBe(404);
+          }
           const ids = (await get('/v1/projects?limit=500', p))
             .json<{ items: { id: string }[] }>()
             .items.map((i) => i.id);

@@ -193,12 +193,18 @@ async function checkPage(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
-  const small = await page
-    .locator('main button:visible, main a:visible, main select:visible')
-    .evaluateAll((elements) =>
-      elements.filter((el) => el.getBoundingClientRect().height < 44).map((el) => el.outerHTML),
-    );
-  expect(small).toEqual([]);
+  // Every button, link and select in the main area is at least 44 px high. Asked again for a moment (as in
+  // e2e-nav/notifications.spec.ts): a button React takes away while it is measured is 0 px high (P2-26, Q741).
+  await expect(async () => {
+    const small = await page
+      .locator('main button:visible, main a:visible, main select:visible')
+      .evaluateAll((elements) =>
+        elements
+          .map((el) => ({ text: el.textContent?.trim(), h: el.getBoundingClientRect().height }))
+          .filter((e) => e.h < 44),
+      );
+    expect(small).toEqual([]);
+  }).toPass({ timeout: 5000 });
   const axe = await new AxeBuilder({ page }).include('main').analyze();
   expect(axe.violations.map((v) => v.id)).toEqual([]);
 }
@@ -236,6 +242,13 @@ for (const viewport of [
       await expect(page).toHaveURL(/\/notifications\?range=30d$/);
       await page.getByRole('combobox', { name: 'Time' }).selectOption('7d');
       await expect(page).toHaveURL(/\/notifications$/);
+      // The URL changes first; the page renders the default view a moment later (P2-26, Q741: the 44 px check of
+      // a 390 px run once measured "Clear filters" and the 30-day "Load more" while React took them away). Wait
+      // for that view: the box shows 7 days and, with every filter at its default, there is nothing to clear.
+      await expect(page.getByRole('combobox', { name: 'Time' })).toHaveValue('7d');
+      await expect(
+        page.getByRole('main').getByRole('button', { name: 'Clear filters' }),
+      ).toHaveCount(0);
       await expect(page.getByText('E2E nobody sees this')).toHaveCount(0);
       // A table row at 1440 px, a card at 390 px (the Category filter also lists the value, hidden in its menu).
       const item = (text: string) =>
