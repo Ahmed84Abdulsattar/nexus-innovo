@@ -1,0 +1,98 @@
+# Secret scan of the lockfiles (P2-SEC-b, Q790, Q792), with the same pinned gitleaks image as .gitleaks.toml:
+#   - the job `secrets` of .github/workflows/ci.yml reads, with this file, the history of the commit under test
+#     and the files of its tree, after the scans with .gitleaks.toml;
+#   - the job `secrets` of .github/workflows/weekly-scan.yml reads every branch and tag with it (Q788).
+#
+# Why a file of its own: .gitleaks.toml takes in gitleaks' own default config (`useDefault = true`), and that
+# config's global allow-list skips every pnpm-lock.yaml. So no rule ever reads a lockfile there, and its lockfile
+# allow-list does nothing. This file does NOT extend the default: no global allow-list, and only the four Nexus
+# rules, each limited to the files named pnpm-lock.yaml (`path`), at any depth, and four rules of its own for
+# registry credentials (at the end). A finding prints the file, the line and the rule, never the value, as with
+# .gitleaks.toml.
+#
+# infra/scripts/release-checks.test.mjs parses this file and compares the whole of it with its copy there
+# (GITLEAKS_LOCKFILE_CONFIG), as it does .gitleaks.toml, in the same plain form: no `#` behind a setting or inside
+# a list, no character codes. The first four rules are those of .gitleaks.toml; the test holds both to the same rules.
+title = "Nexus lockfile secret scan"
+
+[[rules]]
+id = "nexus-datoms-token"
+description = "A value is written next to the name of the DATOMS token"
+regex = '''(?i)datoms[\w.-]{0,20}(?:token|key|secret)["'`]?\s*[:=]\s*["'`]?([A-Za-z0-9+/_=.~:-]{16,})'''
+path = '''(?:^|/)pnpm-lock\.yaml$'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["datoms"]
+
+[[rules]]
+id = "nexus-bearer-token"
+description = "A token is written after the word Bearer"
+regex = '''(?i)\bbearer\s+([A-Za-z0-9+/_=.~-]{20,})'''
+path = '''(?:^|/)pnpm-lock\.yaml$'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["bearer"]
+
+[[rules]]
+id = "nexus-high-entropy-key"
+description = "A long random text that looks like a key"
+regex = '''(?:^|[^A-Za-z0-9+/_-])([A-Za-z0-9+_-]{32,})={0,2}(?:$|[^A-Za-z0-9+/_-])'''
+path = '''(?:^|/)pnpm-lock\.yaml$'''
+secretGroup = 1
+entropy = 4.5
+
+  # The lockfile allow-list of .gitleaks.toml (Q790), the same list: only a line that is
+  # `resolution: {integrity: sha512-<88 characters>}` and nothing else, in one of the two lockfiles. Another long
+  # text in a lockfile (a token in a tarball address) is a finding, and so is a lockfile of a third name.
+  [[rules.allowlists]]
+  description = "Package checksums of the two lockfiles (the product and the model bench): the whole integrity line"
+  condition = "AND"
+  paths = [
+    '''^pnpm-lock\.yaml$''',
+    '''^tools/model-bench/pnpm-lock\.yaml$''',
+  ]
+  regexTarget = "line"
+  regexes = ['''^\s+resolution: \{integrity: sha512-[A-Za-z0-9+/]{86}==\}\s*$''']
+
+[[rules]]
+id = "nexus-database-url-password"
+description = "A database address holds a password"
+regex = '''(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?)://[^\s:@/"'`]+:([^\s@/"'`$<{]{3,})@'''
+path = '''(?:^|/)pnpm-lock\.yaml$'''
+secretGroup = 1
+keywords = ["postgres", "mysql", "mongodb", "redis", "amqp"]
+
+# Lockfile-only rules (P2-SEC-b review nit 2): the forms a registry credential takes when it leaks into a resolved
+# address or a copied .npmrc line. They are not in .gitleaks.toml, whose default config has its own rules for
+# them; the test pins them as a list of their own (LOCKFILE_ONLY_RULES).
+[[rules]]
+id = "nexus-lockfile-aws-access-key"
+description = "An AWS access key id in a lockfile"
+regex = '''\b(AKIA[0-9A-Z]{16})\b'''
+path = '''(?:^|/)pnpm-lock\.yaml$'''
+secretGroup = 1
+keywords = ["akia"]
+
+[[rules]]
+id = "nexus-lockfile-aws-signature"
+description = "A signed AWS address (X-Amz-Signature) in a lockfile"
+regex = '''X-Amz-Signature=([0-9a-f]{64})'''
+path = '''(?:^|/)pnpm-lock\.yaml$'''
+secretGroup = 1
+keywords = ["x-amz-signature"]
+
+[[rules]]
+id = "nexus-lockfile-npm-token"
+description = "An npm access token in a lockfile"
+regex = '''\b(npm_[A-Za-z0-9]{36})\b'''
+path = '''(?:^|/)pnpm-lock\.yaml$'''
+secretGroup = 1
+keywords = ["npm_"]
+
+[[rules]]
+id = "nexus-lockfile-auth-token"
+description = "An _authToken setting with a value in a lockfile"
+regex = '''(?i)_authToken["']?[ \t]*[=:][ \t]*["']?([^\s"'}]{8,})'''
+path = '''(?:^|/)pnpm-lock\.yaml$'''
+secretGroup = 1
+keywords = ["_authtoken"]

@@ -22,7 +22,15 @@ import {
   LogClientTimingsSink,
   metricLine,
 } from '../src/modules/client-timings/client-timings.sink.js';
-import { alertHits, blankStrings, parseAlerts, readAlertsBicep } from './helpers/alert-texts.js';
+import {
+  alertHits,
+  blankStrings,
+  parseAlerts,
+  readAlertsBicep,
+  checkAlertWiring,
+  PINNED_REPLACE,
+  STAGE_SHAPES,
+} from './helpers/alert-texts.js';
 
 /**
  * P2-36a review L3: the cap of the whole process on the timing lines. The per-user limit (10 calls of 20 marks a
@@ -172,6 +180,7 @@ describe('the texts and patterns of the log alerts (alerts.bicep)', () => {
       ...blankStrings(q).matchAll(/extract\(\s*@(["'])_*\1\s*,\s*\d+\s*,\s*Log\s*\)/g),
     ]);
     expect(extracts.length).toBeGreaterThan(0);
+    expect(alerts.extracts).toBe(extracts.length);
     expect(alerts.operators.length + extracts.length).toBe(tokens.length);
     expect([...new Set(alerts.operators)].sort()).toEqual(['contains', 'matches']);
     const containsCount = alerts.operators.filter((o) => o === 'contains').length;
@@ -180,6 +189,27 @@ describe('the texts and patterns of the log alerts (alerts.bicep)', () => {
     expect(alerts.texts.length - containsCount).toBeGreaterThan(0);
     // The comments of the file are not queries: "Log Analytics" and "Log rules" are not read.
     expect([...bicep.matchAll(/\bLog\b/g)].length).toBeGreaterThan(tokens.length);
+  });
+
+  it('allows exactly the stage shapes alerts.bicep uses today, each one used (L1-bis)', () => {
+    // The list of the shapes: a new one is added to STAGE_SHAPES and here in the same change, never by itself.
+    expect(Object.keys(STAGE_SHAPES).sort()).toEqual(
+      [
+        'source table', // ContainerAppConsoleLogs, the first stage only
+        'source placeholder', // where __SOURCE__ (the container app, set by the Bicep)
+        'where Log contains', // where Log contains "…" (or|and Log contains "…")*
+        'where Log matches regex', // where Log matches regex @"…"
+        'extend extract', // extend X = extract(@"…", N, Log), Y = tolong(extract(…)), after a search
+        'extend case', // extend Problem = case(Log contains "…", "…", …, "")
+        'where in', // where Code in ("…", …)
+        'where isnotempty', // where isnotempty(Problem)
+        'where compare', // where DurationMs > 30000, where Requests >= 20 and P95Ms > __P95_MS__
+        'summarize', // summarize Hits = count() (by X)
+      ].sort(),
+    );
+    // Every shape is used by a rule, and every query starts at the table.
+    expect([...new Set(alerts.stages.flat())].sort()).toEqual(Object.keys(STAGE_SHAPES).sort());
+    for (const stages of alerts.stages) expect(stages[0]).toBe('source table');
   });
 
   it.each([
@@ -201,36 +231,127 @@ describe('the texts and patterns of the log alerts (alerts.bicep)', () => {
     ['a * column', `| where * contains "x"`],
     ['an extract before any search', `| extend C = extract(@"(x)", 1, Log)`],
     ['an extract not verbatim', `| where Log contains "a"\n| extend C = extract("(x)", 1, Log)`],
+    // L1-bis of the P2-26 re-check: the forms of the review, and other stages.
+    ['a Log_ column', `| where Log_s contains "x"`],
+    ["['Log']", `| where ['Log'] contains "x"`],
+    ['["Log"]', `| where ["Log"] contains "x"`],
+    ['column_ifexists("Log", …)', `| where column_ifexists("Log", "") contains "x"`],
+    ['pack_all', `| where tostring(pack_all()) contains "x"`],
+    ['* with has', `| where * has "x"`],
+    ['* with ==', `| where * == "x"`],
+    [
+      'an extract inside where … or …',
+      `| where Log contains "a" or extract(@"(x)", 1, Log) == "y"`,
+    ],
+    [
+      'an extract after a case only',
+      `| extend P = case(Log contains "a", "a", "")\n| extend C = extract(@"(x)", 1, Log)`,
+    ],
+    ['project', `| project Log`],
+    ['extend L = Log', `| extend L = Log`],
+    ['take', `| take 10`],
+    ['parse', `| parse Log with * "x" Rest`],
+    ['an empty stage', `| where Log contains "a" |`],
   ])('refuses %s', (_name, line) => {
     const rule = `query: '''\nContainerAppConsoleLogs\n${line}\n| summarize Hits = count()\n'''`;
-    expect(() => parseAlerts(rule)).toThrow(/alerts\.bicep/);
+    expect(() => parseAlerts(rule, { wiring: false })).toThrow(/alerts\.bicep/);
   });
 
   it('reads a verbatim pattern with its "" escape as one " (Nit-2), and skips comment lines', () => {
     const rule = [
       "query: '''",
-      '// Log has "not a query"',
-      '| where Log matches regex @"say ""hi"" \\d+" or Log contains \'"leader":"true"\'',
+      'ContainerAppConsoleLogs',
+      '// | where Log has "not a query"',
+      '| where Log matches regex @"say ""hi"" \\d+"',
+      '| where Log contains \'"leader":"true"\'',
+      '| summarize Hits = count()',
       "'''",
     ].join('\n');
-    const parsed = parseAlerts(rule);
+    const parsed = parseAlerts(rule, { wiring: false });
     expect(parsed.operators).toEqual(['matches', 'contains']);
     expect(parsed.patterns.map(String)).toEqual([String(/say "hi" \d+/)]);
     expect(parsed.texts).toEqual(['"leader":"true"']);
     expect(alertHits(parsed, 'they say "hi" 42')).toEqual([String(/say "hi" \d+/)]);
   });
 
-  it('takes an extract after a search, and reads no Log inside a text (L1)', () => {
+  it('takes an extract after a search, the values of an in as texts, and reads no Log inside a text (L1)', () => {
     const rule = [
       "query: '''",
+      'ContainerAppConsoleLogs',
       '| where Log contains "Log in failed"',
       `| extend Code = extract(@'"code":"([a-z_]+)"', 1, Log)`,
+      '| where Code in ("a_b", "c_d")',
+      '| summarize Hits = count() by Code',
       "'''",
     ].join('\n');
-    const parsed = parseAlerts(rule);
+    const parsed = parseAlerts(rule, { wiring: false });
     expect(parsed.operators).toEqual(['contains']);
-    expect(parsed.texts).toEqual(['Log in failed']);
+    expect(parsed.texts).toEqual(['Log in failed', 'a_b', 'c_d']);
+    expect(parsed.stages).toEqual([
+      ['source table', 'where Log contains', 'extend extract', 'where in', 'summarize'],
+    ]);
     expect(blankStrings(`x "a b" @"c ""d" 'e\\'f'`)).toBe(`x "___" @"_____" '____'`);
+    // A query that does not start at the table is refused.
+    expect(() =>
+      parseAlerts(`query: '''\n| where Log contains "x"\n'''`, { wiring: false }),
+    ).toThrow(/alerts\.bicep/);
+  });
+
+  // Low 1 of the P2-26-b re-check: every query chooses its lines by a text of Log, and the Bicep fills only the two
+  // placeholders, with a source that is one app or job.
+  it.each([
+    ['a query with no search of Log', '| where __SOURCE__\n| summarize Hits = count()'],
+    [
+      'a case whose default is not empty',
+      '| extend P = case(Log contains "a", "a", "other")\n| where isnotempty(P)\n| summarize Hits = count()',
+    ],
+    [
+      'a case with no isnotempty',
+      '| extend P = case(Log contains "a", "a", "")\n| summarize Hits = count()',
+    ],
+    [
+      'an isnotempty of another column',
+      '| extend P = case(Log contains "a", "a", "")\n| where isnotempty(Q)\n| summarize Hits = count()',
+    ],
+    [
+      'a placeholder the Bicep does not fill',
+      '| where Log contains "a"\n| where X > __OTHER__\n| summarize Hits = count()',
+    ],
+  ])('refuses %s (Low 1)', (_name, body) => {
+    expect(() =>
+      parseAlerts(`query: '''\nContainerAppConsoleLogs\n${body}\n'''`, { wiring: false }),
+    ).toThrow(/alerts\.bicep/);
+  });
+
+  it('takes a case with an empty default and its not-empty filter as the search of a query (Low 1)', () => {
+    const rule = `query: '''\nContainerAppConsoleLogs\n| extend P = case(Log contains "a", "a", "")\n| where isnotempty(P)\n| summarize Hits = count() by P\n'''`;
+    expect(parseAlerts(rule, { wiring: false }).texts).toEqual(['a']);
+  });
+
+  it('pins how alerts.bicep fills its queries: one app or job per source, and the one replace() (Low 1)', () => {
+    expect(() => checkAlertWiring(bicep)).not.toThrow();
+    expect(bicep).toContain(PINNED_REPLACE);
+    const api = `api: 'ContainerAppName == "\${apiAppName}"'`;
+    expect(bicep).toContain(api);
+    for (const [name, changed] of [
+      ['a source that matches every app', bicep.replace(api, `api: 'ContainerAppName != ""'`)],
+      [
+        'a source with an or',
+        bicep.replace(api, `api: 'ContainerAppName == "\${apiAppName}" or true'`),
+      ],
+      [
+        'another replace()',
+        bicep.replace(PINNED_REPLACE, `${PINNED_REPLACE}\n x: replace('a', 'b', 'c')`),
+      ],
+      [
+        'a placeholder filled with another value',
+        bicep.replace("'__P95_MS__', string(apiResponseTimeMs)", "'__P95_MS__', 'Log'"),
+      ],
+      ['a rule naming no listed source', bicep.replace("source: 'worker'", "source: 'other'")],
+    ] as const) {
+      expect(changed, name).not.toBe(bicep);
+      expect(() => parseAlerts(changed), name).toThrow(/alerts\.bicep/);
+    }
   });
 
   it('matches a text in any case, as KQL contains does (Q740)', () => {
