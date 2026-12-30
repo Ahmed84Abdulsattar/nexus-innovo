@@ -497,7 +497,13 @@ CREATE TABLE core.building (
   -- The source and the kind are NULL exactly when the footprint is NULL.
   CONSTRAINT building_footprint_source_pair_chk CHECK ((footprint IS NULL) = (footprint_source IS NULL)),
   CONSTRAINT building_footprint_kind_pair_chk CHECK ((footprint IS NULL) = (footprint_kind IS NULL)),
-  CONSTRAINT building_footprint_missing_chk CHECK (footprint IS NULL OR footprint_missing_reason IS NULL)
+  CONSTRAINT building_footprint_missing_chk CHECK (footprint IS NULL OR footprint_missing_reason IS NULL),
+  -- One unit from one version (migration 0037, P2-48b): the time and the version are set together, and an outline or
+  -- a reason exactly when they are. The worker's shape fill writes the whole unit in one statement.
+  CONSTRAINT building_shape_unit_chk CHECK (
+    (shape_updated_at IS NULL) = (shape_source_version_id IS NULL)
+    AND (footprint IS NOT NULL OR footprint_missing_reason IS NOT NULL) = (shape_source_version_id IS NOT NULL)
+  )
 );
 CREATE UNIQUE INDEX building_live_name_uq ON core.building (project_id, name)
   WHERE retired_at IS NULL AND source_system IS DISTINCT FROM 'bim';

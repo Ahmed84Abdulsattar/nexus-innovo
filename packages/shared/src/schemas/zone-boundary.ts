@@ -163,11 +163,17 @@ function crossesItself(ring: ZoneRing): boolean {
   return false;
 }
 
-function ringOf(value: unknown, outer: boolean, count: { points: number }): ZoneRing {
+/** The points counted so far, and the most the geometry may have. */
+interface PointCount {
+  points: number;
+  readonly max: number;
+}
+
+function ringOf(value: unknown, outer: boolean, count: PointCount): ZoneRing {
   if (!Array.isArray(value)) throw new Refused('bad_coordinates');
   count.points += value.length;
   // Counted before the positions are read, so a huge ring costs nothing.
-  if (count.points > ZONE_BOUNDARY_MAX_POINTS) throw new Refused('too_many_points');
+  if (count.points > count.max) throw new Refused('too_many_points');
   if (value.length < 4) throw new Refused('ring_too_short');
   // After the cut to 7 decimals, points less than about a centimetre apart (a curved wall) can be the same
   // position twice in a row. The second one adds nothing to the shape and is dropped.
@@ -333,7 +339,7 @@ function polygonsOverlap(a: ZoneRing[], b: ZoneRing[]): boolean {
   return reaches(a, b) || reaches(b, a);
 }
 
-function polygonOf(value: unknown, count: { points: number }): ZoneRing[] {
+function polygonOf(value: unknown, count: PointCount): ZoneRing[] {
   if (!Array.isArray(value) || value.length === 0) throw new Refused('bad_coordinates');
   if (value.length > FOOTPRINT_MAX_HOLES + 1) throw new Refused('too_many_parts');
   const rings = value.map((ring, index) => ringOf(ring, index === 0, count));
@@ -353,11 +359,31 @@ function polygonOf(value: unknown, count: { points: number }): ZoneRing[] {
   return rings;
 }
 
+/** The limits of one check: the most positions (over all rings, as given) and the most bytes as stored text. */
+export interface PolygonGeometryLimits {
+  maxPoints: number;
+  maxBytes: number;
+}
+
 /**
  * The boundary to store, or the reason there is none. `value` is what a source gave: anything.
  * The numbers must already be WGS 84 longitude and latitude: this does not convert coordinates.
  */
 export function cleanZoneBoundary(value: unknown): ZoneBoundaryResult {
+  return cleanPolygonGeometry(value, {
+    maxPoints: ZONE_BOUNDARY_MAX_POINTS,
+    maxBytes: ZONE_BOUNDARY_MAX_BYTES,
+  });
+}
+
+/**
+ * THE GEOMETRY CHECKS, shared by a zone's boundary (`cleanZoneBoundary`) and a building's outline
+ * (`cleanBuildingFootprint`, P2-48b): the rules above, with the limits of the caller. Pure.
+ */
+export function cleanPolygonGeometry(
+  value: unknown,
+  limits: PolygonGeometryLimits,
+): ZoneBoundaryResult {
   try {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
       throw new Refused('not_an_object');
@@ -366,7 +392,7 @@ export function cleanZoneBoundary(value: unknown): ZoneBoundaryResult {
     if (!(ZONE_BOUNDARY_TYPES as readonly unknown[]).includes(type))
       throw new Refused('not_a_polygon');
     if (Object.keys(rest).length > 0) throw new Refused('other_member');
-    const count = { points: 0 };
+    const count: PointCount = { points: 0, max: limits.maxPoints };
     let boundary: CleanZoneBoundary;
     if (type === 'Polygon') {
       boundary = { type: 'Polygon', coordinates: polygonOf(coordinates, count) };
@@ -387,12 +413,19 @@ export function cleanZoneBoundary(value: unknown): ZoneBoundaryResult {
         }
       }
     }
-    // As PostgreSQL writes jsonb as text (a space after each comma and colon), which is what the CHECK measures.
-    const stored = JSON.stringify(boundary).replace(/,/g, ', ').replace(/:/g, ': ');
-    if (stored.length > ZONE_BOUNDARY_MAX_BYTES) throw new Refused('too_large');
+    if (storedTextLength(boundary) > limits.maxBytes) throw new Refused('too_large');
     return { ok: true, boundary };
   } catch (error) {
     if (error instanceof Refused) return { ok: false, reason: error.reason };
     throw error;
   }
+}
+
+/**
+ * The length of a geometry as PostgreSQL writes jsonb as text (a space after each comma and colon), which is what
+ * the CHECKs of the database measure (`zone_boundary_chk`, `building_footprint_chk`). Numbers and the two member
+ * names only, so every character is one byte.
+ */
+export function storedTextLength(geometry: CleanZoneBoundary): number {
+  return JSON.stringify(geometry).replace(/,/g, ', ').replace(/:/g, ': ').length;
 }

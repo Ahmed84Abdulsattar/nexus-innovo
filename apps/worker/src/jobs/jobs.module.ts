@@ -96,6 +96,8 @@ const connectorLogger = new Logger('DatomsClient');
     // job does not register and nothing calls outside. Wiring it is replacing this provider with the connector's
     // factory (connector and request budget); the steps of P2-50 and P2-39 are given with BIM_SOURCE_SYNC_STEPS.
     // P2-51's zones step, once a room reader exists, goes LAST in afterVersions: withZoneStep(afterVersions, zones).
+    // P2-48b's shape fill, once a shape reader exists (Q678, Q681), goes right after model-sync:
+    // withShapeStep(afterVersions, new BimShapeFillStep({ reader, maxDistanceM: config.spatialMaxShapeDistanceM })).
     { provide: MODEL_SOURCE, useValue: null },
     BimSourceSyncJob,
   ],
