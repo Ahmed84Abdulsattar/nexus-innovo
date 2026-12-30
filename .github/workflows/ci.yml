@@ -66,6 +66,10 @@ jobs:
       # The safety rules of the mock (ports, developer machine only) take about a second, so they always run.
       - name: Phase 2 mock API rules (unit tests)
         run: pnpm mock:api:test
+      # P2-24: the safety rules of the laptop demo (the database name guard, the refusal of real secrets and of a
+      # live switch, the allow-list of .env.demo, the ports, the environment of each child). About a second.
+      - name: Laptop demo rules (unit tests)
+        run: pnpm demo:test
       # The lint and the smoke take about a minute. They are skipped only when the very same inputs have
       # already passed both: the proposal, the mock scripts, the dependencies, the Node version and this file.
       # The proof is an empty marker in the Actions cache whose key is the hash of those inputs.
@@ -265,6 +269,68 @@ jobs:
         with:
           path: ${{ runner.temp }}/perf-check-passed
           key: ${{ steps.perf_checked.outputs.cache-primary-key }}
+
+  # P2-24: the laptop demo, end to end, as the runbook (docs/runbooks/laptop-demo.md) runs it on the demo laptop:
+  # `pnpm demo:start` builds the packages, creates nexus_demo on this throw-away PostgreSQL, migrates and seeds it,
+  # loads the synthetic phase 2 content through the worker's own steps (ADR 0026, Q750), and starts the API (dev
+  # sign-in), the worker (DATOMS fixtures) and the web app on the demo ports; `pnpm demo:check` asks them (health,
+  # sign-in, portfolio, a project, the site layout, integration health); `pnpm demo:stop` stops what start started.
+  # No secret: the job has none, and demo:start refuses to run with one. The logs are kept when a step fails.
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The same throw-away PostgreSQL as the other jobs, trusting every connection (it lives for one job only), so
+    # the demo's addresses hold no password, as on the laptop.
+    services:
+      postgres:
+        image: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # The administrator login of this container (on the laptop it is `nexus`, the default).
+      DEMO_PG_ADMIN_USER: postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: pnpm demo:start
+        run: pnpm demo:start
+      - name: pnpm demo:check
+        run: pnpm demo:check
+      # A second start must refuse while the demo runs (the state file), and leave the running demo alone.
+      - name: A second demo:start is refused
+        run: |
+          if pnpm demo:start --skip-build; then echo "a second start was not refused"; exit 1; fi
+          pnpm demo:check
+      - name: pnpm demo:stop
+        if: always()
+        run: pnpm demo:stop
+      - name: Nothing of the demo is left running
+        run: |
+          if [ -e .demo/state.json ]; then echo ".demo/state.json is still there"; exit 1; fi
+          if pgrep -f 'nexus-demo-' > /dev/null; then pgrep -af 'nexus-demo-'; exit 1; fi
+      - name: Keep the demo logs
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: demo-logs
+          path: .demo/logs/
+          if-no-files-found: ignore
+          retention-days: 7
 
   # S0-02: compile and lint the Bicep templates (main, roles) and the dev parameter file. No Azure login, nothing is
   # deployed (deploys are S0-03 / S7-05). Linter levels: infra/bicepconfig.json. Build output goes to

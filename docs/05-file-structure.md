@@ -59,6 +59,11 @@ nexus/
 ├── scripts/                          # repo tools, not app code
 │   ├── gen-backlog.py                # regenerates docs/source/backlog.md from the sprint sheet
 │   ├── pg-local.ps1                  # start/stop a portable PostgreSQL 16 on Windows (no Docker, no admin)
+│   ├── demo/                         # P2-24: the laptop demo (docs/runbooks/laptop-demo.md). Node scripts, the same in PowerShell and Git Bash
+│   │   ├── start.mjs, stop.mjs       # pnpm demo:start | demo:stop: nexus_demo, the API (dev sign-in), the worker (fixtures) and the web app on 3710 / 5710
+│   │   ├── check.mjs, reset.mjs      # pnpm demo:check (PASS/FAIL list of the running demo) | demo:reset (drops and remakes nexus_demo only)
+│   │   ├── lib.mjs                   # every safety rule: the database name guard, the secret refusals, .env.demo's allow-list, ports, child environments
+│   │   └── lib.test.mjs              # pnpm demo:test (node --test, CI)
 │   └── mock-api/                     # P2-34: the phase 2 mock API for the frontend (Stoplight Prism). A developer tool only:
 │       │                             # never started by pnpm dev, dev:local, a demo script, an image or a deployment (docs/11)
 │       ├── start.mjs                 # pnpm mock:api: serves docs/proposals/phase2/openapi-phase2.yaml on 127.0.0.1:4010
@@ -227,6 +232,9 @@ nexus/
 │   │
 │   └── worker/                       # NestJS standalone: the ONLY process that calls DATOMS
 │       ├── Dockerfile                # image for Container Apps (non-root, exactly 1 replica)
+│       ├── test/demo/                # P2-24 (Q750): synthetic-demo-content.ts, the laptop demo's made-up phase 2 content as ONE run of
+│       │                             #   runBimSourceSync with the production steps and the test kit's tree and readers; seed-demo.ts, its
+│       │                             #   entry point (pnpm demo:start | demo:reset, nexus_demo only). A test folder: never in an image or an app
 │       └── src/
 │           ├── main.ts
 │           ├── worker.module.ts

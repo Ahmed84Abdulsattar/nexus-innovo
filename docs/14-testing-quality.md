@@ -182,6 +182,12 @@ To change the scan on purpose, change the file and its copy in the test together
 - **The web action:** `apps/api/test/qa-d21-06j-sentences-db.test.ts` checks each sentence of the confirm against the real API and worker, so change it together with `RetireSite.tsx`. `apps/web/test/qa-d21-06j-web.test.tsx` and `apps/web/e2e-api/qa-d21-06j-web.spec.ts` cover the wrong site, two tabs, a lost answer, hostile names and phones. The browser spec also checks the shared `ConfirmDialog` on phones (390 x 664, 360 x 640): what is in view when it opens, the reason field above the button row, and the focus after a refusal (Q331).
 - **Times of the site list:** `NEXUS_MEASURE=1` runs `apps/api/test/qa-d21-06j-measure-db.test.ts` (500 and 5,000 sites, 20,000 assets, 90 days of runs). On 2026-12-17 the largest p95 was 58 ms, on a laptop 65 to 87% busy.
 
+## Laptop demo (P2-24)
+- **`pnpm demo:test`** (`scripts/demo/lib.test.mjs`, `node --test`, a step of the `ci` job, about a second): the database name guard (only `nexus_demo` or `nexus_demo_<suffix>`, never `nexus` or `nexus_preview`), the refusal of every real secret and live switch by name and never by value, the allow-list of `.env.demo`, the reserved ports, and that each child process gets only the environment the scripts chose.
+- **`apps/api/test/p2-24-demo-content-db.test.ts`** (the api part of `test`): the demo's synthetic content (Q750, Q757) as one run of the worker's own `bim-source-sync` on a throwaway database, then the read routes (buildings, levels, plans, models, zones, the site layout tab, integration health) answer from what the worker wrote; a second run changes nothing.
+- **The CI job `demo`** (about 4 minutes): `pnpm demo:start` on the job's throw-away PostgreSQL, `pnpm demo:check`, a second `demo:start` refused while one runs, `pnpm demo:stop`, and nothing of the demo left running. The logs are kept as the artifact `demo-logs` when it fails.
+- On the demo laptop itself: `pnpm demo:check` after every start (`docs/runbooks/laptop-demo.md` section 6).
+
 ## Fixtures and fake data
 - `packages/datoms-client/fixtures/` holds real recorded responses, cleaned of tokens and headers.
 - `packages/testing` has generators to scale fixtures to N sites / M assets with realistic timing (1 packet per minute, some offline, some status changes).
