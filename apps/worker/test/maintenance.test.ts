@@ -320,26 +320,47 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
                 has_function_privilege('nexus_worker', 'core.analyze_event_parents()', 'EXECUTE') AS x`,
       );
       expect(owner.rows[0]).toEqual({ worker_owns: false, read_priv: false, x: true });
+      // Rows in both parents, in this month's partitions (the migrations create them from the current month), so a
+      // skipped ANALYZE of either (for example after a restore that changed an owner: PostgreSQL only logs a WARNING
+      // and goes on) leaves that parent without inherited statistics and fails here.
       await admin.query(
         `INSERT INTO events.event (occurred_at, source_system, external_id, category, title)
-         SELECT now() - g * interval '1 hour', 'q734', 'q734-' || g, 'fault', '' FROM generate_series(1, 20) g`,
+         SELECT date_trunc('month', now()) + g * interval '1 minute', 'q734', 'q734-' || g, 'fault', ''
+           FROM generate_series(1, 20) g`,
       );
-      const parentStats = async () =>
+      const reader = (
+        await admin.query<{ id: string }>(
+          `INSERT INTO access.app_user (entra_oid, tenant_id) VALUES (gen_random_uuid(), gen_random_uuid()) RETURNING id`,
+        )
+      ).rows[0]?.id;
+      await admin.query(
+        `INSERT INTO events.event_read (user_id, event_id, occurred_at)
+         SELECT $1::uuid, e.id, e.occurred_at FROM events.event e WHERE e.source_system = 'q734'`,
+        [reader],
+      );
+      const parentStats = async (table: 'event' | 'event_read') =>
         (
           await admin.query<{ n: number }>(
             `SELECT count(*)::int AS n FROM pg_stats
-              WHERE schemaname = 'events' AND tablename = 'event' AND inherited`,
+              WHERE schemaname = 'events' AND tablename = $1 AND inherited`,
+            [table],
           )
         ).rows[0]?.n ?? 0;
       await admin.query(
-        `DELETE FROM pg_statistic WHERE starelid = 'events.event'::regclass AND stainherit`,
+        `DELETE FROM pg_statistic
+          WHERE starelid IN ('events.event'::regclass, 'events.event_read'::regclass) AND stainherit`,
       );
-      expect(await parentStats()).toBe(0);
+      expect(await parentStats('event')).toBe(0);
+      expect(await parentStats('event_read')).toBe(0);
       const { details } = await runMaintenance({ db });
       expect(details.analyzed).toEqual(['events.event', 'events.event_read']);
+      expect(details.analyzeMs).toEqual(expect.any(Number));
       expect(details.warnings).toEqual([]);
-      expect(await parentStats()).toBeGreaterThan(0);
+      expect(await parentStats('event')).toBeGreaterThan(0);
+      expect(await parentStats('event_read')).toBeGreaterThan(0);
       expect(syncRunDetailsSchema.safeParse(details).success).toBe(true);
+      await admin.query(`DELETE FROM events.event_read WHERE user_id = $1`, [reader]);
+      await admin.query(`DELETE FROM access.app_user WHERE id = $1`, [reader]);
       await admin.query(`DELETE FROM events.event WHERE source_system = 'q734'`);
     });
 
