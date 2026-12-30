@@ -223,6 +223,7 @@ describe('integration health without all projects: no site or link details (defe
     const repo: AdminIntegrationsRepository = {
       health: vi.fn().mockResolvedValue(shared),
       runs: vi.fn().mockResolvedValue({ items: [frozenRun], next: null }),
+      sources: vi.fn().mockResolvedValue([]),
     };
     const controller = new AdminIntegrationsController(repo);
     const query = { job: 'catalogue_sync', limit: 25 } as IntegrationRunsQuery;
