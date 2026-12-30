@@ -66,20 +66,32 @@ The same code measures both routes (`src/lib/runner.ts`):
 
 ## Route A needs an APS application
 
-**Use an APS application made for the bench, not the one of the product.** The bench asks for write scopes and
-uploads files; the product's application must never have done either. Delete the bench's application, or its secret,
-when the decision is made.
+**Two pairs of names (Q820, Q821).** The bench reads the product's application pair first, `AUTODESK_CLIENT_ID` and
+`AUTODESK_CLIENT_SECRET` (the names the worker and the API read, so the keys are set once), and the bench's own pair,
+`APS_CLIENT_ID` and `APS_CLIENT_SECRET`, otherwise. The two pairs are never mixed.
 
-`aps:prepare`, `aps:ifc-export`, `serve` and `bench` read `APS_CLIENT_ID` and `APS_CLIENT_SECRET` from the
-environment of the command, **once**, and delete every `APS_*` variable from their own environment at that moment.
-The browser of a run is started without them. They are never read from a file, printed, logged or written.
+- **Reads** (`serve`, `bench`, `spike:find`, `spike:measure`, `spike:page`) take either pair. A client of the
+  product's pair is read-only: it refuses any scope but `data:read`, `bucket:read`, `viewables:read` and a one-file
+  `data:read:<urn>` before anything is sent.
+- **Writes** (`aps:prepare`, `aps:ifc-export`, `spike:prepare`) take **the bench's own pair only**: they upload and
+  convert, and the product's application must never have done either. Use an APS application made for the bench for
+  them, and delete it, or its secret, when the decision is made.
+- The service account (the other three `AUTODESK_*` names of `docs/runbooks/activation-when-keys-arrive.md`, 1.1) is
+  read only by the Nexus connector's own sign-in client, in the spike's Forma route, with read scopes only.
+
+Every command reads them from the environment, **once**, and deletes every `APS_*` and `AUTODESK_*` variable from its
+own environment at that moment. The browser of a run is started without them. They are never read from a file,
+printed, logged or written.
 
 Set them in the terminal for one session (PowerShell). **Never type the secret as text on the command line:**
 PowerShell keeps every line you type in a plain-text history file. `Read-Host` asks for it and nothing is kept:
 
 ```powershell
-$env:APS_CLIENT_ID = Read-Host 'APS client id'
-$env:APS_CLIENT_SECRET = Read-Host 'APS client secret'
+$env:AUTODESK_CLIENT_ID = Read-Host 'APS client id'
+$env:AUTODESK_CLIENT_SECRET = Read-Host 'APS client secret'
+# or, for a command that writes, the bench's own application:
+$env:APS_CLIENT_ID = Read-Host 'bench APS client id'
+$env:APS_CLIENT_SECRET = Read-Host 'bench APS client secret'
 ```
 
 Close that terminal when you are done. While `serve` runs with the credentials set, anything on this machine that
@@ -87,6 +99,69 @@ can reach `localhost` can ask it for a `viewables:read` token: **stop `serve` wh
 
 `src/lib/aps.ts` is the only code in the repository that may ask Autodesk for a write scope or start a
 conversion (ADR 0025 decision 2, P2-41a). A conversion costs Autodesk tokens once the free tier is over.
+
+## Day one with the APS keys: the spike
+
+The spike P2-41a (and the read checks of P2-41b) is built in advance (P2-41a-PREP), so on the day it is a few
+commands. **Read-only on Innovo's models:** `spike:find`, `spike:measure` and `spike:page` send only GET requests and
+the token exchange (`src/spike/recorder.ts` refuses anything else before it is sent), and ask for read scopes only.
+Everything they write goes to `out/spike/` on this machine (git-ignored): a real Innovo model's findings are never
+committed and never uploaded. They read a model through the Nexus connector's own code
+(`packages/connectors/autodesk-forma`: the manifest, `AECModelData.json`, the `.svf` pack's `metadata.json`,
+`placeAutodeskBox`, the shape reader), on any URN.
+
+`<label>` names the files of one model (lower case, digits, dashes), for example `tower-a`. In order:
+
+| Step | Command (from the repository root)                                              | Time         | What it gives                                                                                                                                                                                                   |
+| ---- | ------------------------------------------------------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | `pnpm --dir tools/model-bench install` and `pnpm --dir tools/model-bench build` | 2 to 5 min   | The bench, its page and the spike's commands (`.cli-build/spike/`).                                                                                                                                             |
+| 1    | Set `AUTODESK_CLIENT_ID` and `AUTODESK_CLIENT_SECRET` (above, with `Read-Host`) | 1 min        | The application's pair. For the Forma route, also the service account's three names (1.1 of the activation runbook).                                                                                            |
+| 2    | `pnpm --dir tools/model-bench spike:find`                                       | under 1 min  | **The bucket route (the main one):** the buckets of the application (both regions), their objects (names, sizes) and the translation state of each. Nothing is picked.                                          |
+| 3    | `pnpm --dir tools/model-bench spike:find --label <label> [--pick <object key>]` | under 1 min  | Picks a model (default: the best translated one, an SVF output first, then a Revit file, then the largest) and another one for the token pass test, and writes `out/spike/<label>.target.json`. Prints the URN. |
+| 4    | `pnpm --dir tools/model-bench spike:measure --label <label>`                    | 1 to 3 min   | Everything without a viewer (below): `out/spike/<label>.json` and `.md`, and the raw files in `out/spike/<label>/raw/`.                                                                                         |
+| 5    | `pnpm --dir tools/model-bench spike:page --label <label>`                       | 15 to 30 min | A visible Chromium, viewer `7.*` then viewer `8.*` (the person does the checks of each, then presses "Save results").                                                                                           |
+| 6    | `pnpm --dir tools/model-bench spike:report --label <label>`                     | seconds      | `out/spike/<label>.report.md`: one verdict per item, ready to paste into Q681, Q761, Q762 and the acceptance of P2-41a.                                                                                         |
+
+**The Forma route (the second one), when the account is invited to a hub (1.3 of the activation runbook):**
+`spike:find --forma` lists the hubs and projects the account can see (names, regions, and the job number as the
+connector reads it today: Q600); `spike:find --project "<project name>" --label <label>` picks the newest Revit
+version of that project. Then steps 4 to 6 the same. With the service account set, its token reads (P2-41b: the
+invite works, the token choices on a Forma URN, `AECModelData.json` of a Forma URN, the time to the first picture).
+
+**The upload route, only if there is no translated model to read:** `spike:prepare <path to a .rvt> --label <label>`
+uploads a local Revit file to the spike's own bucket (Autodesk deletes it after 30 days), starts one translation
+(`--format svf`, the default: the shape reader needs its `.svf` pack) and waits for it (5 to 30 min), then steps 4 to 6. It takes the bench's own pair only (Q821). **Not a model of Innovo's:** a sample Ahmed provides, or Autodesk's
+public sample once Ahmed approves the download. Nothing downloads a file by itself: the path is a local one.
+
+A URN from elsewhere: `spike:measure --urn <urn> --label <label> [--region EMEA] [--other-urn <urn>]`.
+
+**What `spike:measure` checks** (each PASS, FAIL or UNKNOWN, with its evidence): Q432 (`AECModelData.json` of this
+URN), Q502 (its manifest role), Q505 (an SVF pack with `metadata.json`), S1 to S10 of `shape-transform.ts` (as far as
+the file goes: the world up vector, `refPointTransform`, `refPointLMV`, `angleToTrueNorth`, the box, the levels and
+their elevations, and `AECModelData.json` against `metadata.json`), P2-40 (what ties a 2D view to a level), Q501,
+Q506 (rooms, and whether any property could hold a boundary, by the metadata reads that start no job), Q527 (the
+requests of each read) and the browser token choices of ADR 0025 decision 7 (this model 200, another model refused,
+the source file's download address refused and never followed). S6: add `--location-unset` on a model whose Revit
+location was never set, and `--revit-default "<lon>,<lat>;…"` with the coordinates of Revit's own Location dialog
+(its `<Default>` and its UAE cities): the report lists them for `UNSET_POSITIONS_LL84`.
+
+**What the page checks** (`web/spike.html`): floor isolation by our level list through
+`Autodesk.AEC.LevelsExtension` (matched by guid, each floor's height against its elevation: S7, Q503), the flip to
+each sheet and plan view, S10(a) (each box corner less the viewer's global offset through the public `lmvToLonLat`,
+against `placeAutodeskBox`: within 1 m), S10(b) (our outline on ArcGIS's World Imagery tiles, a person's verdict), the
+time to the first picture (06 section 2.3), the viewer's own token refresh margin, the hosts it contacts and its
+WebSockets (with a Report-Only content security policy: Q438) and the requests of one opening (Q527). The viewer
+script comes from Autodesk at run time at the version in `src/spike/page-server.ts` (`VIEWER_VERSIONS`; `--pinned`
+and `--preview` change it for one run). The page's proxy allows one more host than the bake-off's, the tiles
+(`SPIKE_BASEMAP_HOST`); TV-8, the frontend's own ArcGIS SDK test, is not part of the bench.
+
+**What switches the shape reader on (Q764):** `AUTODESK_SHAPE_READER_ENABLED` is set to true only when the report
+gives PASS for every S item, S1 to S10, on a real georeferenced Innovo model (S1 to S3 and S10 rest on S10(a) with
+the pinned viewer and S10(b)), with the S6 signatures added to `UNSET_POSITIONS_LL84` first. Any FAIL changes
+`shape-transform.ts` (the report's "Suggested changes"), and the reader stays off.
+
+**What goes to the frontend:** the report's last line, a real dev URN and its region (the address of a model, not a
+secret: the token is served by the API), and the token choice that passed.
 
 ## Rules
 
@@ -110,7 +185,10 @@ src/lib/      samples (with licences), ifc-index (the floor list and the storey 
               proxy (the link of a run, and its byte count), link (the real link to Autodesk), pixels (what is
               on the screen), runner, stats, report
 src/cli/      one file per command
+src/spike/    the spike P2-41a: find, measure, findings, report, the page's server routes (cli/: its commands;
+              shared/: what the page and Node both use)
 web/          the bench page: main.ts (the shared controls), cut.ts (the floor cut rules of both routes),
-              route-a.ts (Autodesk viewer), route-b.ts (That Open Components and Fragments)
-test/         unit tests; fake-aps.ts is the fake Autodesk
+              route-a.ts (Autodesk viewer), route-b.ts (That Open Components and Fragments); spike.html and
+              src/spike/ (the spike page)
+test/         unit tests; fake-aps.ts is the fake Autodesk; spike/ runs the spike on the connector's own fake
 ```

@@ -5,8 +5,7 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "noEmit": true,
-    "types": ["vite/client"],
-    "paths": { "@nexus/connectors-core": ["./src/spike/nexus-core.ts"] }
+    "types": ["vite/client"]
   },
   "include": ["web/src"]
 }

@@ -46,7 +46,7 @@ import { open, stat } from 'node:fs/promises';
 export const APS_ENV = { clientId: 'APS_CLIENT_ID', clientSecret: 'APS_CLIENT_SECRET' } as const;
 
 /**
- * The application's names, the same as the worker's and the API's (`AUTODESK_ENV` of the connector), so the keys are
+ * The application's names, the same as the worker's and the API's (the connector's sign-in reads the same), so the keys are
  * set once (Q775, Q820). Read first. Only these two are read here; the service account's three are read by the
  * connector's sign-in client in the spike, never by this file.
  */
@@ -69,7 +69,7 @@ export const VIEWER_SCOPE = 'viewables:read';
 export const PREPARE_SCOPES = ['bucket:create', 'bucket:read', 'data:read', 'data:write'] as const;
 
 /**
- * The scopes a READ of the spike may have (`readJson`, and every token of `src/spike/`): the buckets and their
+ * The scopes a READ of the spike may have (every two-legged token of `src/spike/tokens.ts`): the buckets and their
  * objects, data, viewables, and the one-file form `data:read:<urn>` (ADR 0025 decision 7). Nothing that writes.
  */
 export const SPIKE_READ_SCOPE =
@@ -258,12 +258,38 @@ export function takeApsCredentials(
   }
 }
 
+/**
+ * THE CREDENTIALS OF A COMMAND THAT WRITES (`aps:prepare`, `aps:ifc-export`, `spike:prepare`): the bench's own pair
+ * (`APS_*`) ONLY. The product's application (`APP_ENV`) is read by the bench for READS (the spike: Innovo's buckets
+ * and Forma) and never gets a write scope: "the product's application must never have done either" (the README),
+ * and Nexus itself never gets `data:write` (ADR 0025). Deletes every `APS_*` and `AUTODESK_*` variable either way.
+ */
+export function takeWriteCredentials(
+  env: Record<string, string | undefined> = process.env,
+): ApsCredentials {
+  try {
+    if (credentialNames(env) === 'AUTODESK_*') {
+      throw new ApsError(
+        'configuration',
+        null,
+        `This command uploads or converts, so it takes ${APS_ENV.clientId} and ${APS_ENV.clientSecret} (an ` +
+          `application of the bench's own) only. ${APP_ENV.clientId} is the product's application: it only reads.`,
+      );
+    }
+    return readApsCredentials(env);
+  } finally {
+    dropSecrets(env);
+  }
+}
+
 /** The same without an error: `null` when the pair is not complete. The variables are deleted either way. */
 export function takeApsClient(
   env: Record<string, string | undefined> = process.env,
 ): ApsClient | null {
+  // The product's application only reads (`takeWriteCredentials`): its client is a read-only one.
+  const readOnly = credentialNames(env) === 'AUTODESK_*';
   try {
-    return new ApsClient(takeApsCredentials(env));
+    return new ApsClient(takeApsCredentials(env), { readOnly });
   } catch {
     return null;
   }
@@ -324,6 +350,11 @@ export interface ApsClientOptions {
   transferTimeoutMs?: number;
   /** The size of one part of an upload (default 20 MB; at least 5 MB at Autodesk, except the last). */
   partBytes?: number;
+  /**
+   * READ SCOPES ONLY (`SPIKE_READ_SCOPE`): a token with any other scope is refused before it is asked for. The spike
+   * makes its clients so, and every client of the product's application (`APP_ENV`) is one.
+   */
+  readOnly?: boolean;
 }
 
 export class ApsClient {
@@ -334,6 +365,7 @@ export class ApsClient {
   readonly #requestTimeoutMs: number;
   readonly #transferTimeoutMs: number;
   readonly #partBytes: number;
+  readonly #readOnly: boolean;
   #viewerToken: { token: ApsToken; expiresAt: number } | null = null;
   /** Tokens for the API calls of this process, by scope list. Never handed out. */
   readonly #apiTokens = new Map<string, ApsToken>();
@@ -346,6 +378,7 @@ export class ApsClient {
     this.#requestTimeoutMs = options.requestTimeoutMs ?? 60_000;
     this.#transferTimeoutMs = options.transferTimeoutMs ?? 15 * 60_000;
     this.#partBytes = options.partBytes ?? DEFAULT_PART_BYTES;
+    this.#readOnly = options.readOnly ?? false;
   }
 
   /** Nothing of this object is printed by `console.log`, `JSON.stringify` or an inspector. */
@@ -372,6 +405,9 @@ export class ApsClient {
 
   /** A two-legged token. The secret travels only in the Authorization header of this one request. */
   async token(scopes: readonly string[]): Promise<ApsToken> {
+    if (this.#readOnly && !scopes.every((scope) => SPIKE_READ_SCOPE.test(scope))) {
+      throw new ApsError('token', null, 'A read-only client asks for read scopes only.');
+    }
     const basic = Buffer.from(`${this.#clientId}:${this.#clientSecret}`).toString('base64');
     const response = await this.#send('token', `${this.#baseUrl}/authentication/v2/token`, {
       method: 'POST',
@@ -623,35 +659,6 @@ export class ApsClient {
       },
     );
     await response.arrayBuffer();
-  }
-
-  /**
-   * ONE READ-ONLY CALL of the spike (`src/spike/`): a GET of Autodesk's API with a token of READ scopes only
-   * (`SPIKE_READ_SCOPE`), so nothing the spike reads with can write. Answers the status, the headers and the JSON
-   * body (null when it is not JSON). `alsoAccept` names the statuses that are answers, not errors: the pass test of
-   * a one-file token expects 401 or 403.
-   */
-  async readJson(
-    scopes: readonly string[],
-    step: string,
-    url: string,
-    alsoAccept: number[] = [],
-  ): Promise<{ status: number; headers: Headers; body: unknown }> {
-    if (scopes.length === 0 || scopes.some((scope) => !SPIKE_READ_SCOPE.test(scope))) {
-      throw new ApsError(step, null, 'The spike reads with read scopes only.');
-    }
-    if (!url.startsWith(`${this.#baseUrl}/`)) {
-      throw new ApsError(step, null, "The spike reads only from Autodesk's API host.");
-    }
-    const response = await this.#api(scopes, step, url, { method: 'GET' }, alsoAccept);
-    const text = await response.text().catch(() => '');
-    let body: unknown = null;
-    try {
-      body = text === '' ? null : JSON.parse(text);
-    } catch {
-      body = null;
-    }
-    return { status: response.status, headers: response.headers, body };
   }
 
   async manifest(

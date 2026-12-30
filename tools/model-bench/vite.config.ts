@@ -9,8 +9,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
  * on built, minified, compressed files, the way a deployed page would be. There is no dev server: a dev server
  * serves hundreds of unbundled modules and would make route B look slower than it is.
  *
- * Two pages: `index.html` (the bake-off) and `spike.html` (the spike P2-41a, which runs the connector's own placement
- * of a model in the browser, so `@nexus/connectors-core` is mapped to the bench's shim, as in vitest.config.ts).
+ * Two pages: `index.html` (the bake-off) and `spike.html` (the spike P2-41a, served only by `spike:page`).
  */
 export default defineConfig({
   root: path.join(here, 'web'),
@@ -21,10 +20,6 @@ export default defineConfig({
       {
         find: /^fragments-worker(?=\?|$)/,
         replacement: path.join(here, 'node_modules/@thatopen/fragments/dist/Worker/worker.min.mjs'),
-      },
-      {
-        find: /^@nexus\/connectors-core$/,
-        replacement: path.join(here, 'src/spike/nexus-core.ts'),
       },
     ],
   },

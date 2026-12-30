@@ -1,6 +1,12 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { ApsClient, ApsError, exportIfc, takeApsCredentials, type ApsRegion } from '../lib/aps.js';
+import {
+  ApsClient,
+  ApsError,
+  exportIfc,
+  takeWriteCredentials,
+  type ApsRegion,
+} from '../lib/aps.js';
 import { flag, has } from '../lib/args.js';
 import { readModelIndex, storeyHeightMismatches } from '../lib/ifc-index.js';
 import { DOWNLOADS_DIR, isModelId, RESULTS_DIR } from '../lib/paths.js';
@@ -54,7 +60,7 @@ async function main(): Promise<void> {
   }
 
   // Read once and taken out of the environment.
-  const client = new ApsClient(takeApsCredentials());
+  const client = new ApsClient(takeWriteCredentials());
   const dir = path.join(DOWNLOADS_DIR, modelId);
   await mkdir(dir, { recursive: true });
   const destination = path.join(dir, `${modelId}.ifc`);

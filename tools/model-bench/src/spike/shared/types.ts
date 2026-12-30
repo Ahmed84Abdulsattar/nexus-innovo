@@ -298,3 +298,26 @@ export interface SpikeCsp {
   byDirective: Record<string, string[]>;
   reports: number;
 }
+
+/** What the spike page is given by `/api/spike/config` (`page-server.ts`). No secret. */
+export interface PageConfig {
+  label: string;
+  urn: string;
+  region: string;
+  /** svf2 when the manifest lists it, else svf: what the viewer's environment and API names depend on. */
+  format: 'svf' | 'svf2';
+  viewerKey: ViewerKey;
+  viewerVersion: string;
+  tokenChoice: TokenCheck['choice'];
+  tokenSeconds: number | null;
+  levels: SpikeLevel[];
+  sheets: SpikeSheet[];
+  box?: { min: [number, number, number]; max: [number, number, number] };
+  distanceUnit?: string;
+  metresPerUnit?: number;
+  /** What `metadata.json` itself carries as a global offset, if anything (the viewer has its own). */
+  fileGlobalOffset?: [number, number, number];
+  ring?: [number, number][];
+  positionLL84?: [number, number, number];
+  basemap: { host: string; attribution: string };
+}
