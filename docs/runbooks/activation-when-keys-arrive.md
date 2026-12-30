@@ -319,7 +319,7 @@ The BIM team also has to add each floor plan view to the Revit publish set. By d
 **Who does what:**
 
 1. Ahmed names the system and the contact.
-2. The architect writes the P2-49 note: the connector, the tables of P2-10 as a read copy, the reader of P2-11 if the system exports sheets, and the read routes of P2-12.
+2. The architect writes the P2-49 note: the connector, the tables of P2-10 as a read copy, the reader of P2-11 if the system exports sheets, and the read routes of P2-12. P2-10 and P2-11 are built but parked on their branches, not merged (`origin/P2-10-materials-migration`, `origin/P2-11-materials-sheet`, 2026-12-24): the note says what of them is resumed.
 3. Ahmed asks the vendor for read-only API access and its documents only, with no process questions.
 
 **Config names:** none yet. The P2-49 note names them. Secrets for a new source follow 1.8: Key Vault references, one read grant per identity.
