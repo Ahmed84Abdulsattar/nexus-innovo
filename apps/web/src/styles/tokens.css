@@ -1,8 +1,9 @@
 /*
  * Design tokens. The ONLY file where colour values are written (checked by test/no-raw-colours.test.ts).
  * Brand colours come from the Innovo Brand Guidelines 1.9 (see docs/11). State and status token names
- * come from docs/11 and must not be renamed. Light is the default; dark applies with
- * <html data-theme="dark">.
+ * come from docs/11 and must not be renamed. Dark is the product's theme (direction B "Slate canvas", Ahmed
+ * 31 December 2026): index.html sets <html data-theme="dark"> before the first paint. The light block (:root) is
+ * parked as it was, for a light theme that may come later; nothing in the UI switches to it (docs/11 "Theme").
  */
 :root {
   /* Brand palette (guidelines 1.9). Primary: slate, aqua, white. Secondary: grey, steel, sky.
@@ -92,26 +93,72 @@
   color-scheme: light;
 }
 
+/*
+ * UI-01 additions, theme-independent: motion, glass geometry and the light values of the new colour tokens (the
+ * dark values are in the dark block below). Kept apart so the parked light block above stays as it was.
+ */
+:root {
+  /* Motion (docs/11 "Motion"). Durations and easings only: what moves is transform and opacity, nothing else.
+     styles/motion.ts mirrors these numbers for the Web Animations API (test/motion.test.ts compares them). */
+  --motion-fast: 150ms; /* hover, press, small fades */
+  --motion-base: 240ms; /* panels, crossfades, the busy label */
+  --motion-slow: 400ms; /* page enter, drawers */
+  --motion-slower: 600ms; /* the live-value highlight */
+  --motion-stagger: 40ms; /* between page sections, at most 6 steps */
+  --motion-rise: 10px; /* how far a page rises as it enters */
+  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  /* Loading cues (docs/11 "Loading"): nothing for the first 300 ms, so a quick answer never flashes. */
+  --cue-delay: 300ms;
+
+  /* Glass: panels that float over the map. The tint opacity is high on purpose: text on glass must pass AA
+     over the brightest imagery (pure white under the panel; test/glass-contrast.test.ts). */
+  --glass-blur: 14px;
+  --glass-opacity: 90%;
+  --glass-tint: #ffffff;
+  --glass-hairline: #12202324;
+  --glass-bg: color-mix(in srgb, var(--glass-tint) var(--glass-opacity), transparent);
+
+  /* Glow: only on live and selected things and on focus, never as decoration. */
+  --glow-color: #157a6e;
+  --glow-soft:
+    0 0 0 1px color-mix(in srgb, var(--glow-color) 40%, transparent),
+    0 0 18px color-mix(in srgb, var(--glow-color) 30%, transparent);
+  --glow-focus:
+    0 0 0 2px var(--bg), 0 0 0 4px var(--focus-ring),
+    0 0 16px color-mix(in srgb, var(--glow-color) 45%, transparent);
+
+  /* The brief highlight behind a value that just changed (LiveValue), and the skeleton. */
+  --live-highlight: #9ef3ee;
+  --skeleton-base: #d3dddd;
+  --skeleton-sheen: #eaf0f0;
+  /* The top bar of the app (probe B): darker than the canvas. */
+  --surface-chrome: #122023;
+}
+
 [data-theme='dark'] {
-  --bg: #0d191b;
-  --surface: #122023;
-  --surface-raised: #1a2f33;
-  --fg: #f2f7f7;
-  --fg-muted: #a2acab;
-  --border: #2a4146;
+  /* Probe B "Slate canvas" (docs/design/probes/b-slate-canvas.html): the canvas is Slate itself, panels are
+     raised Slate tints, and the lines are tinted Slate, not grey. */
+  --bg: #122023;
+  --surface: #182b2f;
+  --surface-raised: #20383c;
+  --fg: #eef4f3;
+  --fg-muted: #9caead;
+  --border: #2a4347;
   --border-strong: #6f8695;
   --primary: #9ef3ee;
   --primary-fg: #122023;
   --primary-hover: #c4f8f5;
   --accent: #9ef3ee;
   --accent-fg: #122023;
-  --selected: #1f4247;
+  --selected: #1c4448;
   --focus-ring: #9ef3ee;
-  --error: #ff6666;
+  /* Lifted from the brand red: #ff6666 is 4.34:1 on the raised panel, under AA for text. */
+  --error: #ff7a7a;
 
-  --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
-  --shadow-md: 0 6px 16px rgb(0 0 0 / 45%);
-  --shadow-lg: 0 16px 40px rgb(0 0 0 / 55%);
+  --shadow-sm: 0 1px 2px rgb(4 10 11 / 40%);
+  --shadow-md: 0 12px 32px rgb(4 10 11 / 45%), 0 2px 6px rgb(4 10 11 / 35%);
+  --shadow-lg: 0 16px 40px rgb(4 10 11 / 55%);
 
   --state-active: #9ef3ee;
   --state-central-store: #91a6ff;
@@ -132,6 +179,15 @@
   --chart-6: #bab1a0;
   --chart-7: #f2f7f7;
   --chart-8: #8ba8c8;
+
+  /* UI-01: glass, glow, live highlight, skeleton and the top bar in dark. */
+  --glass-tint: #182b2f;
+  --glass-hairline: #9ef3ee29;
+  --glow-color: #9ef3ee;
+  --live-highlight: #9ef3ee;
+  --skeleton-base: #20383c;
+  --skeleton-sheen: #2a4347;
+  --surface-chrome: #0c1719;
 
   color-scheme: dark;
 }
