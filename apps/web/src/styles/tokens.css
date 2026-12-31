@@ -203,9 +203,11 @@
   /* Lifted from the brand red: #ff6666 is 4.34:1 on the raised panel, under AA for text. */
   --error: #ff7a7a;
 
+  /* Slate-tinted shadows. --shadow-lg (dialogs, menus) is the design system's overlay shadow; --shadow-md (cards
+     over the map) stays short, so it does not darken a selected marker's ring next to the card. */
   --shadow-sm: 0 1px 2px rgb(3 8 9 / 40%);
-  --shadow-md: 0 12px 32px rgb(3 8 9 / 55%), 0 2px 6px rgb(3 8 9 / 35%);
-  --shadow-lg: 0 16px 40px rgb(3 8 9 / 60%);
+  --shadow-md: 0 6px 16px rgb(3 8 9 / 45%);
+  --shadow-lg: 0 12px 32px rgb(3 8 9 / 55%), 0 2px 6px rgb(3 8 9 / 35%);
 
   --state-active: #9ef3ee;
   --state-central-store: #91a6ff;

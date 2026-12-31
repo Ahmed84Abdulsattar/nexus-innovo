@@ -281,6 +281,11 @@
   .progress-indeterminate {
     animation: none;
   }
+  /* A loading cue still waits 300 ms (that is not motion), then appears at once instead of fading in: no text is
+     ever half-faded, so it is never read at a low contrast. */
+  .cue-delay {
+    animation-timing-function: steps(1, end);
+  }
   /* A spinner that cannot spin still says it is busy: it pulses its opacity, a slow change, not a movement. */
   .spin {
     animation: nexus-cue-in 1.2s ease-in-out infinite alternate;
