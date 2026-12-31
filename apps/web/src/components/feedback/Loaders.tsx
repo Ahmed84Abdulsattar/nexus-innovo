@@ -131,7 +131,7 @@ export function TopEdgeBar({ active, label }: { active: boolean; label: string }
 /**
  * A chart that is being drawn again (a new range or series): the old chart stays, dimmed under a veil, with a
  * spinner and the words over it, so the reader keeps their place and never sees an empty box. The words are in a
- * live region that is always there (outside any `aria-busy`), so a screen reader hears "Updating the chart…" once
+ * polite live region (no role, so the page's own `status` stays the only one) that is always there, so a screen reader hears "Updating the chart…" once
  * when the work starts; the veil itself is decorative and appears only after 300 ms.
  */
 export function ChartBusyOverlay({
@@ -148,7 +148,7 @@ export function ChartBusyOverlay({
   return (
     <div className={cn('relative', className)}>
       {children}
-      <span role="status" className="sr-only">
+      <span aria-live="polite" aria-atomic="true" data-chart-busy-status="" className="sr-only">
         {busy ? label : ''}
       </span>
       {busy ? (
@@ -176,8 +176,10 @@ export function SigningInScreen({ active }: { active: boolean }) {
   return (
     <>
       {/* Always mounted, so the words are announced the moment sign-in starts (a live region added with its
-          text is often not read). The screen below is what sighted people see; it is hidden from screen readers. */}
-      <div role="status" className="sr-only">
+          text is often not read). A polite live region without a role: the app shell is on every page, and the
+          pages own `role="status"`. The screen below is what sighted people see; it is hidden from screen
+          readers. */}
+      <div aria-live="polite" aria-atomic="true" data-signing-in-status="" className="sr-only">
         {active ? 'Signing you in…' : ''}
         {active && phase === 'slow' ? ' This is taking longer than usual.' : ''}
       </div>

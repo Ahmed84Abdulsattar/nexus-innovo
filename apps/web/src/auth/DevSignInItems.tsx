@@ -36,7 +36,10 @@ export function DevSignInItems({ devSignIn }: { devSignIn: DevSignIn }) {
         </Menu.Item>
       ))}
       {/* Always mounted, so "Signing in…" is announced when it appears. */}
-      <p role="status" className={devSignIn.busy ? 'px-3 py-2 text-xs text-fg-muted' : 'sr-only'}>
+      <p
+        aria-live="polite"
+        className={devSignIn.busy ? 'px-3 py-2 text-xs text-fg-muted' : 'sr-only'}
+      >
         {devSignIn.busy ? 'Signing in…' : ''}
       </p>
       {devSignIn.error ? (

@@ -39,8 +39,11 @@ describe('duration thresholds (no flash under 300 ms)', () => {
     vi.useFakeTimers();
     const screenEl = () => document.querySelector('[data-state="signing-in"]');
     const { rerender } = render(<SigningInScreen active={false} />);
-    // The live region is there before sign-in starts, so its words are announced when they appear.
-    const status = screen.getByRole('status');
+    // The live region is there before sign-in starts, so its words are announced when they appear. It has no
+    // role: the pages own `status`.
+    const status = document.querySelector('[data-signing-in-status]')!;
+    expect(status).toHaveAttribute('aria-live', 'polite');
+    expect(screen.queryByRole('status')).toBeNull();
     expect(status).toHaveTextContent(/^$/);
     rerender(<SigningInScreen active />);
     expect(status).toHaveTextContent('Signing you in…');
@@ -49,7 +52,6 @@ describe('duration thresholds (no flash under 300 ms)', () => {
     act(() => vi.advanceTimersByTime(100));
     // The screen is what sighted people see; it is hidden from screen readers, so nothing is read twice.
     expect(screenEl()).toHaveAttribute('aria-hidden', 'true');
-    expect(screen.getAllByRole('status')).toHaveLength(1);
     act(() => vi.advanceTimersByTime(CUE_SLOW_MS));
     expect(status).toHaveTextContent(/taking longer than usual/);
     rerender(<SigningInScreen active={false} />);
