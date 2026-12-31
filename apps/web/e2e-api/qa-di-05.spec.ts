@@ -202,7 +202,10 @@ for (const run of [
         // Description, My reports, Cancel, Send.
         for (const name of ['My reports', 'Cancel', 'Send']) {
           await page.keyboard.press('Tab');
-          await expect(dialog.getByText(name, { exact: true })).toBeFocused();
+          // By role: a button's label sits in its own span (the busy width stack, UI-01), so the text is not
+          // the focused element.
+          const role = name === 'My reports' ? 'link' : 'button';
+          await expect(dialog.getByRole(role, { name, exact: true })).toBeFocused();
         }
         await page.keyboard.press('Enter');
         await expect(dialog.getByText(/^Sent\./)).toBeFocused();

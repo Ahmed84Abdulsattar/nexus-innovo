@@ -1,8 +1,9 @@
 import { lazy, Suspense, useMemo } from 'react';
 import { useConfig } from '../../api/queries';
 import { BrandRings } from '../brand';
+import { GlassBackdropContext, type GlassBackdrop } from '../ui/GlassPanel';
 import type { MapAdapterProps } from './adapter';
-import type { MapLayerSpec, MapViewProps } from './types';
+import type { MapLayerSpec, MapMode, MapViewProps } from './types';
 
 // The adapter (and with it the ArcGIS SDK) is a separate chunk, fetched only when a page renders a map.
 const ArcgisMap = lazy(() => import('./arcgis/ArcgisMap')) as React.LazyExoticComponent<
@@ -44,6 +45,11 @@ function MapMessage({
       </div>
     </div>
   );
+}
+
+/** The 2D mode draws the tinted dark basemap; satellite and 3D draw imagery. */
+export function glassBackdropFor(mode: MapMode): GlassBackdrop {
+  return mode === '2d' ? 'basemap' : 'imagery';
 }
 
 /**
@@ -106,8 +112,11 @@ export function MapView({
       data-map-mode={mode}
       className={`relative min-h-80 overflow-hidden rounded-lg border border-border shadow-card ${className ?? ''}`}
     >
-      {body}
-      {overlays ? <div className="absolute inset-0 pointer-events-none">{overlays}</div> : null}
+      {/* Glass panels over the map take the tint of what is drawn under them (docs/11 "Glass and glow"). */}
+      <GlassBackdropContext.Provider value={glassBackdropFor(mode)}>
+        {body}
+        {overlays ? <div className="absolute inset-0 pointer-events-none">{overlays}</div> : null}
+      </GlassBackdropContext.Provider>
     </div>
   );
 }

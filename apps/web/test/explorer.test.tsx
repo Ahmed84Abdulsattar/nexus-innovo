@@ -1,5 +1,5 @@
 import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
@@ -456,6 +456,38 @@ describe('explorer: CSV export', () => {
     expect(new TextDecoder().decode(bytes).split('\r\n')[0]).toMatch(
       /^asset_id,asset_name,parameter/,
     );
+  });
+
+  it('a double click starts exactly one export, and the button is ready again after it', async () => {
+    vi.stubGlobal(
+      'URL',
+      Object.assign(URL, { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} }),
+    );
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    let calls = 0;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    server.use(
+      http.post('*/v1/explorer/export', async () => {
+        calls += 1;
+        await gate;
+        return new HttpResponse('asset_id,asset_name,parameter\r\n', {
+          headers: { 'Content-Type': 'text/csv; charset=utf-8' },
+        });
+      }),
+    );
+    renderPage(deepLink([`${EXPLORER_DG().id}:watt`]));
+    await screen.findByTestId('echart');
+    const button = screen.getByRole('button', { name: 'Download CSV' });
+    // Two clicks in the same task, before React renders the button busy.
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toHaveAttribute('aria-busy', 'true'));
+    fireEvent.click(button);
+    release();
+    expect(await screen.findByText('The CSV was downloaded.')).toBeInTheDocument();
+    expect(calls).toBe(1);
+    expect(button).not.toHaveAttribute('aria-disabled');
   });
 
   it.each([

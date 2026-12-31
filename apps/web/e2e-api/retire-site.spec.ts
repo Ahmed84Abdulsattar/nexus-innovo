@@ -149,6 +149,11 @@ for (const viewport of [
       viewport: { width: viewport.width, height: viewport.height },
       colorScheme: viewport.scheme,
     });
+    // UI-01: Nexus is dark from the first paint and ignores the OS preference; the parked light
+    // theme is the stored choice.
+    test.beforeEach(({ page }) =>
+      page.addInitScript((t) => localStorage.setItem('nexus.theme', t), viewport.scheme),
+    );
 
     test('the admin retires a missing site; one that is listed again is refused', async ({
       page,

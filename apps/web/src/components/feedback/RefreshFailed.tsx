@@ -102,6 +102,8 @@ export function RefreshFailedNote({
         variant="ghost"
         className="px-2 text-xs aria-disabled:cursor-wait aria-disabled:opacity-60"
         aria-disabled={query.isFetching || undefined}
+        busy={query.isFetching}
+        busyLabel="Retrying…"
         aria-label={`Try again: ${label}`}
         onClick={(event) => retry(event.currentTarget)}
       >

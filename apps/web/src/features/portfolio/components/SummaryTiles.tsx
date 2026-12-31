@@ -7,7 +7,9 @@ import {
   REFRESH_FOCUS_TARGET,
   RefreshFailedNote,
   showsErrorState,
+  Skeleton,
 } from '../../../components/feedback';
+import { Crossfade, LiveText } from '../../../components/motion';
 import { StateTag } from './StateTag';
 
 function Tile({
@@ -18,7 +20,7 @@ function Tile({
   className = '',
 }: {
   title: string;
-  /** `undefined` while unknown: shown as "—", never 0. */
+  /** `undefined` while the summary loads: a skeleton, never 0 and never "—" (which means missing data). */
   value?: number | undefined;
   note?: string | undefined;
   children?: ReactNode;
@@ -32,14 +34,18 @@ function Tile({
       <h2 className="text-xs font-medium tracking-wide text-fg-muted uppercase">{title}</h2>
       {value !== undefined || children === undefined ? (
         <p className="mt-1 text-2xl font-semibold tracking-tight">
-          {value === undefined ? (
-            <>
-              <span aria-hidden="true">—</span>
-              <span className="sr-only">No data yet</span>
-            </>
-          ) : (
-            value
-          )}
+          <Crossfade
+            as="span"
+            loading={value === undefined}
+            skeleton={
+              <>
+                <Skeleton inline className="h-7 w-12" />
+                <span className="sr-only">Loading</span>
+              </>
+            }
+          >
+            {value === undefined ? null : <LiveText>{value}</LiveText>}
+          </Crossfade>
         </p>
       ) : null}
       {children}
@@ -63,7 +69,16 @@ export function SummaryTiles({
   const data = summary.data;
   // Phones: one compact row that expands on tap, so the Map/List tabs and the map stay near the top.
   const [expanded, setExpanded] = useState(false);
-  const dash = (value: number | undefined) => (value === undefined ? '—' : String(value));
+  // While the summary loads: a skeleton in place of the number (audit item 8: "—" means missing data only).
+  const count = (value: number | undefined) =>
+    value === undefined ? (
+      <>
+        <Skeleton inline className="w-6" />
+        <span className="sr-only">Loading</span>
+      </>
+    ) : (
+      String(value)
+    );
 
   // A failed first load or a 403/404 shows the error; a failed refresh keeps the tiles with a note.
   if (showsErrorState(summary)) {
@@ -86,11 +101,11 @@ export function SummaryTiles({
         className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg border border-border border-t-4 border-t-accent bg-surface-raised px-3 py-2 text-left text-sm shadow-card md:hidden"
       >
         <span>
-          <span className="font-semibold">{dash(data?.total)}</span> projects
+          <span className="font-semibold">{count(data?.total)}</span> projects
           <span aria-hidden="true"> · </span>
-          <span className="font-semibold">{dash(data?.byDistrict.length)}</span> districts
+          <span className="font-semibold">{count(data?.byDistrict.length)}</span> districts
           <span aria-hidden="true"> · </span>
-          <span className="font-semibold">{dash(data?.byType.length)}</span> types
+          <span className="font-semibold">{count(data?.byType.length)}</span> types
         </span>
         <span className="shrink-0 text-xs font-medium text-fg-muted">
           {expanded ? 'Hide details' : 'Details'}
@@ -115,25 +130,31 @@ export function SummaryTiles({
           note={data ? `${data.withoutType} without type` : undefined}
         />
         <Tile title="By state" className="col-span-2 sm:col-span-1">
-          {data ? (
-            data.byState.length === 0 ? (
+          <Crossfade
+            loading={!data}
+            skeleton={
+              <div className="mt-2 space-y-2">
+                <Skeleton className="h-5 w-3/4" />
+                <Skeleton className="h-5 w-1/2" />
+                <span className="sr-only">Loading</span>
+              </div>
+            }
+          >
+            {!data ? null : data.byState.length === 0 ? (
               <p className="mt-1 text-2xl font-semibold">—</p>
             ) : (
               <ul className="mt-2 flex flex-col gap-1">
                 {data.byState.map((entry) => (
                   <li key={entry.state} className="flex items-center justify-between gap-2 text-sm">
                     <StateTag state={entry.state} label={stateLabel(entry.state)} />
-                    <span className="font-semibold">{entry.count}</span>
+                    <span className="font-semibold">
+                      <LiveText>{entry.count}</LiveText>
+                    </span>
                   </li>
                 ))}
               </ul>
-            )
-          ) : (
-            <p className="mt-1 text-2xl font-semibold">
-              <span aria-hidden="true">—</span>
-              <span className="sr-only">No data yet</span>
-            </p>
-          )}
+            )}
+          </Crossfade>
         </Tile>
       </div>
       {isRefreshFailure(summary) ? (

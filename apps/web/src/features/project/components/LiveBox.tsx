@@ -40,7 +40,9 @@ export function LiveBox({
       )}
     >
       <div className="flex items-start justify-between gap-2">
-        <h2 className="text-xs font-medium tracking-wide text-fg-muted uppercase">{title}</h2>
+        <h2 className="title-tick text-xs font-medium tracking-wide text-fg-muted uppercase">
+          {title}
+        </h2>
         <div className="-mt-2 -mr-2 flex shrink-0 items-center">
           {action}
           {children ? (

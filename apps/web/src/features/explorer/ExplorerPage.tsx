@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router';
 import { EXPLORER_MAX_SERIES, type ExplorerSeriesRef } from '@nexus/shared';
 import { useExplorerProjects, useExplorerQuery } from '../../api/queries';
 import { hasPermission, useAccess } from '../../auth';
-import { EmptyState, LoadingState, NotFound } from '../../components/feedback';
+import { ChartBusyOverlay, EmptyState, LoadingState, NotFound } from '../../components/feedback';
 import { Button, Card, CardTitle, PageHeading } from '../../components/ui';
 import type { ReportTarget } from '../data-issues';
 import { AddSeries } from './components/AddSeries';
@@ -188,6 +188,7 @@ export function ExplorerPage() {
               onResolution={(resolution) => update({ resolution })}
               onCompare={(compare) => update({ compare })}
               onRefresh={() => setAnchor(nowToMinute())}
+              refreshing={body !== undefined && query.isFetching}
             />
             {selection.series.length === 0 ? (
               <EmptyState
@@ -208,11 +209,13 @@ export function ExplorerPage() {
                 }
               />
             ) : (
-              <ExplorerChart
-                response={query.data}
-                compare={selection.compare}
-                resolutionChosen={selection.resolution !== 'auto'}
-              />
+              <ChartBusyOverlay busy={query.isFetching} label="Updating the chart…">
+                <ExplorerChart
+                  response={query.data}
+                  compare={selection.compare}
+                  resolutionChosen={selection.resolution !== 'auto'}
+                />
+              </ChartBusyOverlay>
             )}
             <AddSeries
               key={`add:${selection.project ?? ''}|${selection.asset ?? ''}`}

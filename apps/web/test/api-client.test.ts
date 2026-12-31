@@ -192,7 +192,7 @@ describe('GET /v1/config: arcgis.buildingShapes', () => {
     const config = await fetchConfig();
     expect(config.arcgis.buildingShapes).toBeUndefined();
     expect('buildingShapes' in config.arcgis).toBe(false);
-    expect(config.arcgis.basemaps.map2d).toBe('arcgis/light-gray');
+    expect(config.arcgis.basemaps.map2d).toBe('arcgis/dark-gray');
     expect(config.enums.projectStates.length).toBeGreaterThan(0);
   });
 

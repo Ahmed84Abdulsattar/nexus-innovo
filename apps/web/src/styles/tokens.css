@@ -1,8 +1,9 @@
 /*
  * Design tokens. The ONLY file where colour values are written (checked by test/no-raw-colours.test.ts).
  * Brand colours come from the Innovo Brand Guidelines 1.9 (see docs/11). State and status token names
- * come from docs/11 and must not be renamed. Light is the default; dark applies with
- * <html data-theme="dark">.
+ * come from docs/11 and must not be renamed. Dark is the product's theme (direction B "Slate canvas", Ahmed
+ * 31 December 2026): index.html sets <html data-theme="dark"> before the first paint. The light block (:root) is
+ * parked as it was, for a light theme that may come later; nothing in the UI switches to it (docs/11 "Theme").
  */
 :root {
   /* Brand palette (guidelines 1.9). Primary: slate, aqua, white. Secondary: grey, steel, sky.
@@ -68,7 +69,7 @@
 
   /* Type: Poppins (self-hosted, @fontsource), Calibri as the brand fallback */
   --font-sans: 'Poppins', Calibri, ui-sans-serif, system-ui, 'Segoe UI', Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
   --text-base: 1rem;
@@ -92,30 +93,135 @@
   color-scheme: light;
 }
 
+/*
+ * UI-01 additions: the gate 2 design system (docs/design/system/, 01-colour, 02-type-space-icons, 10-motion). The
+ * theme-independent tokens (motion, type, radius, sizes), and the light values of the new colour tokens; their dark
+ * values are in the dark block below. Kept apart so the parked light block above stays as it was. The values may
+ * still change after the client's review: this file is the one place to edit them.
+ */
+:root {
+  /* Motion (docs/11 "Motion"). Durations and easings only: what moves is transform and opacity, nothing else.
+     styles/motion.ts mirrors these numbers for the Web Animations API (test/motion.test.tsx compares them). */
+  --motion-fast: 150ms; /* hover, press, small fades */
+  --motion-base: 240ms; /* panels, crossfades, the busy label */
+  --motion-slow: 400ms; /* page enter, drawers */
+  --motion-slower: 600ms; /* the live-value highlight */
+  --motion-stagger: 40ms; /* between page sections, at most 6 steps */
+  --motion-rise: 10px; /* how far a page rises as it enters */
+  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1); /* things arriving */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1); /* pages and panels settling */
+  --ease-in: cubic-bezier(0.5, 0, 0.75, 0); /* things leaving */
+  --ease-move: cubic-bezier(0.65, 0, 0.35, 1); /* something moving from one place to another */
+  /* Loading cues (docs/11 "Loading"): nothing for the first 300 ms, so a quick answer never flashes. */
+  --cue-delay: 300ms;
+
+  /* Type scale (size / line height). Data is never under 14 px (body). */
+  --type-display: 2.125rem; /* 34 */
+  --type-display-line: 2.625rem; /* 42 */
+  --type-page: 1.5rem; /* 24 */
+  --type-page-line: 2rem; /* 32 */
+  --type-section: 1.25rem; /* 20 */
+  --type-section-line: 1.75rem; /* 28 */
+  --type-box: 1rem; /* 16 */
+  --type-box-line: 1.5rem; /* 24 */
+  --type-body: 0.875rem; /* 14 */
+  --type-body-line: 1.25rem; /* 20 */
+  --type-label: 0.8125rem; /* 13, weight 500 */
+  --type-label-line: 1rem; /* 16 */
+  --type-meta: 0.8125rem; /* 13 */
+  --type-meta-line: 1.125rem; /* 18 */
+  /* Figures, ids and table times: JetBrains Mono 400 and 500, self-hosted (tailwind.css, gate 2). */
+  --font-mono: 'JetBrains Mono', Consolas, ui-monospace, monospace;
+
+  /* Radius 4 / 6 / 10 / 14, the 44 px target and the 44 px table row. */
+  --radius-xs: 0.25rem;
+  --radius-sm: 0.375rem;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.875rem;
+  --row-height: 2.75rem;
+
+  /* Glass: panels that float over the map (docs/11 "Glass and glow"). Two tints: the plain one over the dark
+     basemap, and a denser one over satellite imagery, where text must pass AA over white (test/glass-contrast). */
+  --glass-blur: 20px;
+  --glass-opacity: 90%;
+  --glass-tint: #ffffff;
+  --glass-satellite-opacity: 94%;
+  --glass-satellite-tint: #ffffff;
+  /* While the map pans or zooms: denser and without blur (a moving blur costs frames and blurs text). */
+  --glass-pan-opacity: 96%;
+  --glass-hairline: #12202324;
+  --glass-highlight: inset 0 1px 0 rgb(255 255 255 / 6%);
+
+  /* More surfaces, lines, text and action colours of the design system (light values; dark below). */
+  --surface-chrome: #122023; /* the top bar */
+  --surface-overlay: #ffffff; /* menus, popovers, dialogs */
+  --surface-zebra: #f4f7f7; /* every other table row */
+  --surface-row-hover: #eef3f3;
+  --surface-inset: #e9efef; /* wells, inputs */
+  --border-line-strong: #b5c4c4; /* a stronger divider; --border-strong is the control outline */
+  --fg-secondary: #2c3e42; /* between --fg and --fg-muted */
+  --fg-off: #75807f; /* disabled text only, never data */
+  --primary-press: #0b1517;
+  --primary-busy: #4a5e62;
+  --select: #122023; /* the selection ring (near-white in dark, so Aqua keeps meaning running) */
+  --info: #1b6f8c;
+
+  /* The wash: a neutral tint at 7% (gate 2 `--wash`), never Aqua. Behind a value that just changed (LiveText) and
+     on a hovered row. */
+  --wash: #eef0f0;
+  --skeleton-base: #d3dddd;
+  --skeleton-sheen: #eaf0f0;
+
+  /* The basemap tint (docs/11 "Map basemap"). The 2D basemap is the dark one in both themes, so the parked light
+     theme tints it the same; a light theme (direction A) would pick a light basemap and its own tint. */
+  --map-sea: #0c181a;
+  --map-coast: #132629;
+  --map-land: #1e3337;
+  --map-land-other: #152427;
+  --map-road: #2a4549;
+  --map-road-major: #355257;
+  --map-emirate: #3a5659;
+  --map-border: #5e777b;
+  --map-label: #93a8a9;
+  --map-sea-label: #7d9a9e;
+  --map-halo: #0c181a;
+
+  /* The colours of the light layer (sheet 11), so the parked light theme has them too. The layer itself is dark
+     only: --lux and its blooms are set in the dark block, so in light the tick, the edges and the blooms are off. */
+  --neon: #9ef3ee;
+  --now-line: #eef4f3;
+  --rim-light: #dce6e5;
+}
+
 [data-theme='dark'] {
-  --bg: #0d191b;
-  --surface: #122023;
-  --surface-raised: #1a2f33;
-  --fg: #f2f7f7;
-  --fg-muted: #a2acab;
-  --border: #2a4146;
-  --border-strong: #6f8695;
+  /* The gate 2 design system (docs/design/system/01-colour.html): the canvas is Slate itself, panels are raised
+     Slate tints, and the lines are tinted Slate, not grey. */
+  --bg: #122023; /* canvas */
+  --surface: #182b2f; /* panel */
+  --surface-raised: #20383c; /* raised */
+  --fg: #eef4f3;
+  --fg-muted: #9caead; /* fg3 */
+  --border: #2a4347; /* line */
+  --border-strong: #7f95a4; /* lineControl (gate 2 sheet 11: 3:1 or more on every surface) */
   --primary: #9ef3ee;
-  --primary-fg: #122023;
+  --primary-fg: #122023; /* onPrimary */
   --primary-hover: #c4f8f5;
   --accent: #9ef3ee;
   --accent-fg: #122023;
-  --selected: #1f4247;
+  --selected: #1c4448;
   --focus-ring: #9ef3ee;
-  --error: #ff6666;
+  /* Error text (gate 2 review): lifted from the brand red, which is 4.34:1 on the raised panel, under AA. */
+  --error: #ff8585;
 
-  --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
-  --shadow-md: 0 6px 16px rgb(0 0 0 / 45%);
-  --shadow-lg: 0 16px 40px rgb(0 0 0 / 55%);
+  /* Slate-tinted shadows. --shadow-lg (dialogs, menus) is the design system's overlay shadow; --shadow-md (cards
+     over the map) stays short, so it does not darken a selected marker's ring next to the card. */
+  --shadow-sm: 0 1px 2px rgb(3 8 9 / 40%);
+  --shadow-md: 0 6px 16px rgb(3 8 9 / 45%);
+  --shadow-lg: 0 12px 32px rgb(3 8 9 / 55%), 0 2px 6px rgb(3 8 9 / 35%);
 
   --state-active: #9ef3ee;
   --state-central-store: #91a6ff;
-  --state-finished: #8ba8c8;
+  --state-finished: #6f8695; /* steel (gate 2) */
   --state-in-bid: #bab1a0;
 
   --status-running: #9ef3ee;
@@ -124,14 +230,114 @@
   --status-off: #8497a3;
   --status-unknown: #a2acab;
 
-  --chart-1: #9ef3ee;
-  --chart-2: #ff6666;
-  --chart-3: #91a6ff;
-  --chart-4: #f5f2b8;
-  --chart-5: #3fa9cf;
-  --chart-6: #bab1a0;
+  /* Series (gate 2): c1 to c4 carry no status meaning; Aqua (c5) and cream (c6) look like running and idle, so a
+     chart reaches them only past four series. The explorer can chart 8. */
+  --chart-1: #91a6ff;
+  --chart-2: #3fa9cf;
+  --chart-3: #bab1a0;
+  --chart-4: #8ba8c8;
+  --chart-5: #9ef3ee;
+  --chart-6: #f5f2b8;
   --chart-7: #f2f7f7;
-  --chart-8: #8ba8c8;
+  --chart-8: #ff6666;
+
+  /* UI-01: glass, glow and the design system's other colours in dark. */
+  --glass-opacity: 78%;
+  --glass-tint: #122023;
+  --glass-satellite-opacity: 88%;
+  --glass-satellite-tint: #0e1a1c;
+  --glass-pan-opacity: 92%;
+  --glass-hairline: #ffffff1a;
+  --surface-chrome: #0c1719;
+  --surface-overlay: #253f43;
+  --surface-zebra: #1b3034;
+  --surface-row-hover: #1f373b;
+  --surface-inset: #0f1c1f;
+  --border-line-strong: #3b575b;
+  --fg-secondary: #c0cccb; /* fg2 */
+  --fg-off: #6c8084;
+  --primary-press: #7fe3dd;
+  --primary-busy: #6fadab;
+  --select: #f2f7f7;
+  --info: #8ba8c8;
+  --wash: #283a3e; /* neutral white at 7% over the panel */
+  --skeleton-base: #20383c;
+  --skeleton-sheen: #2a4347;
+
+  /* The basemap tint (docs/11 "Map basemap"): the colours components/map/arcgis/basemapTint.ts gives Esri's dark
+     vector basemap. A token that is not set leaves its layers in Esri's own colours. */
+  --map-sea: #0c181a;
+  --map-coast: #132629;
+  --map-land: #1e3337;
+  --map-land-other: #152427;
+  --map-road: #2a4549;
+  --map-road-major: #355257;
+  --map-emirate: #3a5659;
+  --map-border: #5e777b;
+  --map-label: #93a8a9;
+  --map-sea-label: #7d9a9e;
+  --map-halo: #0c181a;
+
+  /* The light layer (gate 2 sheet 11, "add like light or neon", Ahmed 2026-12-31; docs/11 "Light layer"). Light is
+     never keyed on a status and never on the selection's colour; sweeps only move (transform) behind content. The
+     whole layer is off under forced colours or reduced transparency (the block at the end of this file). */
+  --lux: 1;
+  --neon: #9ef3ee;
+  --neon-line: linear-gradient(
+    90deg,
+    rgb(158 243 238 / 0),
+    #9ef3ee 22%,
+    #9ef3ee 78%,
+    rgb(158 243 238 / 0)
+  );
+  --neon-bloom: 0 0 8px rgb(158 243 238 / 0.7), 0 0 22px rgb(158 243 238 / 0.35);
+  --neon-bloom-f: drop-shadow(0 0 4px rgb(158 243 238 / 0.8))
+    drop-shadow(0 0 12px rgb(158 243 238 / 0.4));
+  --edge-light: linear-gradient(
+    135deg,
+    rgb(255 255 255 / 0.55) 0%,
+    rgb(255 255 255 / 0.18) 22%,
+    rgb(255 255 255 / 0.06) 50%,
+    rgb(255 255 255 / 0.1) 100%
+  );
+  /* 9% in the top 1 px only; at most 4% where text can sit (glass keeps 12 px or more of top padding). */
+  --edge-hi: inset 0 1px 0 rgb(255 255 255 / 0.09), inset 0 14px 16px -14px rgb(255 255 255 / 0.04);
+  --sweep: linear-gradient(
+    105deg,
+    rgb(255 255 255 / 0) 30%,
+    rgb(255 255 255 / 0.08) 44%,
+    rgb(255 255 255 / 0.14) 50%,
+    rgb(255 255 255 / 0.08) 56%,
+    rgb(255 255 255 / 0) 70%
+  );
+  --sweep-strong: linear-gradient(
+    105deg,
+    rgb(255 255 255 / 0) 30%,
+    rgb(255 255 255 / 0.14) 44%,
+    rgb(255 255 255 / 0.22) 50%,
+    rgb(255 255 255 / 0.14) 56%,
+    rgb(255 255 255 / 0) 70%
+  );
+  --sweep-card: linear-gradient(
+    105deg,
+    rgb(255 255 255 / 0) 30%,
+    rgb(255 255 255 / 0.04) 44%,
+    rgb(255 255 255 / 0.07) 50%,
+    rgb(255 255 255 / 0.04) 56%,
+    rgb(255 255 255 / 0) 70%
+  );
+  --dur-sweep: 1.6s;
+  --ease-sweep: cubic-bezier(0.45, 0, 0.55, 1);
+  --white-bloom-f: drop-shadow(0 0 4px rgb(242 247 247 / 0.8))
+    drop-shadow(0 0 14px rgb(242 247 247 / 0.4));
+  --hover-bloom-f: drop-shadow(0 0 6px rgb(238 244 243 / 0.45));
+  --rim-light-f: drop-shadow(0 0 6px rgb(238 244 243 / 0.35));
+  --rim-light: #dce6e5;
+  --hover-wash: rgb(255 255 255 / 0.04);
+  --hover-edge: inset 0 1px 0 rgb(255 255 255 / 0.12), inset 0 -1px 0 rgb(255 255 255 / 0.06);
+  --aqua-rim: 0 0 0 1px rgb(158 243 238 / 0.55), 0 0 14px rgb(158 243 238 / 0.16);
+  --now-line: #eef4f3;
+  --now-bloom-f: drop-shadow(0 0 3px rgb(238 244 243 / 0.7));
 
   color-scheme: dark;
 }
@@ -147,16 +353,15 @@
   --fg: #ffffff;
   --fg-muted: #a2acab;
   --border: #2f484d;
-  --border-strong: #6f8695;
+  --border-strong: #7f95a4;
   --primary: #9ef3ee;
   --primary-fg: #122023;
   --primary-hover: #c4f8f5;
   --focus-ring: #9ef3ee;
   --selected: #1f4247;
   /* Error text and the state and status colours take their dark values on Slate (S8-03: the light
-     values are under 3:1, or 4.5:1 for text, on these surfaces). Error is lifted a little more than
-     in dark, because the raised Slate surface is lighter. */
-  --error: #ff7a7a;
+     values are under 3:1, or 4.5:1 for text, on these surfaces). */
+  --error: #ff8585;
   --state-active: #9ef3ee;
   --state-central-store: #91a6ff;
   --state-finished: #8ba8c8;
@@ -168,4 +373,56 @@
   --status-unknown: #a2acab;
   background: var(--brand-slate);
   color: var(--fg);
+}
+
+/*
+ * Composite tokens: built from the tokens above, so they are declared again wherever those are re-scoped (a custom
+ * property that uses var() takes the values where it is declared). Glass, glow and focus follow `.surface-slate`.
+ */
+:root,
+[data-theme],
+.surface-slate {
+  --glass-bg: color-mix(in srgb, var(--glass-tint) var(--glass-opacity), transparent);
+  --glass-imagery-bg: color-mix(
+    in srgb,
+    var(--glass-satellite-tint) var(--glass-satellite-opacity),
+    transparent
+  );
+  --glass-pan-bg: color-mix(in srgb, var(--glass-tint) var(--glass-pan-opacity), transparent);
+  /* Any opaque colour: a CSS mask reads only its alpha (the edge light of glass draws on the border only). */
+  --mask-opaque: #000;
+  /* The only two glows (gate 2): soft for something being hovered or dragged, focus for the keyboard focus. Never on
+     a status, a marker or a selection (selection is the --select ring). */
+  --glow-soft: 0 0 12px color-mix(in srgb, var(--focus-ring) 30%, transparent);
+  --glow-focus:
+    0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring),
+    0 0 14px 2px color-mix(in srgb, var(--focus-ring) 40%, transparent);
+}
+
+/*
+ * The light layer off switch (gate 2 sheet 11): under forced colours or reduced transparency every light token is a
+ * no-op (shadows transparent, filters the identity, gradients none), so nothing glows, blooms or sweeps and the
+ * plain gate 2 look stays. The tick before box titles collapses with --lux: 0.
+ */
+@media (forced-colors: active), (prefers-reduced-transparency: reduce) {
+  :root,
+  [data-theme],
+  .surface-slate {
+    --lux: 0;
+    --neon-line: none;
+    --neon-bloom: 0 0 transparent;
+    --neon-bloom-f: opacity(1);
+    --edge-light: none;
+    --edge-hi: 0 0 transparent;
+    --sweep: none;
+    --sweep-strong: none;
+    --sweep-card: none;
+    --white-bloom-f: opacity(1);
+    --hover-bloom-f: opacity(1);
+    --rim-light-f: opacity(1);
+    --hover-wash: transparent;
+    --hover-edge: 0 0 transparent;
+    --aqua-rim: 0 0 transparent;
+    --now-bloom-f: opacity(1);
+  }
 }

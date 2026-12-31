@@ -25,7 +25,7 @@ export function configBody(apiKey = ''): ConfigBody {
     arcgis: {
       apiKey,
       basemaps: {
-        map2d: 'arcgis/light-gray',
+        map2d: 'arcgis/dark-gray',
         satellite: 'arcgis/imagery',
         scene3d: 'arcgis/imagery',
       },

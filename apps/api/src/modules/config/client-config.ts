@@ -11,7 +11,7 @@ export const UNMAPPED_DISPLAY_STATUS = 'unknown';
 
 /** ArcGIS styles (docs/09 sections 3 and 4). */
 export const ARCGIS_BASEMAPS: ConfigResponse['arcgis']['basemaps'] = {
-  map2d: 'arcgis/light-gray',
+  map2d: 'arcgis/dark-gray',
   satellite: 'arcgis/imagery',
   scene3d: 'arcgis/imagery',
 };

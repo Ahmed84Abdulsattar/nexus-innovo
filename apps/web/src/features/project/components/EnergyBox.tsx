@@ -1,6 +1,7 @@
 import type { EnergySummary, EnergyValues } from '@nexus/shared';
 import { Link } from 'react-router';
 import { useEnergySummary } from '../../../api/queries';
+import { Crossfade, LiveText } from '../../../components/motion';
 import type { ReactNode } from 'react';
 import { ValuesAsOf } from '../../../components/data/ValuesAsOf';
 import {
@@ -9,6 +10,7 @@ import {
   LoadingState,
   RefreshFailedNote,
   showsErrorState,
+  Skeleton,
 } from '../../../components/feedback';
 import { formatDubai } from '../format';
 import { useAssetAccess } from '../useAssetAccess';
@@ -77,92 +79,109 @@ function Box({
   notice: ReactNode;
 }) {
   const access = useAssetAccess();
-  if (!summary) {
-    return (
-      <LiveBox title="Energy" headline="—" footer="Loading">
-        <LoadingState label="Loading energy" />
-      </LiveBox>
-    );
-  }
+  // One LiveBox for loading and loaded, so the skeleton crossfades into the numbers (docs/11 "Loading").
   return (
     <LiveBox
       title="Energy"
-      notice={notice}
+      notice={summary ? notice : null}
       action={
-        <ReportDataIssueButton
-          target={{ context: 'energy_box', project }}
-          about="Energy"
-          label="icon-on-phone"
-        />
+        summary ? (
+          <ReportDataIssueButton
+            target={{ context: 'energy_box', project }}
+            about="Energy"
+            label="icon-on-phone"
+          />
+        ) : undefined
       }
       headline={
-        <>
-          {summary.equipment.total}
-          <span className="ml-2 text-sm font-normal text-fg-muted">
-            {summary.equipment.total === 1 ? 'energy asset' : 'energy assets'}
-          </span>
-        </>
+        <Crossfade loading={!summary} skeleton={<Skeleton className="h-8 w-16" />}>
+          {summary ? (
+            <>
+              <LiveText>{summary.equipment.total}</LiveText>
+              <span className="ml-2 text-sm font-normal text-fg-muted">
+                {summary.equipment.total === 1 ? 'energy asset' : 'energy assets'}
+              </span>
+            </>
+          ) : null}
+        </Crossfade>
       }
-      footer={<FreshnessSummary freshness={summary.equipment.freshness} />}
+      footer={summary ? <FreshnessSummary freshness={summary.equipment.freshness} /> : 'Loading'}
     >
-      {summary.equipment.total === 0 && summary.siteMetrics.length === 0 ? (
-        <p className="text-sm text-fg-muted">No energy assets are assigned to this project yet.</p>
-      ) : (
-        <div className="flex flex-col gap-4">
-          <TypeBreakdown types={summary.equipment.byType} />
-          <div>
-            <h3 className="mb-1 text-xs font-medium text-fg-muted">
-              All energy assets, by DATOMS status
-            </h3>
-            <StatusCounts items={summary.equipment.byStatus} label="Energy assets by status" />
-          </div>
-          {summary.assets.length > 0 ? (
-            <div>
-              <h3 className="mb-2 text-xs font-medium text-fg-muted">
-                Latest values, as reported per asset
-              </h3>
-              <ul
-                aria-label="Energy assets"
-                // A scrolling region must be reachable by keyboard.
-                // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
-                tabIndex={0}
-                className="flex max-h-96 flex-col gap-2 overflow-y-auto"
-              >
-                {summary.assets.map((item) => (
-                  <EnergyRow key={item.assetId} item={item} project={project} />
-                ))}
-              </ul>
-            </div>
+      <Crossfade loading={!summary} skeleton={<LoadingState label="Loading energy" />}>
+        {summary ? (
+          <EnergyBody summary={summary} project={project} allowed={access.allowed} />
+        ) : null}
+      </Crossfade>
+    </LiveBox>
+  );
+}
+
+/** The loaded body of the energy box. */
+function EnergyBody({
+  summary,
+  project,
+  allowed,
+}: {
+  summary: EnergySummary;
+  project: ProjectRef;
+  allowed: boolean;
+}) {
+  return summary.equipment.total === 0 && summary.siteMetrics.length === 0 ? (
+    <p className="text-sm text-fg-muted">No energy assets are assigned to this project yet.</p>
+  ) : (
+    <div className="flex flex-col gap-4">
+      <TypeBreakdown types={summary.equipment.byType} />
+      <div>
+        <h3 className="mb-1 text-xs font-medium text-fg-muted">
+          All energy assets, by DATOMS status
+        </h3>
+        <StatusCounts items={summary.equipment.byStatus} label="Energy assets by status" />
+      </div>
+      {summary.assets.length > 0 ? (
+        <div>
+          <h3 className="mb-2 text-xs font-medium text-fg-muted">
+            Latest values, as reported per asset
+          </h3>
+          <ul
+            aria-label="Energy assets"
+            // A scrolling region must be reachable by keyboard.
+            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+            tabIndex={0}
+            className="flex max-h-96 flex-col gap-2 overflow-y-auto"
+          >
+            {summary.assets.map((item) => (
+              <EnergyRow key={item.assetId} item={item} project={project} />
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {summary.assetsTruncated ? (
+        <p className="text-sm">
+          This list shows the first {summary.assets.length} energy assets.{' '}
+          {allowed ? (
+            <Link
+              to={`/projects/${project.id}/energy`}
+              className="inline-flex min-h-11 items-center font-semibold underline underline-offset-2"
+            >
+              See all energy assets
+            </Link>
           ) : null}
-          {summary.assetsTruncated ? (
-            <p className="text-sm">
-              This list shows the first {summary.assets.length} energy assets.{' '}
-              {access.allowed ? (
-                <Link
-                  to={`/projects/${project.id}/energy`}
-                  className="inline-flex min-h-11 items-center font-semibold underline underline-offset-2"
-                >
-                  See all energy assets
-                </Link>
-              ) : null}
-            </p>
-          ) : null}
-          {summary.siteMetrics.length > 0 ? (
-            <div>
-              <h3 className="mb-2 text-xs font-medium text-fg-muted">Site-level records</h3>
-              <ul aria-label="Site-level records" className="flex flex-col gap-2">
-                {summary.siteMetrics.map((item) => (
-                  <EnergyRow key={item.assetId} item={item} project={project} />
-                ))}
-              </ul>
-              {summary.siteMetricsTruncated ? (
-                <p className="mt-2 text-sm text-fg-muted">More site-level records exist.</p>
-              ) : null}
-            </div>
+        </p>
+      ) : null}
+      {summary.siteMetrics.length > 0 ? (
+        <div>
+          <h3 className="mb-2 text-xs font-medium text-fg-muted">Site-level records</h3>
+          <ul aria-label="Site-level records" className="flex flex-col gap-2">
+            {summary.siteMetrics.map((item) => (
+              <EnergyRow key={item.assetId} item={item} project={project} />
+            ))}
+          </ul>
+          {summary.siteMetricsTruncated ? (
+            <p className="mt-2 text-sm text-fg-muted">More site-level records exist.</p>
           ) : null}
         </div>
-      )}
-    </LiveBox>
+      ) : null}
+    </div>
   );
 }
 

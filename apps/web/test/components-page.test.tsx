@@ -36,7 +36,7 @@ describe.each(Object.entries(widths))('components page at %s width', (_n, width)
   });
 });
 
-it('opens the side panel and switches theme', async () => {
+it('opens the side panel; there is no theme switch while Nexus is dark only', async () => {
   const user = userEvent.setup();
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -47,8 +47,28 @@ it('opens the side panel and switches theme', async () => {
   await user.click(screen.getByRole('button', { name: 'Open side panel' }));
   expect(screen.getByRole('dialog', { name: 'Asset panel' })).toBeInTheDocument();
   await user.keyboard('{Escape}');
-  await user.click(screen.getByRole('button', { name: /Theme:/ }));
-  expect(document.documentElement.dataset.theme).toMatch(/light|dark/);
+  // Dark only for now (docs/11 "Theme", UI-01): the switch is hidden until a light theme is designed.
+  expect(screen.queryByRole('button', { name: /Theme:/ })).toBeNull();
+});
+
+it('shows the UI-01 primitives: button states, glass, motion and loading cues', async () => {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={createTestRouter('/dev/components')} />
+    </QueryClientProvider>,
+  );
+  await screen.findByRole('heading', { name: 'Components' });
+  for (const title of ['Button states', 'Glass and glow', 'Motion', 'Loading cues']) {
+    expect(screen.getByRole('heading', { name: title })).toBeInTheDocument();
+  }
+  expect(screen.getByRole('button', { name: 'Saving…' })).toHaveAttribute('aria-busy', 'true');
+  expect(screen.getByRole('button', { name: 'Download CSV' })).toHaveAccessibleDescription(
+    'Chart a series first (demo reason).',
+  );
+  expect(screen.getByRole('progressbar', { name: 'Loading energy assets (demo)' })).toHaveAttribute(
+    'aria-valuenow',
+    '3',
+  );
 });
 
 describe('Tag', () => {

@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { settle } from '../e2e/settle';
 import { mockDeviceCard } from '../src/test/equipment';
 import { configBody } from '../src/test/handlers';
 import { mockAssets, mockEnergySummary, mockEquipmentSummary } from '../src/test/projectLive';
@@ -96,6 +97,8 @@ const sideways = (page: Page) =>
 async function axeBothThemes(page: Page, root: string) {
   for (const theme of ['light', 'dark']) {
     await page.evaluate((t) => (document.documentElement.dataset['theme'] = t), theme);
+    // Motion is on in this suite: let every fade and slide end before axe measures contrast.
+    await settle(page);
     const { violations } = await new AxeBuilder({ page }).include(root).analyze();
     expect(violations.map((v) => `${theme} ${v.id}: ${v.nodes[0]?.html ?? ''}`)).toEqual([]);
   }

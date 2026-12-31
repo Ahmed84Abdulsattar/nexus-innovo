@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import process from 'node:process';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { settle } from '../e2e/settle';
 import { createReceivedFake, makeReceived, type ReceivedFake } from '../src/test/dataIssues';
 import { createEventsFake } from '../src/test/events';
 import { configBody } from '../src/test/handlers';
@@ -111,20 +112,25 @@ async function signInAs(page: Page, label: string) {
 
 /** No sideways scroll, 44 px targets and axe (contrast included) inside `root`. */
 async function checkPage(page: Page, root = 'main') {
+  // Motion is on in this suite: let every fade and slide end before anything is measured, and measure the
+  // targets again until the layout has settled (a slow runner can catch a page between two layouts).
+  await settle(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
-  const small = await page
-    .locator(`${root} button:visible, ${root} a:visible, ${root} select:visible`)
-    .evaluateAll((elements) =>
-      elements
-        .filter((el) => {
-          const box = el.getBoundingClientRect();
-          return box.height < 44 || box.width < 44;
-        })
-        .map((el) => el.outerHTML),
-    );
-  expect(small).toEqual([]);
+  await expect(async () => {
+    const small = await page
+      .locator(`${root} button:visible, ${root} a:visible, ${root} select:visible`)
+      .evaluateAll((elements) =>
+        elements
+          .filter((el) => {
+            const box = el.getBoundingClientRect();
+            return box.height < 44 || box.width < 44;
+          })
+          .map((el) => el.outerHTML),
+      );
+    expect(small).toEqual([]);
+  }).toPass({ timeout: 5000 });
   const axe = await new AxeBuilder({ page }).include(root).analyze();
   expect(axe.violations.map((v) => `${v.id}: ${v.nodes[0]?.html ?? ''}`)).toEqual([]);
 }

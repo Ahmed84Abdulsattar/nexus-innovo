@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { symbolKey, toFeatureSpec } from '../src/components/map/arcgis/features';
-import { PIN_SIZE, SITE_GLYPH } from '../src/components/map/arcgis/pinSvg';
+import { BLOOM_PIN_SIZE, PIN_SIZE, SITE_GLYPH } from '../src/components/map/arcgis/pinSvg';
 import {
   PROJECT_TOKENS,
   clusterReduction,
@@ -132,7 +132,8 @@ describe('project marker renderer (portfolio map)', () => {
         const info = byValue(key);
         expect(info, key).toBeDefined();
         expect(info.symbol.type).toBe('picture-marker');
-        expect(info.symbol.width).toBe(`${PIN_SIZE}px`);
+        // A selected marker is drawn larger by its light-layer bloom (the pin itself keeps 32 px).
+        expect(info.symbol.width).toBe(`${selected ? BLOOM_PIN_SIZE : PIN_SIZE}px`);
       }
     }
   });

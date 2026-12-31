@@ -8,6 +8,7 @@ import {
   type SeriesFormat,
 } from '../../../lib/format-reported';
 import { bucketLine, drawnRange, drawsLast } from '../../../lib/bucket-line';
+import { seriesGlow } from '../../../lib/light-layer';
 import { DUBAI } from '../format';
 
 /**
@@ -274,7 +275,8 @@ export function buildTrendOption({
         connectNulls: false,
         showSymbol: true,
         symbol: 'none',
-        lineStyle: { color: colour(i), width: 2, type: DASHES[i % DASHES.length] },
+        // The series glows in its own colour (light layer); the band and the coverage bars never do.
+        ...seriesGlow(colour(i), { color: colour(i), width: 2, type: DASHES[i % DASHES.length] }),
         itemStyle: { color: colour(i) },
         z: 3,
       },

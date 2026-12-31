@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Header, PageLayout } from '../../app/layout';
-import { applyTheme, initialTheme, type Theme } from '../../app/theme';
+import { applyTheme, initialTheme, THEME_SWITCH_AVAILABLE, type Theme } from '../../app/theme';
 import { InnovoLogo } from '../../components/brand';
 import {
   Button,
@@ -21,6 +21,7 @@ import {
   Tag,
   Tr,
 } from '../../components/ui';
+import { FoundationShowcase } from './FoundationShowcase';
 import { BRAND_COLOURS, SWATCHES } from './swatches';
 
 /** The value of a brand token as written in tokens.css, read at run time. */
@@ -55,9 +56,12 @@ export function ComponentsPage() {
           title="Components"
           description="Innovo brand, tokens and base components."
         />
-        <Button variant="secondary" onClick={toggleTheme}>
-          Theme: {theme}. Switch to {theme === 'dark' ? 'light' : 'dark'}
-        </Button>
+        {/* Dark only for now (docs/11 "Theme"): the switch comes back with a light theme. */}
+        {THEME_SWITCH_AVAILABLE ? (
+          <Button variant="secondary" onClick={toggleTheme}>
+            Theme: {theme}. Switch to {theme === 'dark' ? 'light' : 'dark'}
+          </Button>
+        ) : null}
       </header>
 
       <Card aria-labelledby="br">
@@ -142,6 +146,8 @@ export function ComponentsPage() {
           <Button disabled>Disabled</Button>
         </div>
       </Card>
+
+      <FoundationShowcase />
 
       <Card aria-labelledby="ib">
         <CardTitle id="ib">InfoBox</CardTitle>

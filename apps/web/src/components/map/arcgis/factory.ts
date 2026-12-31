@@ -1,10 +1,11 @@
 // The ONLY file (with ArcgisMap.tsx) that imports @arcgis/core (CLAUDE.md hard rule 7, docs/09).
 // It is loaded lazily, so no other route pays for the SDK.
-import '@arcgis/core/assets/esri/themes/light/main.css';
+import '@arcgis/core/assets/esri/themes/dark/main.css';
 import './map.css';
 import esriConfig from '@arcgis/core/config';
 import type EsriExtent from '@arcgis/core/geometry/Extent';
 import type EsriFeatureLayer from '@arcgis/core/layers/FeatureLayer';
+import type EsriVectorTileLayer from '@arcgis/core/layers/VectorTileLayer';
 import type EsriMapView from '@arcgis/core/views/MapView';
 import type EsriSceneView from '@arcgis/core/views/SceneView';
 import { UAE_EXTENT, UAE_VIEW } from '../defaults';
@@ -32,8 +33,10 @@ import { readTokenColor } from '../colors';
 import type { MapExtent, MapFocus, MapLayerSpec, MapMarker } from '../types';
 import { diffMarkers, markerIdOf, toFeatureSpec, type FeatureRef } from './features';
 import { isAbortError, basemapStatusFor, type BasemapStatus } from './basemapStatus';
+import { hasTint, paletteFrom, tintStyleLayers, type StyleLayerLike } from './basemapTint';
 import {
   BASEMAP_BY_MODE,
+  BASEMAP_TINT,
   BUILDINGS_3D_URL,
   FIT_MIN_SCALE,
   GROUND_3D,
@@ -81,6 +84,30 @@ const ignoreAbort = (error: unknown) => {
 };
 
 /** Builds MapView (2D, satellite) or SceneView (3D). `getHandlers` is read at event time. */
+/**
+ * Gives Esri's dark vector basemap the Slate colours of the `--map-*` tokens (docs/11 "Map basemap"): each style
+ * layer that `basemapTint.ts` can classify gets its role's colour; everything else stays as Esri drew it. Raster
+ * layers (the imagery, the e2e stand-in) are left alone. A failure only means the map keeps Esri's colours.
+ */
+async function tintBasemap(layers: readonly unknown[]): Promise<void> {
+  const palette = paletteFrom((token) => readTokenColor(token));
+  if (!hasTint(palette)) return;
+  for (const candidate of layers) {
+    const layer = candidate as EsriVectorTileLayer;
+    if (layer.type !== 'vector-tile') continue;
+    try {
+      await layer.load();
+      const style = layer.currentStyleInfo?.style as { layers?: StyleLayerLike[] } | undefined;
+      for (const { id, paint } of tintStyleLayers(style?.layers ?? [], palette)) {
+        layer.setPaintProperties(id, paint);
+      }
+    } catch (error) {
+      if (!isAbortError(error))
+        console.warn('Basemap tint skipped', error instanceof Error ? error.name : 'error');
+    }
+  }
+}
+
 export function createArcgisFactory(getHandlers: () => SurfaceHandlers): SurfaceFactory {
   return {
     async create(mode, container, isStale) {
@@ -314,6 +341,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           if (!destroyed && basemap.referenceLayers.length > 0) {
             basemap.baseLayers.addMany(basemap.referenceLayers.removeAll());
           }
+          if (!destroyed && BASEMAP_TINT) void tintBasemap(basemap.baseLayers.toArray());
           return basemapStatusFor(undefined);
         })
         .catch((error: unknown) => basemapStatusFor(error))
@@ -520,6 +548,16 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           .catch(ignoreAbort);
       });
 
+      // While the camera moves, glass panels over the map drop their blur (`data-map-moving`, tailwind.css `glass`):
+      // a moving blur costs frames and smears the text under it.
+      const movingHandle = reactiveUtils.watch(
+        () => view.stationary,
+        (stationary) => {
+          if (stationary) delete element.dataset['mapMoving'];
+          else element.dataset['mapMoving'] = '';
+        },
+      );
+
       const watchHandle = reactiveUtils.watch(
         () => view.stationary,
         (stationary) => {
@@ -612,6 +650,7 @@ export function createArcgisFactory(getHandlers: () => SurfaceHandlers): Surface
           destroyed = true;
           clickHandle.remove();
           watchHandle.remove();
+          movingHandle.remove();
           for (const handle of handles) handle.remove();
           view.destroy();
           element.remove();

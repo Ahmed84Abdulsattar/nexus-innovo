@@ -77,7 +77,7 @@ export function ConfirmDialog({
   return (
     <Dialog.Root open={open} onOpenChange={(next) => (pending ? undefined : onOpenChange(next))}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[60] bg-brand-slate/60" />
+        <Dialog.Overlay className="fixed inset-0 z-[60] bg-brand-slate/60 motion-safe:animate-fade-in" />
         <Dialog.Content
           role="alertdialog"
           onOpenAutoFocus={(event) => {
@@ -93,7 +93,7 @@ export function ConfirmDialog({
             event.preventDefault();
             returnFocus(opener.current);
           }}
-          className="fixed top-1/2 left-1/2 z-[70] max-h-[90dvh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border border-t-4 border-t-accent bg-surface-raised px-5 pt-5 text-fg shadow-overlay [overflow-wrap:anywhere]"
+          className="fixed top-1/2 left-1/2 z-[70] max-h-[90dvh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border border-t-4 border-t-accent bg-surface-raised px-5 pt-5 text-fg shadow-overlay [overflow-wrap:anywhere] motion-safe:animate-fade-in"
         >
           <Dialog.Title className="text-lg font-semibold tracking-tight">{title}</Dialog.Title>
           <Dialog.Description asChild>
@@ -127,12 +127,14 @@ export function ConfirmDialog({
             </Dialog.Close>
             <Button
               onClick={confirm}
+              busy={pending}
+              busyLabel="Working…"
               aria-disabled={pending || blocked || undefined}
               className={
                 pending ? WAITING : 'aria-disabled:cursor-not-allowed aria-disabled:opacity-60'
               }
             >
-              {pending ? 'Working…' : confirmLabel}
+              {confirmLabel}
             </Button>
           </div>
         </Dialog.Content>

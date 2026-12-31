@@ -244,7 +244,7 @@ describe('GET /v1/config', () => {
       const body = configResponseSchema.parse(
         (await t.get('/v1/config', await t.token({ claims: { oid: ALICE } }))).json(),
       );
-      expect(body.arcgis.basemaps.map2d).toBe('arcgis/light-gray');
+      expect(body.arcgis.basemaps.map2d).toBe('arcgis/dark-gray');
       expect(body.arcgis.extent.xmin).toBeLessThan(body.arcgis.initialView.longitude);
       expect(body.arcgis.extent.xmax).toBeGreaterThan(body.arcgis.initialView.longitude);
       expect(body.arcgis.extent.ymin).toBeLessThan(body.arcgis.initialView.latitude);

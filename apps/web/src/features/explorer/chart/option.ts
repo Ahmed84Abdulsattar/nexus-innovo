@@ -10,6 +10,7 @@ import {
   type SeriesFormat,
 } from '../../../lib/format-reported';
 import { bucketLine, drawnRange, drawsLast, seriesFormat } from '../../../lib/bucket-line';
+import { seriesGlow } from '../../../lib/light-layer';
 import { formatCount, unitSuffix } from '../format';
 import { formatDubaiDateTime, formatDubaiDay } from '../time';
 
@@ -292,7 +293,8 @@ export function buildOption({
         symbolSize: 7,
         showSymbol: true,
         connectNulls: false,
-        lineStyle: { color, width: 2 },
+        // The series glows in its own colour (light layer); the band never does.
+        ...seriesGlow(color, { color, width: 2 }),
         itemStyle: { color },
         data: markedItems(line.data),
       });

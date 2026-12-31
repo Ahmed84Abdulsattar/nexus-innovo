@@ -2,10 +2,11 @@ import type { MapMode } from '../types';
 
 /**
  * ArcGIS basemap ids per mode (docs/09 sections 3 and 4). They are Esri service names, not data.
- * The key needs the basemap, elevation and (for 3D buildings) 3D content privileges.
+ * The key needs the basemap, elevation and (for 3D buildings) 3D content privileges. 2D is Esri's dark
+ * vector basemap (direction B is dark), tinted to the Slate map tokens at load (`basemapTint.ts`).
  */
 export const BASEMAP_BY_MODE: Record<MapMode, string> = {
-  '2d': 'arcgis/navigation',
+  '2d': 'arcgis/dark-gray',
   satellite: 'arcgis/imagery',
   '3d': 'arcgis/imagery',
 };
@@ -50,3 +51,9 @@ export const LABEL_HALO_SIZE = 2;
 
 /** Pin labels show only when zoomed in past this scale (about city level), to clear basemap text. */
 export const LABEL_MIN_SCALE = 1_000_000;
+
+/**
+ * Tint the 2D vector basemap to the `--map-*` tokens of tokens.css (docs/11 "Map basemap"). Set false to show
+ * Esri's own dark colours; a theme without the tokens (the parked light theme) keeps them too.
+ */
+export const BASEMAP_TINT = true;

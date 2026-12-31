@@ -4,6 +4,9 @@
 @import '@fontsource/poppins/latin-400.css';
 @import '@fontsource/poppins/latin-500.css';
 @import '@fontsource/poppins/latin-600.css';
+/* JetBrains Mono for figures and ids (gate 2), self-hosted the same way: latin, 400 and 500 only. */
+@import '@fontsource/jetbrains-mono/latin-400.css';
+@import '@fontsource/jetbrains-mono/latin-500.css';
 @import './tokens.css';
 
 /* Wire the tokens into Tailwind utilities (bg-surface, text-fg, border-border, ...). */
@@ -42,6 +45,38 @@
   --shadow-pop: var(--shadow-md);
   --shadow-overlay: var(--shadow-lg);
   --font-sans: var(--font-sans);
+  /* UI-01 */
+  --color-surface-chrome: var(--surface-chrome);
+  --color-surface-overlay: var(--surface-overlay);
+  --color-surface-zebra: var(--surface-zebra);
+  --color-surface-row-hover: var(--surface-row-hover);
+  --color-surface-inset: var(--surface-inset);
+  --color-border-line-strong: var(--border-line-strong);
+  --color-fg-secondary: var(--fg-secondary);
+  --color-fg-off: var(--fg-off);
+  --color-primary-press: var(--primary-press);
+  --color-primary-busy: var(--primary-busy);
+  --color-select: var(--select);
+  --color-info: var(--info);
+  --radius-xs: var(--radius-xs);
+  --font-mono: var(--font-mono);
+  --ease-in: var(--ease-in);
+  --ease-move: var(--ease-move);
+  --color-glass: var(--glass-bg);
+  --color-glass-hairline: var(--glass-hairline);
+  --color-wash: var(--wash);
+  --ease-out-quart: var(--ease-out-quart);
+  --ease-out-expo: var(--ease-out-expo);
+  --shadow-glow: var(--glow-soft);
+  --shadow-glow-focus: var(--glow-focus);
+}
+
+/* Enter animations (UI-01): use them behind `motion-safe:`, so reduced motion gets none. */
+@theme {
+  --animate-fade-in: nexus-fade-in var(--motion-base) var(--ease-out-quart) both;
+  --animate-slide-up: nexus-slide-up var(--motion-slow) var(--ease-out-expo) both;
+  --animate-slide-in-right: nexus-slide-in-right var(--motion-slow) var(--ease-out-expo) both;
+  --animate-slide-in-left: nexus-slide-in-left var(--motion-slow) var(--ease-out-expo) both;
 }
 
 @layer base {
@@ -91,4 +126,315 @@
     0.75rem 100%,
     0.75rem 100%;
   background-attachment: local, local, scroll, scroll;
+}
+
+/*
+ * UI-01: glass, glow, loading cues and motion (docs/11 "Glass and glow", "Loading", "Motion"). Only transform and
+ * opacity are animated. Every rule that moves something is switched off under prefers-reduced-motion at the end.
+ */
+
+/* A panel floating over the map (GlassPanel): 78% over the dark 2D basemap, 88% over imagery (`data-over='imagery'`:
+   satellite and 3D), and 92% without blur while the map moves (the adapter marks its view `data-map-moving`; a
+   panel in the same map region follows it). Without
+   backdrop-filter all fall back to the opaque surface. */
+@utility glass {
+  position: relative;
+  background-color: var(--surface);
+  border: 1px solid var(--glass-hairline);
+  box-shadow: var(--edge-hi, 0 0 transparent), var(--glass-highlight), var(--shadow-md);
+  /* Edge light (sheet 11): light catching the top-left edge, drawn over the 1 px hairline. */
+  &::before {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    padding: 1px;
+    background: var(--edge-light, none);
+    -webkit-mask:
+      linear-gradient(var(--mask-opaque) 0 0) content-box,
+      linear-gradient(var(--mask-opaque) 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+    z-index: 2;
+  }
+  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    background-color: var(--glass-bg);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.15);
+    backdrop-filter: blur(var(--glass-blur)) saturate(1.15);
+    &[data-over='imagery'] {
+      background-color: var(--glass-imagery-bg);
+    }
+    [data-map-mode]:has([data-map-moving]) & {
+      background-color: var(--glass-pan-bg);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+  }
+}
+
+/* The only two glows (gate 2). glow-soft: something being hovered or dragged (`data-dragging`); glow-focus: the Aqua
+   focus ring with a halo (the outline stays). Never a permanent glow on a marker, a status or a selection. */
+@utility glow-soft {
+  &:hover,
+  &[data-dragging] {
+    box-shadow: var(--glow-soft);
+  }
+}
+@utility glow-focus {
+  &:focus-visible {
+    box-shadow: var(--glow-focus);
+  }
+}
+
+/* A row of a table or list that can be picked (gate 2 focus styles): the wash on hover, an inset focus ring that a
+   scrolling container cannot clip, and the near-white bar of the selection (`aria-selected`, `aria-current`,
+   `aria-pressed` or `data-selected`). The selection is never a glow and never Aqua. */
+@utility row-interactive {
+  /* Hover light (sheet 11): a 4% wash over the row-hover surface and an edge-light border; a selected row keeps
+     only its near-white bar. */
+  &:hover:not(
+      [aria-selected='true'],
+      [aria-current='true'],
+      [aria-current='page'],
+      [aria-pressed='true'],
+      [data-selected]
+    ) {
+    background-color: var(--surface-row-hover);
+    background-image: linear-gradient(
+      var(--hover-wash, transparent),
+      var(--hover-wash, transparent)
+    );
+    box-shadow: var(--hover-edge, 0 0 transparent);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
+  &[aria-selected='true'],
+  &[aria-current='true'],
+  &[aria-current='page'],
+  &[aria-pressed='true'],
+  &[data-selected] {
+    box-shadow: inset 3px 0 0 var(--select);
+  }
+}
+
+/* A card that opens something (sheet 11): the hover wash and a soft Aqua rim. Focus keeps its own ring. */
+@utility card-interactive {
+  &:hover {
+    background-image: linear-gradient(
+      var(--hover-wash, transparent),
+      var(--hover-wash, transparent)
+    );
+    box-shadow: var(--aqua-rim, 0 0 transparent);
+  }
+}
+
+/* The tick before a box title (sheet 11): 2 x 14 px neon with a bloom. Box titles only, never a box border or a
+   side stripe; it collapses when the light layer is off (--lux: 0). */
+@utility title-tick {
+  &::before {
+    content: '';
+    display: inline-block;
+    width: calc(2px * var(--lux, 0));
+    height: 14px;
+    margin-right: calc(10px * var(--lux, 0));
+    border-radius: 1px;
+    background: var(--neon, transparent);
+    box-shadow: var(--neon-bloom, 0 0 transparent);
+    vertical-align: -1px;
+  }
+}
+
+/* The 1 px neon line along the top edge of the app bar (sheet 11), fading at both ends. The app bar only. */
+@utility neon-edge {
+  position: relative;
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    height: 1px;
+    background: var(--neon-line, none);
+    filter: var(--neon-bloom-f, opacity(1));
+    pointer-events: none;
+  }
+}
+
+/* The current tab's 2 px marker with a bloom (sheet 11), for the tab rows the screen tasks restyle. */
+@utility tab-current {
+  position: relative;
+  &::after {
+    content: '';
+    position: absolute;
+    inset: auto 0.5rem 0;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--neon, var(--focus-ring));
+    box-shadow: var(--neon-bloom, 0 0 transparent);
+  }
+}
+
+/* Skeleton block (sheet 11): a flat base with the light sweep moving across it (transform only), never a pulse. */
+@utility skeleton {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background-color: var(--skeleton-base);
+  border-radius: var(--radius-sm);
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image: var(
+      --sweep,
+      linear-gradient(90deg, transparent, var(--skeleton-sheen), transparent)
+    );
+    transform: translateX(-100%);
+    animation: nexus-sheen var(--dur-sweep, 1.6s) var(--ease-sweep, ease-in-out) infinite;
+  }
+}
+
+/* A busy primary button (sheet 11): the strong sweep loops behind the label while the work runs. */
+@utility sweep-busy {
+  isolation: isolate;
+  overflow: hidden;
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background-image: var(--sweep-strong, none);
+    transform: translateX(-100%);
+    animation: nexus-sheen var(--dur-sweep, 1.6s) var(--ease-sweep, ease-in-out) infinite;
+    pointer-events: none;
+  }
+}
+
+/* A loading cue that stays invisible for the first 300 ms, so a quick answer never flashes it. */
+@utility cue-delay {
+  animation: nexus-cue-in var(--motion-fast) linear var(--cue-delay) both;
+}
+
+/* Reserves the width of a label that is not shown (the busy and success labels of a button). */
+@utility reserve-label {
+  visibility: hidden;
+  &::after {
+    content: attr(data-label);
+  }
+}
+
+/* Spinner: one rotating arc. */
+@utility spin {
+  animation: nexus-spin 0.8s linear infinite;
+}
+
+/* The indeterminate bar along a top edge (the map while it loads). */
+@utility progress-indeterminate {
+  animation: nexus-indeterminate 1.3s var(--ease-out-quart) infinite;
+}
+
+@keyframes nexus-sheen {
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes nexus-cue-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes nexus-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes nexus-indeterminate {
+  from {
+    transform: translateX(-100%) scaleX(0.4);
+  }
+  to {
+    transform: translateX(250%) scaleX(0.4);
+  }
+}
+@keyframes nexus-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes nexus-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(32px);
+  }
+}
+@keyframes nexus-slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+@keyframes nexus-slide-in-left {
+  from {
+    opacity: 0;
+    transform: translateX(-24px);
+  }
+}
+@keyframes nexus-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+/*
+ * Page changes (components/motion/PageTransition). Where the browser has the View Transitions API the old page
+ * fades out while the new one rises in (the rise is done by PageTransition with the Web Animations API); the header
+ * and the nav keep still. Without the API the new page just rises in: the fade fallback.
+ */
+::view-transition-old(root) {
+  animation: nexus-fade-out var(--motion-fast) var(--ease-in) both;
+}
+::view-transition-new(root) {
+  animation: none;
+}
+::view-transition-group(nexus-chrome),
+::view-transition-old(nexus-chrome),
+::view-transition-new(nexus-chrome) {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+  .skeleton::after,
+  .sweep-busy::after,
+  .spin,
+  .progress-indeterminate {
+    animation: none;
+  }
+  /* Sweeps are off; the static light (edges, ticks, blooms) stays. */
+  .skeleton::after,
+  .sweep-busy::after {
+    opacity: 0;
+  }
+  /* A loading cue still waits 300 ms (that is not motion), then appears at once instead of fading in: no text is
+     ever half-faded, so it is never read at a low contrast. */
+  .cue-delay {
+    animation-timing-function: steps(1, start);
+  }
+  /* A spinner that cannot spin still says it is busy: it pulses its opacity, a slow change, not a movement. */
+  .spin {
+    animation: nexus-cue-in 1.2s ease-in-out infinite alternate;
+  }
+  .progress-indeterminate {
+    transform: none;
+    width: 100%;
+    opacity: 0.6;
+  }
 }

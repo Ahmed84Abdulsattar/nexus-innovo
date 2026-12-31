@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
+import { axeSummary } from './axe-summary';
 
 const viewports = {
   xl: { width: 1440, height: 900 },
@@ -23,7 +24,7 @@ for (const [name, viewport] of Object.entries(viewports)) {
 
       // Real-browser axe scan, including colour contrast.
       const results = await new AxeBuilder({ page }).analyze();
-      expect(results.violations.map((v) => v.id)).toEqual([]);
+      expect(axeSummary(results)).toEqual([]);
 
       await page.screenshot({
         path: `e2e/screenshots/components-${name}-${theme}.png`,

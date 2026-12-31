@@ -1,5 +1,6 @@
 import { createBrowserRouter, createMemoryRouter, type RouteObject } from 'react-router';
 import { NotFound, PageLoading, RouteError } from '../components/feedback';
+import { withViewTransitions } from '../components/motion';
 import {
   adminIntegrationsRoute,
   adminLinkingRoute,
@@ -95,6 +96,7 @@ export const routes: RouteObject[] = [
   },
 ];
 
-export const createAppRouter = () => createBrowserRouter(routes);
+/** The app's router. A navigation to another page uses the View Transitions API where it can (docs/11 "Motion"). */
+export const createAppRouter = () => withViewTransitions(createBrowserRouter(routes));
 export const createTestRouter = (path: string) =>
   createMemoryRouter(routes, { initialEntries: [path] });

@@ -30,7 +30,7 @@ export function SidePanel({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-brand-slate/60" />
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-brand-slate/60 motion-safe:animate-fade-in" />
         <Dialog.Content
           onCloseAutoFocus={(event) => {
             const el = opener.current;
@@ -46,6 +46,11 @@ export function SidePanel({
             side === 'left'
               ? 'md:right-auto md:left-0 md:border-r'
               : 'md:right-0 md:left-auto md:border-l',
+            // Slides in from its edge (docs/11 "Motion"); nothing moves with reduced motion.
+            'motion-safe:animate-slide-up',
+            side === 'left'
+              ? 'md:motion-safe:animate-slide-in-left'
+              : 'md:motion-safe:animate-slide-in-right',
           ].join(' ')}
         >
           <div className="mb-3 flex items-start justify-between gap-2">

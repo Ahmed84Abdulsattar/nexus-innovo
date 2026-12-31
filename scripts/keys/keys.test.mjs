@@ -414,13 +414,13 @@ const ARCGIS_KEY = 'ARCGIS_API_KEY';
 const arcgisKey = () => `AAPT${randomBytes(48).toString('base64url')}`;
 
 test('arcgis: the basemap is read from the web app, and a valid key gets its style with one call', async () => {
-  assert.equal(basemapOf(await readText(ARCGIS_SETTINGS_FILE)), 'arcgis/navigation');
+  assert.equal(basemapOf(await readText(ARCGIS_SETTINGS_FILE)), 'arcgis/dark-gray');
   const key = arcgisKey();
   const { code, out, calls } = await run(['arcgis'], {
     env: { ARCGIS_API_KEY: key },
     handler: (url, init) => {
       assert.equal(url.hostname, 'basemapstyles-api.arcgis.com');
-      assert.equal(url.pathname, '/arcgis/rest/services/styles/v2/styles/arcgis/navigation');
+      assert.equal(url.pathname, '/arcgis/rest/services/styles/v2/styles/arcgis/dark-gray');
       assert.equal(init.headers.referer, 'http://localhost:5173/');
       return json({ version: 8, sources: { esri: {} }, layers: [] });
     },

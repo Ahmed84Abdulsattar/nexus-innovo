@@ -14,12 +14,17 @@ it('tokens.ts lists exactly the state and status tokens declared in tokens.css',
   expect([...new Set(declared)].sort()).toEqual([...STATE_STATUS_TOKENS].sort());
 });
 
-/** Token values of one block (`:root` = light, `[data-theme='dark']` = dark). */
+/**
+ * Token values of every block with this exact selector, merged in file order (`:root` = the light block and the
+ * UI-01 additions, `[data-theme='dark']` = dark). Only six-digit hex values; the composite block (`:root,` with
+ * other selectors) holds no colours of its own.
+ */
 function block(selector: string): Record<string, string> {
-  const start = css.indexOf(selector);
-  const body = css.slice(css.indexOf('{', start) + 1, css.indexOf('\n}', start));
   const out: Record<string, string> = {};
-  for (const m of body.matchAll(/--([a-z0-9-]+):\s*(#[0-9a-fA-F]{6})\b/g)) out[m[1]!] = m[2]!;
+  const escaped = selector.replace(/[[\]'.]/g, '\\$&');
+  for (const m of css.matchAll(new RegExp(`^${escaped} \\{([\\s\\S]*?)^\\}`, 'gm'))) {
+    for (const v of m[1]!.matchAll(/--([a-z0-9-]+):\s*(#[0-9a-fA-F]{6})\b/g)) out[v[1]!] = v[2]!;
+  }
   return out;
 }
 
@@ -134,5 +139,109 @@ describe.each(Object.entries(slateThemes))('%s (S8-03)', (_name, t) => {
         );
       }
     }
+  });
+});
+
+// UI-01 (gate 2): the new surfaces, text and action colours, in both themes.
+describe.each(Object.entries(themes))('%s theme, design system pairs (UI-01)', (_name, t) => {
+  const surfaces = [
+    'bg',
+    'surface',
+    'surface-raised',
+    'surface-overlay',
+    'surface-zebra',
+    'surface-row-hover',
+    'surface-inset',
+  ];
+  it.each(['fg', 'fg-secondary', 'fg-muted', 'error', 'info'])(
+    'text --%s is at least 4.5:1 on every surface',
+    (fg) => {
+      for (const bg of surfaces) {
+        expect(contrast(read(t, fg), read(t, bg)), bg).toBeGreaterThanOrEqual(4.5);
+      }
+    },
+  );
+
+  it.each(['primary', 'primary-hover', 'primary-press', 'primary-busy'])(
+    'the primary button text is at least 4.5:1 on --%s',
+    (bg) => {
+      expect(contrast(read(t, 'primary-fg'), read(t, bg))).toBeGreaterThanOrEqual(4.5);
+    },
+  );
+
+  it('the selection ring, the focus ring and the markers are at least 3:1 on every surface', () => {
+    for (const bg of surfaces) {
+      // Gate 2's steel "finished" (#6F8695) is 2.95:1 on the dark overlay (menus, dialogs): markers are not drawn
+      // there, and the state tag always has its words. Raised with the design review (UI-01 report).
+      const markers = SWATCHES.map((s) => s.token).filter(
+        (token) => !(bg === 'surface-overlay' && token === 'state-finished'),
+      );
+      for (const token of ['select', 'focus-ring', ...markers]) {
+        expect(contrast(read(t, token), read(t, bg)), `${token} on ${bg}`).toBeGreaterThanOrEqual(
+          3,
+        );
+      }
+    }
+  });
+});
+
+/** `fg` at `alpha` over `bg` (sRGB), as the browser composites a translucent layer. */
+function over(fg: string, alpha: number, bg: string): string {
+  const ch = (h: string, i: number) => parseInt(h.slice(i, i + 2), 16);
+  return `#${[1, 3, 5]
+    .map((i) =>
+      Math.round(ch(fg, i) * alpha + ch(bg, i) * (1 - alpha))
+        .toString(16)
+        .padStart(2, '0'),
+    )
+    .join('')}`;
+}
+
+describe('dark: the light layer keeps every pair (gate 2 sheet 11)', () => {
+  const t = themes.dark;
+  const white = '#ffffff';
+
+  it('--border-strong (lineControl #7F95A4) is at least 3:1 on every surface it borders', () => {
+    expect(read(t, 'border-strong')).toBe('#7f95a4');
+    for (const bg of [
+      'bg',
+      'surface',
+      'surface-raised',
+      'surface-overlay',
+      'selected',
+      'surface-zebra',
+      'surface-row-hover',
+      'surface-inset',
+    ]) {
+      expect(contrast(read(t, 'border-strong'), read(t, bg)), bg).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it.each(['fg', 'fg-secondary', 'fg-muted'])(
+    '--%s under the hover wash and the sweep peaks',
+    (fg) => {
+      for (const [bg, alpha] of [
+        ['surface-row-hover', 0.04], // a hovered row
+        ['surface', 0.04], // a hovered card
+        ['surface', 0.07], // the card sweep at its peak
+      ] as const) {
+        expect(
+          contrast(read(t, fg), over(white, alpha, read(t, bg))),
+          `${bg} + ${alpha}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    },
+  );
+
+  it('the busy label stays AA under the strong sweep at its peak (22%)', () => {
+    expect(
+      contrast(read(t, 'primary-fg'), over(white, 0.22, read(t, 'primary-busy'))),
+    ).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('the neon tick and the site line are at least 3:1', () => {
+    expect(contrast(read(t, 'neon'), read(t, 'surface-raised'))).toBeGreaterThanOrEqual(3);
+    const ground = read(t, 'map-land');
+    expect(contrast(over(read(t, 'neon'), 0.6, ground), ground)).toBeGreaterThanOrEqual(3);
   });
 });

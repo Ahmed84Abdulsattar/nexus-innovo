@@ -41,8 +41,8 @@ export function ExplorerError({
       {retry || action ? (
         <div className="mt-3 flex flex-wrap gap-2">
           {retry ? (
-            <Button variant="secondary" onClick={onRetry} disabled={retrying}>
-              {retrying ? 'Retrying…' : 'Try again'}
+            <Button variant="secondary" onClick={onRetry} busy={retrying} busyLabel="Retrying…">
+              Try again
             </Button>
           ) : null}
           {action}

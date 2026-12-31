@@ -27,7 +27,9 @@ export function InfoBox({ title, updated, stale, children, className }: InfoBoxP
         className,
       )}
     >
-      <h3 className="text-xs font-medium tracking-wide text-fg-muted uppercase">{title}</h3>
+      <h3 className="title-tick text-xs font-medium tracking-wide text-fg-muted uppercase">
+        {title}
+      </h3>
       <div className="my-2 text-2xl font-semibold tracking-tight">{empty ? '—' : children}</div>
       <p className="flex items-center gap-1 text-xs text-fg-muted">
         {stale && <ClockIcon />}

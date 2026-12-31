@@ -174,10 +174,12 @@ export function ResolveReportDialog({ item, opener, onClose, onAnswer }: DialogP
                 {/* aria-disabled, not disabled: a disabled button would drop the keyboard focus. */}
                 <Button
                   type="submit"
+                  busy={busy}
+                  busyLabel="Saving…"
                   aria-disabled={busy || undefined}
                   className="aria-disabled:cursor-wait aria-disabled:opacity-60"
                 >
-                  {busy ? 'Saving…' : 'Mark resolved'}
+                  Mark resolved
                 </Button>
               </div>
             </form>

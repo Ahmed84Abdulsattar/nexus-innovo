@@ -17,7 +17,9 @@ export default defineConfig({
   outputDir: './e2e/results',
   snapshotPathTemplate: '{testDir}/screenshots/{arg}{ext}',
   // Traces, videos and screenshots-on-failure stay off: with a real key the SDK puts it in tile URLs.
-  use: { baseURL: origin, trace: 'off', video: 'off' },
+  // Reduced motion (UI-01): pages and panels enter at once, so axe never measures text mid-fade. The motion itself is
+  // checked with motion on by e2e/motion.spec.ts.
+  use: { baseURL: origin, trace: 'off', video: 'off', reducedMotion: 'reduce' },
   webServer: {
     command: `pnpm exec vite --port ${port}`,
     url: `${origin}/dev/components`,

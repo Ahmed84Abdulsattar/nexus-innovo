@@ -190,6 +190,8 @@ async function readPatches(
 
 /** Colour distance under which a pixel "is" the token colour (anti-aliasing, a grey on a light map). */
 const MATCH = 48;
+/** The smaller floor between a hollow (unknown) pin and a filled one: their shapes differ too. */
+const HOLLOW_FILLED_MATCH = 20;
 
 type Shape = PinLook['shape'];
 
@@ -310,7 +312,8 @@ export interface PinColourOptions {
  *   glyph in the token;
  * - the selected pin (when `checkRing`): a ring in the `fg` token on its lower half (the name
  *   label sits above);
- * - the statuses (or states) on the map never share a colour.
+ * - the statuses (or states) on the map never share a colour (the hollow unknown may sit closer to a
+ *   filled grey, at least HOLLOW_FILLED_MATCH apart: its outline tells it apart too).
  * Round asset pins and square project markers are read with their own geometry (`PinLook.shape`).
  * Labels, glyphs and the basemap are outside the bands, so a busy basemap does not matter. Retries
  * until the picture markers have drawn.
@@ -323,9 +326,15 @@ export async function expectPinColours(
 ): Promise<void> {
   const tokens = [...new Set([...looks.values()].map((l) => l.token)), 'fg'];
   const colours = await tokenColours(page, tokens);
+  // The unknown pin is told apart by its look too (an outline only, no fill), so in the dark theme its
+  // grey may sit closer to a filled grey (off, finished) than two filled pins may: a smaller floor,
+  // never the same colour. Two filled pins, or two outlines, keep the full distance.
+  const hollow = new Set([...looks.values()].filter((l) => l.hollow).map((l) => l.token));
   for (const a of tokens) {
     for (const b of tokens) {
-      if (a < b && distance(colours.get(a)!, colours.get(b)!) < MATCH) {
+      const shapeTells = hollow.has(a) !== hollow.has(b) && a !== 'fg' && b !== 'fg';
+      const floor = shapeTells ? HOLLOW_FILLED_MATCH : MATCH;
+      if (a < b && distance(colours.get(a)!, colours.get(b)!) < floor) {
         throw new Error(`${a} and ${b} have the same colour, so the map cannot tell them apart`);
       }
     }
@@ -594,7 +603,7 @@ const tileInfo = (size: number, scale0: number, levels: number) => ({
 });
 
 /**
- * The tiling schemes of the real basemap styles. Esri's vector basemaps (arcgis/navigation, the
+ * The tiling schemes of the real basemap styles. Esri's vector basemaps (arcgis/dark-gray, the
  * 2D mode) use 512 px tiles with level 0 at 1:295,828,764; the imagery (satellite and 3D) uses
  * 256 px tiles with level 0 at 1:591,657,528. So the same zoom number is a different scale: level
  * n of the vector scheme is level n + 1 of the imagery. A camera that assumed 256 px zoom numbers

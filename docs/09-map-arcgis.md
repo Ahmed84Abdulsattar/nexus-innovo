@@ -52,7 +52,7 @@ export interface MapViewProps {
 - Colours come from `styles/tokens.css`. ArcGIS renderers read them through a small token map, so they are never hard-coded in the adapter.
 
 ## 3. Portfolio map (top level)
-- **View:** `MapView` (2D), basemap `arcgis/light-gray` or `arcgis/navigation`, centred on the UAE (≈ 24.4 N, 54.4 E, zoom 7). It is constrained to the UAE extent plus a margin.
+- **View:** `MapView` (2D), basemap `arcgis/dark-gray` (Esri's dark vector basemap, tinted to the Slate map tokens at load; UI-01, docs/11 "Map basemap"), centred on the UAE (≈ 24.4 N, 54.4 E, zoom 7). It is constrained to the UAE extent plus a margin.
 - **Extent (confirmed by Ahmed on 2026-10-19):** 51.0 to 57.0 E, 22.0 to 26.6 N. It is a config value (`UAE_EXTENT` and `INITIAL_VIEW` in `apps/api/src/modules/config/client-config.ts`, served by `GET /v1/config`); do not hard-code it elsewhere.
 - **Layer:** the same client-side `FeatureLayer` as the site map (fields `id`, `kind`, `label`, `colorKey`, `icon`, `token`, `symbol`), one marker per project with coordinates. A project without coordinates is listed as "Not on map" and never placed.
 - **Symbol (portfolio markers, S2-03 follow-up):** one **rounded-square site tile per project** with a construction-site glyph (a tower crane over a building, `SITE_GLYPH` in `arcgis/pinSvg.ts`) inside, drawn as an SVG data URI in a `PictureMarkerSymbol` (`projectPinSvg`), 32 px like an asset pin. The square shape tells a project from a round asset pin; the glyph is the same for every project, because the API has no project category to choose an icon from (`type` is free text). The tile colour is the project `state` through the existing `state-*` tokens (`markerToken`): active, central store, finished, in bid. **An unknown state, or any state with no token, is a hollow tile** (outline in `status-unknown`, the page background inside, the glyph in the outline colour), so colour is never the only cue. The tile has a `bg`-coloured edge, so it reads on the light 2D basemap and on satellite imagery alike, and 3D draws the same picture (ADR 0008). Renderer keys are `project|<token>` plus `|sel` when selected (`projectKey` in `arcgis/symbols.ts`); a page's `icon` value is ignored for a project and the feature carries `icon: 'site'`.
@@ -71,7 +71,7 @@ export interface MapViewProps {
 
 ## 4. Project site map (Level 1)
 - **Mode switch** (radio): 2D, Satellite or 3D.
-  - **2D:** `MapView` + `arcgis/navigation` (or `arcgis/topographic`).
+  - **2D:** `MapView` + `arcgis/dark-gray`, with the Slate tint (`basemapTint.ts`; `BASEMAP_TINT = false` in `settings.ts` switches it off).
   - **Satellite:** `MapView` + `arcgis/imagery` (or `arcgis/imagery/standard` with labels).
   - **Basemap labels under the markers (S2-03 real-key fix):** the SDK draws a basemap's reference layers (the place labels of the imagery style) above every operational layer, so a city label covered the marker on that city ("Al Ain" over its project in satellite). Once the basemap has loaded, the adapter moves its reference layers to the top of its base layers: labels stay over the imagery, markers stay over the labels. The 2D navigation style has no reference layer, so nothing changes there.
   - **3D (simple, ADR 0008):** `SceneView` + `arcgis/imagery` basemap + `ground: 'world-elevation'`, plus a 3D buildings scene layer where available (Esri / OSM 3D buildings from Living Atlas). Keep the camera tilted (~60°) over the site. Assets use the **same icons** as 2D. There are no callouts, vertical offsets or pulse in 3D.

@@ -142,6 +142,7 @@ function SourceCard({
         {source.feedsFields || !otherFeeds ? (
           <Button
             variant="secondary"
+            busy={pending}
             aria-disabled={pending || undefined}
             className="aria-disabled:cursor-wait aria-disabled:opacity-60"
             onClick={onFeeds}

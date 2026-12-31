@@ -18,7 +18,9 @@
   },
   "dependencies": {
     "@arcgis/core": "catalog:",
+    "@fontsource/jetbrains-mono": "catalog:",
     "@fontsource/poppins": "catalog:",
+    "@material-symbols/svg-400": "catalog:",
     "@nexus/shared": "workspace:*",
     "@radix-ui/react-dialog": "catalog:",
     "@radix-ui/react-dropdown-menu": "catalog:",
