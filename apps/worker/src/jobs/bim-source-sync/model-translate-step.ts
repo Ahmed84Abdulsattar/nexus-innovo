@@ -37,7 +37,8 @@ import type {
  *        ready          marks the version ready, so `levels-plans` reads it (`onlyTranslated`), but only from a
  *                       read in a LATER run than the order (an order and a read are never in one run).
  *
- * THE ANSWER OF AN ORDER is stored as it came: `ordered` (a 2xx), `refused` (a 4xx, with `http_<status>`),
+ * THE ANSWER OF AN ORDER is stored as it came: `ordered` (a 2xx, even when its body could not be read), `refused`
+ * (a 4xx, with `http_<status>`),
  * `unconfirmed` (a 5xx, a 408, a timeout, the network: not known whether the source took it). A 429 stops this run's
  * orders (tried again next run). An error with no answer that is not the transport's (a refused scope, a region
  * Autodesk does not list, a version id that is not a bucket file's) sent nothing: it is reported and not counted
@@ -262,13 +263,31 @@ function refusalStatus(error: unknown): number | undefined {
     : undefined;
 }
 
-/** The order went out and no answer says whether the source took it: a 5xx, a 408, a timeout, the network. */
-function isUnconfirmed(error: unknown): boolean {
+/** The source answered 2xx, whatever went wrong after (a body too slow, or not JSON): it took the order. */
+function isTakenAnswer(error: unknown): boolean {
   const status = statusOf(error);
-  if (status !== undefined) return status >= 500 || status === 408;
-  const code = codeOf(error);
-  return code === 'server' || code === 'timeout' || code === 'unreachable';
+  return status !== undefined && status >= 200 && status < 300;
 }
+
+/**
+ * The order went out and no answer says whether the source took it: by the transport's code first (a timeout, the
+ * network, a 5xx, an answer that could not be read), else by a 5xx or 408 status. An `invalid_answer` with no
+ * status was raised before anything was sent (an address that is not Autodesk's): not this.
+ */
+function isUnconfirmed(error: unknown): boolean {
+  const code = codeOf(error);
+  const status = statusOf(error);
+  if (code === 'server' || code === 'timeout' || code === 'unreachable') return true;
+  if (code === 'invalid_answer') return status !== undefined;
+  return status !== undefined && (status >= 500 || status === 408);
+}
+
+/** The endpoint class a connector error names (`token` for the token exchange). */
+const endpointClassOf = (error: unknown): string | undefined => {
+  if (!(error instanceof Error)) return undefined;
+  const value = (error as unknown as Record<string, unknown>)['endpointClass'];
+  return typeof value === 'string' ? value : undefined;
+};
 
 /** How many requests a failed call sent, when the connector's error says; one otherwise. */
 const attemptsOf = (error: unknown): number => {
@@ -360,6 +379,27 @@ export function createModelTranslateStep(options: ModelTranslateStepOptions): Bi
             if (isRateLimited(error)) {
               calls += attemptsOf(error);
               throw new StopOrders();
+            }
+            // THE TOKEN EXCHANGE before the order (its own endpoint class, `token`): when it fails, the order was
+            // never sent. Not an order and not a try; the exchange is counted by the sign-in client's own token
+            // budget, not in this run's `calls` (as for a read). The version is looked at again later.
+            if (endpointClassOf(error) === 'token') {
+              options.onError?.(error);
+              await save(version, {});
+              return;
+            }
+            // Review re-check: the source ANSWERED 2xx (it took the order) but its body could not be read in time
+            // or as JSON. It is an order the source took: `ordered`, one more try, never sent again for it.
+            if (isTakenAnswer(error)) {
+              calls += attemptsOf(error);
+              summary.ordered += 1;
+              options.onError?.(error);
+              await save(version, {
+                ...sent,
+                translate_result: 'ordered',
+                translate_source_state: null,
+              });
+              return;
             }
             const status = refusalStatus(error);
             if (status !== undefined) {

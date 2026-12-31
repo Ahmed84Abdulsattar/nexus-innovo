@@ -236,7 +236,7 @@ The references have no version, and a reference without a version reads the late
 
 **On the day:**
 
-1. **Create the bucket(s)** (Ahmed, once), with the client id and secret of the SAME APS application as section 1, outside Nexus. Nexus never creates, writes or deletes a bucket or an object, and its keys cannot.
+1. **Create the bucket(s)** (Ahmed, once), with the client id and secret of the SAME APS application as section 1, outside Nexus. Nexus never creates, writes or deletes a bucket or an object: its code never asks for a `bucket:create`, `bucket:update` or `bucket:delete` scope, and its one write-like token (the conversion order's) is pinned to `data:read data:write`, two-legged only (ADR 0027 decision 6).
    - **Tool:** the "Autodesk Platform Services" extension of VS Code (sign in with the application's client id and secret, then "Create bucket"), or Autodesk's own `POST https://developer.api.autodesk.com/oss/v2/buckets` with a two-legged token of scope `bucket:create`.
    - **Body:** `bucketKey` (lower case, digits, `-` `_` `.`, 3 to 128 characters, unique across all of APS; a made-up example: `innovo-models-prod`) and `policyKey` **`persistent`** (kept until deleted; never `transient` or `temporary`, which Autodesk deletes after 24 hours or 30 days).
    - **Region:** the header `x-ads-region`, `US` or `EMEA` (the bucket's storage region; `EMEA` is the nearest to the UAE, so prefer it). A bucket's region cannot be changed later.

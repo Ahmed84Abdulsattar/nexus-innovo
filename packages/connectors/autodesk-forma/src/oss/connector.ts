@@ -70,6 +70,7 @@ import type { AutodeskSignInClient } from '../sign-in.js';
 import {
   OSS_MODEL_FILE_TYPES,
   isSha1,
+  ossBuildingNameOf,
   ossObjectIdOfVersion,
   ossTimeMs,
   ossVersionId,
@@ -554,21 +555,20 @@ function bucketObjectOf(row: unknown, bucket: string): BucketObject | undefined 
 
 /** The building folders that hold more than one model file: each of those keys is a line. */
 function severalModels(objects: readonly BucketObject[]): SourceModelListingNotShown[] {
-  const byFolder = new Map<string, string[]>();
+  // By building, not by folder (review re-check): a building folder, and a model at the job's top named like a
+  // building (`J-1/Villa.rvt` and `J-1/Villa.ifc` are both the building "Villa"), name ONE building.
+  const byBuilding = new Map<string, string[]>();
   for (const object of objects) {
     const key = parseOssKey(object.objectKey);
-    if (
-      !key.ok ||
-      key.folder === undefined ||
-      key.fileType === undefined ||
-      !OSS_MODEL_FILE_TYPES.includes(key.fileType)
-    ) {
+    if (!key.ok || key.fileType === undefined || !OSS_MODEL_FILE_TYPES.includes(key.fileType)) {
       continue;
     }
-    const folder = `${key.jobNumber}/${key.folder}`;
-    byFolder.set(folder, [...(byFolder.get(folder) ?? []), object.objectKey]);
+    const building = ossBuildingNameOf(object.objectKey);
+    if (building === undefined) continue;
+    const id = `${key.jobNumber}/${building}`;
+    byBuilding.set(id, [...(byBuilding.get(id) ?? []), object.objectKey]);
   }
-  return [...byFolder.values()]
+  return [...byBuilding.values()]
     .filter((keys) => keys.length > 1)
     .flat()
     .map((name) => ({ name, reason: 'several_models_for_building' as const }));

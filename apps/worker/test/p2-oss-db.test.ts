@@ -359,6 +359,30 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       ).toEqual([]);
     });
 
+    it('review re-check: a changed object whose order is taken (200) with a body that cannot be read is ordered once', async () => {
+      const key = 'JOB-A/Villa.rvt';
+      await changedObject(key);
+      const ordersBefore = jobCalls();
+      fake.respondOnce(
+        (c) => c.url === OSS_FAKE_JOB_URL,
+        () => new Response('{"result": "created"', { status: 200 }),
+      );
+      await run();
+      expect(jobCalls()).toBe(ordersBefore + 1);
+      expect(
+        await rows<{ result: string; tries: number }>(
+          `SELECT v.translate_result AS result, v.translate_tries AS tries
+             FROM bim.source_version v WHERE v.retired_at IS NULL`,
+        ),
+      ).toEqual([{ result: 'ordered', tries: 1 }]);
+      // The source took it: never ordered again, whatever the next runs read.
+      for (let i = 0; i < 4; i += 1) {
+        tick();
+        await run();
+      }
+      expect(jobCalls()).toBe(ordersBefore + 1);
+    });
+
     it(
       'review M1: a conversion that keeps failing is ordered 4 times (waits of 1, 2, 4 days), then never again',
       { timeout: 60_000 },

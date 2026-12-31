@@ -245,14 +245,23 @@ describe('the project list: one project per job number of each bucket', () => {
     expect(pages.at(-1)?.complete).toBe(true);
   });
 
-  it('a Revit and an IFC in one building folder are several models too (review L7)', async () => {
+  it('a Revit and an IFC of one building are several models too (review L7), in a folder or at the job top', async () => {
     const { fake, connector } = seeded();
     fake.put(BUCKET, 'JOB-A/Podium/Podium.ifc', 'the same building as IFC');
+    fake.put(BUCKET, 'JOB-B/Villa.ifc', 'the top-level Villa again, as IFC');
     fake.put(BUCKET, 'JOB-B/Annex.ifc', 'one IFC at the top: its own building');
-    await drain(connector.listProjects());
+    const pages = await drain(connector.listProjects());
     expect([...connector.listingNotShown()].sort((a, b) => a.name.localeCompare(b.name))).toEqual([
       { name: 'JOB-A/Podium/Podium.ifc', reason: 'several_models_for_building' },
       { name: 'JOB-A/Podium/Podium.rvt', reason: 'several_models_for_building' },
+      { name: 'JOB-B/Villa.ifc', reason: 'several_models_for_building' },
+      { name: 'JOB-B/Villa.rvt', reason: 'several_models_for_building' },
+    ]);
+    // Neither file of such a building is walked; the other models are.
+    const project = pages.flatMap((p) => p.projects).find((p) => p.jobNumber === 'JOB-B')!;
+    const items = (await drain(connector.walkFolders(project))).flatMap((p) => p.items);
+    expect(items.filter((item) => item.kind === 'file').map((item) => item.name)).toEqual([
+      'Annex.ifc',
     ]);
   });
 

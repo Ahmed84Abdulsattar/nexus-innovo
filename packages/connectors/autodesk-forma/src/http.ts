@@ -221,7 +221,12 @@ export class AutodeskHttp {
         try {
           body = JSON.parse(bytes.toString('utf8'));
         } catch {
-          throw new AutodeskRequestError(call.endpointClass, 'invalid_answer', response.status);
+          throw new AutodeskRequestError(
+            call.endpointClass,
+            'invalid_answer',
+            response.status,
+            attempts,
+          );
         }
       }
       return { body: body as T, attempts, headers: response.headers, status: response.status };
@@ -231,7 +236,12 @@ export class AutodeskHttp {
         throw new AutodeskRequestError(call.endpointClass, 'timeout', response.status, attempts);
       }
       if (error instanceof AutodeskRequestError) throw error;
-      throw new AutodeskRequestError(call.endpointClass, 'invalid_answer', response.status);
+      throw new AutodeskRequestError(
+        call.endpointClass,
+        'invalid_answer',
+        response.status,
+        attempts,
+      );
     } finally {
       release();
     }
