@@ -1,0 +1,11 @@
+{
+  "//": "The tests, with the connector test kit: only a file under test/ may name it (packages/config/test/test-kit-isolation.test.ts).",
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@nexus/connectors-core": ["../src/spike/nexus-core.ts"],
+      "@nexus/connectors-core/testing": ["./spike/kit.ts"]
+    }
+  },
+  "include": [".", "../src"]
+}

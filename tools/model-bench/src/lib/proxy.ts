@@ -25,7 +25,8 @@ import { Transform, type TransformCallback } from 'node:stream';
  *   already pay the real distance on top of the profile: that asymmetry is written into every result and into
  *   the report (section 4, fairness note 11).
  *
- * - IT CONNECTS ONLY TO THIS MACHINE, AUTODESK AND THE SAMPLE HOST (`isAllowedProxyTarget`); anything else gets 403.
+ * - IT CONNECTS ONLY TO THIS MACHINE, AUTODESK AND THE SAMPLE HOST (`isAllowedProxyTarget`), and for the spike page
+ *   alone the one basemap tile host (`SPIKE_BASEMAP_HOST`); anything else gets 403.
  *
  * It listens on 127.0.0.1 and lives for one measurement run.
  */
@@ -44,6 +45,12 @@ export const DEFAULT_ORIGIN_RTT_MS = 20;
 export interface ProxyOptions {
   /** Added to the profile's round trip for connections to this machine (`localhost`, `127.0.0.1`, `::1`). */
   originRttMs?: number;
+  /**
+   * More hosts the proxy may connect to, on port 443, by exact name. ONLY THE SPIKE PAGE passes one (P2-41a-PREP):
+   * ArcGIS's World Imagery tile host for the satellite check S10(b) (`SPIKE_BASEMAP_HOST`). A measurement run of the
+   * bake-off passes none.
+   */
+  extraHosts?: readonly string[];
 }
 
 /**
@@ -68,13 +75,25 @@ export const SAMPLE_HOST = 'media.githubusercontent.com';
  * proxy is no open relay for another program of this machine. An IP address other than this machine's never
  * passes: a name is needed to tell an Autodesk host. Exported for its test.
  */
-export function isAllowedProxyTarget(host: string, port: number): boolean {
+export function isAllowedProxyTarget(
+  host: string,
+  port: number,
+  extraHosts: readonly string[] = [],
+): boolean {
   if (!Number.isInteger(port) || port < 1 || port > 65_535) return false;
   if (isLocalHost(host)) return true;
   const name = host.toLowerCase();
   if (port !== 443) return false;
+  if (extraHosts.some((extra) => extra.toLowerCase() === name)) return true;
   return name === SAMPLE_HOST || name === 'autodesk.com' || name.endsWith('.autodesk.com');
 }
+
+/**
+ * THE ONE HOST THE SPIKE PAGE ADDS (P2-41a-PREP): ArcGIS's public World Imagery tiles, for the satellite check
+ * S10(b). Keyless tiles, read by the page's own few lines (no ArcGIS SDK is loaded): this host and no other ArcGIS
+ * one (not the SDK's CDN, not the portal, not the fonts or the geocoder). Kept in step with `src/spike/shared/geo.ts`.
+ */
+export const SPIKE_BASEMAP_HOST = 'server.arcgisonline.com';
 
 /** `host:port` of a CONNECT line, or null when it is not one. `[::1]:443` keeps its brackets in `host`. */
 export function parseConnectTarget(target: string): { host: string; port: number } | null {
@@ -167,6 +186,8 @@ export interface ThrottlingProxy {
   usage(): Record<string, HostBytes>;
   /** Starts a new count, and empties both rate limits of what an earlier run left queued. */
   resetUsage(): void;
+  /** Every `host:port` it refused, once each: for the spike's host list (Q438). */
+  refused(): string[];
   close(): Promise<void>;
 }
 
@@ -198,7 +219,7 @@ export async function startThrottlingProxy(
   const refuse = (target: string) => {
     if (refused.has(target)) return;
     refused.add(target);
-    console.warn(`proxy: refused ${target} (not this machine, Autodesk or the sample host)`);
+    console.warn(`proxy: refused ${target} (not this machine, Autodesk or an allowed host)`);
   };
 
   const server: Server = createServer((req, res) => {
@@ -247,7 +268,7 @@ export async function startThrottlingProxy(
   server.on('connection', track);
   server.on('connect', (req, client: Socket, head: Buffer) => {
     const target = parseConnectTarget(req.url ?? '');
-    if (!target || !isAllowedProxyTarget(target.host, target.port)) {
+    if (!target || !isAllowedProxyTarget(target.host, target.port, options.extraHosts)) {
       refuse(target ? `${target.host}:${target.port}` : '(not host:port)');
       client.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       return;
@@ -287,6 +308,7 @@ export async function startThrottlingProxy(
       down.reset();
       up.reset();
     },
+    refused: () => [...refused],
     close: () =>
       new Promise<void>((resolve) => {
         for (const socket of sockets) socket.destroy();
