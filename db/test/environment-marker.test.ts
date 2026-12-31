@@ -177,6 +177,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('database environment marker
     }
   });
 
+  it('skips the seed files it is asked to skip, and refuses a name that is not a seed (P2-25-PREP, Q831)', async () => {
+    const local = await seed({ url: db.adminUrl, appEnv: 'local', skip: ['dev-sample-projects.sql'] });
+    expect(local.ran).not.toContain('dev-sample-projects.sql');
+    expect(local.skipped).toContain('dev-sample-projects.sql');
+    expect(local.ran).toContain('dev-login-roles.sql');
+    await expect(seed({ url: db.adminUrl, appEnv: 'local', skip: ['nothing.sql'] })).rejects.toThrow(
+      /Not a seed file: nothing\.sql/,
+    );
+  });
+
   it('accepts the seeds in a dev-marked database, and dev-login-roles only in a local one', async () => {
     await mark('dev');
     try {

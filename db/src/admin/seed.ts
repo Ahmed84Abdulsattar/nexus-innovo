@@ -74,8 +74,19 @@ export async function seed(options: {
   url: string;
   appEnv: AppEnv;
   log?: (message: string) => void;
+  /**
+   * Seed files of SEEDS not to run this time (`pnpm db:seed -- --skip <file>`). P2-25-PREP (Q831): the laptop
+   * demo's real-content database skips `dev-sample-projects.sql`, so no fictional project sits next to a real one.
+   * A name that is not in SEEDS is refused before anything runs.
+   */
+  skip?: readonly string[];
 }): Promise<SeedResult> {
   const log = options.log ?? ((): void => undefined);
+  const skip = new Set(options.skip ?? []);
+  const unknown = [...skip].filter((file) => !SEEDS.some((s) => s.file === file));
+  if (unknown.length > 0) {
+    throw new Error(`Not a seed file: ${unknown.join(', ')}. The seeds are ${SEEDS.map((s) => s.file).join(', ')}.`);
+  }
   assertNoServerWide();
   const client = new pg.Client({ ...pgConnectionOptions(options.url), application_name: 'nexus-seed' });
   await client.connect();
@@ -104,6 +115,11 @@ export async function seed(options: {
     }
 
     for (const s of SEEDS) {
+      if (skip.has(s.file)) {
+        result.skipped.push(s.file);
+        log(`skip  ${s.file} (asked for: --skip)`);
+        continue;
+      }
       if (!s.envs.includes(options.appEnv)) {
         result.skipped.push(s.file);
         log(`skip  ${s.file} (not for APP_ENV=${options.appEnv})`);

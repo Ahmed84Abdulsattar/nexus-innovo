@@ -365,6 +365,102 @@ jobs:
           count=$(psql -h localhost -U postgres -d postgres -tAc \
             "SELECT count(*) FROM pg_database WHERE datname IN ('nexus', 'nexus_preview')")
           if [ "$count" != "2" ]; then echo "a canary database is gone ($count of 2 left)"; exit 1; fi
+      # P2-25-PREP (Q830, Q833): the real-content mode and live DATOMS refuse cleanly here, where no key exists. Each
+      # refusal is exit 2, before anything starts; the messages name variables, never values.
+      - name: Real content and live DATOMS refuse without keys, and the default mode still refuses AUTODESK_*
+        run: |
+          expect_refusal() {
+            local want="$1"; shift
+            set +e
+            "$@" < /dev/null > refusal.log 2>&1
+            local code=$?
+            set -e
+            cat refusal.log
+            if [ "$code" -ne 2 ]; then echo "exit $code, not 2: $*"; exit 1; fi
+            if ! grep -q -- "$want" refusal.log; then echo "the refusal does not say: $want"; exit 1; fi
+          }
+          expect_refusal 'AUTODESK_CLIENT_ID: an Autodesk credential is set' env AUTODESK_CLIENT_ID=x pnpm demo:start --skip-build
+          expect_refusal '--real needs the Autodesk service account in .env.demo' pnpm demo:start --real --skip-build
+          printf 'AUTODESK_CLIENT_ID=x\n' > .env.demo
+          expect_refusal 'read only by pnpm demo:start --real' pnpm demo:start --skip-build
+          expect_refusal 'AUTODESK_CLIENT_ID: an Autodesk credential is set' env AUTODESK_CLIENT_ID=x pnpm demo:start --real --skip-build
+          printf 'DATOMS_LIVE=true\nDATOMS_TOKEN=%s\nDATOMS_ORG_ID=1\nDEMO_DATOMS_KEY_KIND=test\n' "$(openssl rand -hex 12)" > .env.demo
+          expect_refusal 'a live DATOMS setting, read only with --live-datoms' pnpm demo:start --skip-build
+          # Live DATOMS goes into the real-content database only (review M2).
+          expect_refusal '--live-datoms needs --real' pnpm demo:start --live-datoms --skip-build
+          # With --real and no keys the Autodesk refusal comes first; the scan and the confirmation order are unit tests.
+          expect_refusal '--real needs the Autodesk service account in .env.demo' pnpm demo:start --real --live-datoms --skip-build
+          rm -f .env.demo refusal.log
+      # The live-DATOMS scan itself (review M1, L1), with its real SQL and sessions, on this server: the running
+      # synthetic demo (a worker on fixtures, with api_call rows and fixture-mode runs) and a canary with fixture rows
+      # are NOT live; a run of the last 15 minutes with mode 'live' is.
+      - name: The live-DATOMS scan counts only runs with mode live
+        run: |
+          scan() {
+            node --input-type=module -e "
+              const m = await import('./scripts/demo/lib.mjs');
+              const config = m.loadDemoConfig({ real: true, requireKeys: false });
+              console.log(JSON.stringify(await m.livePollingDatabases(config)));
+            "
+          }
+          canary() { psql -h localhost -U postgres -d nexus_live_canary -v ON_ERROR_STOP=1 "$@"; }
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nexus_live_canary'
+          canary -c 'CREATE SCHEMA integration' \
+            -c 'CREATE TABLE integration.sync_run (job text, details jsonb, started_at timestamptz)' \
+            -c 'CREATE TABLE integration.api_call (source_system text, at timestamptz)' \
+            -c "INSERT INTO integration.api_call VALUES ('datoms', now())" \
+            -c "INSERT INTO integration.sync_run VALUES ('live_poll', '{\"mode\": \"fixtures\"}', now()), ('catalogue_sync', '{\"mode\": \"fixtures\"}', now()), ('events_sync', '{\"mode\": \"live\"}', now() - interval '20 minutes')"
+          psql -h localhost -U postgres -d nexus_demo -tAc "SELECT count(*) FROM integration.api_call WHERE source_system = 'datoms'"
+          fixtures="$(scan)"; echo "fixtures only: $fixtures"
+          if [ "$fixtures" != "[]" ]; then echo "a database on fixtures was counted as live"; exit 1; fi
+          canary -c "INSERT INTO integration.sync_run VALUES ('asset_state', '{\"mode\": \"live\"}', now() - interval '1 minute')"
+          live="$(scan)"; echo "one live: $live"
+          if [ "$live" != '[{"name":"nexus_live_canary","why":"polled DATOMS live in the last 15 minutes"}]' ]; then
+            echo "the live database was not counted"; exit 1
+          fi
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE nexus_live_canary'
+      # demo:reset --real without keys (Q830, Q831): the real-content database is made, marked real, migrated and
+      # seeded WITHOUT the sample projects; a database of that name marked synthetic is never dropped. Both reset --real
+      # and check --real run with the live DATOMS lines in .env.demo (made-up values), as right after a live start:
+      # they leave those lines unread and do not refuse because of them (P2-25-PREP re-check).
+      - name: demo:reset --real makes a marked database with no sample project, and keeps one marked synthetic
+        run: |
+          printf 'DATOMS_LIVE=true\nDATOMS_TOKEN=%s\nDATOMS_ORG_ID=1\nDEMO_DATOMS_KEY_KIND=test\n' "$(openssl rand -hex 12)" > .env.demo
+          pnpm demo:reset --real --yes --skip-build
+          set +e
+          pnpm demo:check --real > check.log 2>&1
+          code=$?
+          set -e
+          cat check.log
+          # Nothing runs here, so the check fails its checks (exit 1); it must not refuse (exit 2) over .env.demo.
+          if [ "$code" -eq 2 ] || grep -q '(in .env.demo)' check.log; then echo "demo:check --real refused (exit $code)"; exit 1; fi
+          rm -f check.log
+          real() { psql -h localhost -U postgres -d "$1" -tAc "$2"; }
+          mark="$(real postgres "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = 'nexus_demo_real'")"
+          if [ "$mark" != "nexus-demo:real" ]; then echo "nexus_demo_real is marked '$mark'"; exit 1; fi
+          samples="$(real nexus_demo_real "SELECT count(*) FROM core.project WHERE name LIKE 'Sample project%'")"
+          if [ "$samples" != "0" ]; then echo "$samples sample projects in the real-content database"; exit 1; fi
+          real postgres "COMMENT ON DATABASE nexus_demo_real IS 'nexus-demo:synthetic'"
+          set +e
+          pnpm demo:reset --real --yes --skip-build > refusal.log 2>&1
+          code=$?
+          set -e
+          cat refusal.log
+          if [ "$code" -ne 2 ] || ! grep -q 'does not drop it' refusal.log; then echo "exit $code: not refused"; exit 1; fi
+          if [ "$(real postgres "SELECT count(*) FROM pg_database WHERE datname = 'nexus_demo_real'")" != "1" ]; then
+            echo "the database marked synthetic was dropped"; exit 1
+          fi
+          real postgres 'DROP DATABASE nexus_demo_real'
+          rm -f .env.demo refusal.log
+      - name: Remove the demo test files
+        if: always()
+        run: |
+          psql -h localhost -U postgres -d postgres -c 'DROP DATABASE IF EXISTS nexus_live_canary' || true
+          psql -h localhost -U postgres -d postgres -c 'DROP DATABASE IF EXISTS nexus_demo_real' || true
+          rm -f .env.demo refusal.log check.log
+      - name: No demo process left by the refusals
+        run: |
+          if pgrep -f 'nexus-demo-' > /dev/null; then pgrep -af 'nexus-demo-'; exit 1; fi
       - name: pnpm demo:stop (after the second start)
         if: always()
         run: pnpm demo:stop

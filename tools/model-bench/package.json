@@ -5,9 +5,9 @@
   "description": "P2-60: the model route bake-off. A developer tool that shows one building through the Autodesk viewer (route A) and through That Open Fragments (route B) and measures both the same way. Never deployed, never in an image.",
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && vite build",
+    "build": "tsc -p tsconfig.build.json && vite build && vite build -c vite.spike.config.ts",
     "lint": "eslint -c eslint.bench.config.js .",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.web.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test/tsconfig.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "models:fetch": "tsc -p tsconfig.build.json && node .cli-build/src/cli/fetch-models.js",
     "convert": "tsc -p tsconfig.build.json && node .cli-build/src/cli/convert.js",
@@ -15,7 +15,13 @@
     "aps:ifc-export": "tsc -p tsconfig.build.json && node .cli-build/src/cli/aps-ifc-export.js",
     "serve": "pnpm run build && node .cli-build/src/cli/serve.js",
     "bench": "pnpm run build && node .cli-build/src/cli/bench.js",
-    "smoke": "pnpm run build && node .cli-build/src/cli/smoke.js"
+    "smoke": "pnpm run build && node .cli-build/src/cli/smoke.js",
+    "spike:build": "vite build -c vite.spike.config.ts --logLevel warn",
+    "spike:find": "pnpm run spike:build && node .cli-build/spike/find.js",
+    "spike:prepare": "pnpm run spike:build && node .cli-build/spike/prepare.js",
+    "spike:measure": "pnpm run spike:build && node .cli-build/spike/measure.js",
+    "spike:page": "pnpm run build && node .cli-build/spike/page.js",
+    "spike:report": "pnpm run spike:build && node .cli-build/spike/report.js"
   },
   "dependencies": {
     "@thatopen/components": "3.6.1",

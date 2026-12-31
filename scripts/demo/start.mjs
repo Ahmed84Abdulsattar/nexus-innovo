@@ -1,4 +1,4 @@
-// pnpm demo:start [--skip-build]
+// pnpm demo:start [--skip-build] [--real] [--live-datoms]
 // Starts the laptop demo (P2-24, docs/runbooks/laptop-demo.md):
 //   1. refuses when a real secret, a live switch or APP_ENV other than local is set, or when .env.demo holds a
 //      name that is not a demo setting (lib.mjs environmentRefusals, parseDemoFile);
@@ -11,13 +11,25 @@
 //   5. starts the API (dev sign-in), the worker (DATOMS fixtures) and the web app on the demo ports, writes the
 //      state file .demo/state.json (so demo:stop stops only these), waits until each answers, and prints a table.
 // It reads no .env file other than the operator's .env.demo, and prints no value of any variable.
+//
+// --real (P2-25-PREP, Q830 to Q834): the real-content mode. Its own database (nexus_demo_real), no sample projects and
+// no synthetic content; the Autodesk service account from .env.demo only, given to the worker (which then runs the
+// production bim-source-sync against Forma, kill switch honoured) and to the API (the model viewer). At the end it
+// waits for the first model-source run and prints its call count (Q527).
+// --live-datoms (Q833): DATOMS_LIVE=true, the key and the organisation from .env.demo only; refused while another
+// local database polls DATOMS live; a typed confirmation every time. Ahmed's go (Q359) is his decision.
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
   acquireLock,
   apiOrigin,
+  assertDatabaseMode,
   assertNothingRecordedRuns,
   buildPackages,
+  liveDatomsGate,
+  demoKeysCheck,
+  demoSwitches,
+  runTypeScript,
   childEnvs,
   clearState,
   ensureDatabase,
@@ -40,9 +52,14 @@ import {
 
 const READY_TIMEOUT_MS = secondsFromEnv(process.env.DEMO_READY_TIMEOUT_SECONDS, 180) * 1000;
 
+const REAL_SYNC_WAIT_SECONDS = secondsFromEnv(process.env.DEMO_REAL_SYNC_WAIT_SECONDS, 600);
+
 async function main() {
-  const config = loadDemoConfig();
+  const config = loadDemoConfig(demoSwitches());
   const skipBuild = process.argv.includes('--skip-build');
+  if (config.mode === 'real') {
+    console.log(`[demo] Real content (P2-25): database ${config.database}, the Autodesk service account from .env.demo.`);
+  }
 
   acquireLock('start');
   // A state file in a shape start does not write is refused here (readState), and a recorded process that runs, or
@@ -62,8 +79,15 @@ async function main() {
 
   const envs = childEnvs(config);
   if (!skipBuild) buildPackages(envs);
+  // The keys first (Q836): a key that does not work stops the start before anything is created or started.
+  if (config.mode === 'real') await demoKeysCheck(config);
+  // Then live DATOMS (Q833): the scan and the typed confirmation come last before the database, so a confirmation is
+  // never typed in vain before a long build or an Autodesk FAIL.
+  if (config.liveDatoms) await liveDatomsGate(config);
   const created = await ensureDatabase(config);
   console.log(`\n[demo] database ${config.database}: ${created ? 'created' : 'already there'}`);
+  // Its mark says which content it was made for: synthetic and real never share a database (Q830).
+  if (!created) await assertDatabaseMode(config);
   prepareDatabase(config, envs);
 
   const runId = randomBytes(4).toString('hex');
@@ -71,6 +95,8 @@ async function main() {
   const state = {
     runId,
     startedAt: new Date().toISOString(),
+    mode: config.mode,
+    liveDatoms: config.liveDatoms,
     database: config.database,
     ports: config.ports,
     processes: [],
@@ -92,6 +118,20 @@ async function main() {
     process.exit(1);
   }
   printTable(config, state);
+  if (config.mode === 'real') {
+    // The demo runs either way: a report that fails is a line, not a failed start.
+    try {
+      runTypeScript(
+        'the first model-source run (Q527)',
+        'apps/worker',
+        'test/demo/real-run-report.ts',
+        envs.seed,
+        [state.startedAt, String(REAL_SYNC_WAIT_SECONDS)],
+      );
+    } catch {
+      console.error('[demo] The run report could not be read; pnpm demo:check --real shows the run.');
+    }
+  }
 }
 
 /** Waits for the API's readiness, the web app's first page and the worker's start line. */
@@ -153,7 +193,7 @@ function printTable(config, state) {
   for (const r of rows) console.log(line(r));
   console.log(
     `\nOpen ${webOrigin(config)} in the browser, then the user menu: "Sign in as ...".` +
-      '\nCheck it: pnpm demo:check    Stop it: pnpm demo:stop',
+      `\nCheck it: pnpm demo:check${config.mode === 'real' ? ' --real' : ''}    Stop it: pnpm demo:stop`,
   );
 }
 
