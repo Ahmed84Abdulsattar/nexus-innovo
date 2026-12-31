@@ -11,6 +11,8 @@
 
 /** The one host of the APS REST API. https://aps.autodesk.com/en/docs/oauth/v2/developers_guide/basics */
 export const AUTODESK_API_ORIGIN = 'https://developer.api.autodesk.com';
+/** The host of AUTODESK_API_ORIGIN: the one host of every address this package builds (signed addresses aside). */
+export const AUTODESK_API_HOST = new URL(AUTODESK_API_ORIGIN).hostname;
 
 /**
  * The token address. It is also the required `aud` of the service account's assertion.
@@ -123,8 +125,9 @@ export const autodeskUrls = {
   derivativeAddress: (encodedUrn: string, derivativeUrn: string): string =>
     `${AUTODESK_API_ORIGIN}/modelderivative/v2/designdata/${seg(encodedUrn)}/manifest/${seg(derivativeUrn)}/signedcookies`,
   /**
-   * P2-OSS: the objects of one Forge (OSS) bucket, a page of at most 100, from the key after `startAt`, only the keys
+   * The objects of one Forge (OSS) bucket, a page of `limit` (1 to 100), from the key after `startAt`, only the keys
    * that begin with `beginsWith`. "App only": a two-legged token of the application that owns the bucket, `data:read`.
+   * Read by the bucket source (P2-OSS, ADR 0027) and by `pnpm keys:check autodesk` (one page, counts only; Q815).
    * https://aps.autodesk.com/en/docs/data/v2/reference/http/buckets-:bucketKey-objects-GET/ (read 2026-12-30)
    */
   bucketObjects: (
@@ -132,7 +135,9 @@ export const autodeskUrls = {
     limit: number,
     options: { startAt?: string; beginsWith?: string } = {},
   ): string => {
-    const query = new URLSearchParams({ limit: String(limit) });
+    const query = new URLSearchParams({
+      limit: String(Math.min(OSS_PAGE_LIMIT_MAX, Math.max(1, Math.trunc(limit)))),
+    });
     if (options.beginsWith !== undefined) query.set('beginsWith', options.beginsWith);
     if (options.startAt !== undefined) query.set('startAt', options.startAt);
     return `${AUTODESK_API_ORIGIN}/oss/v2/buckets/${seg(bucketKey)}/objects?${query.toString()}`;
@@ -148,6 +153,8 @@ export const autodeskUrls = {
 
 /** The most objects one page of a bucket list gives (the reference: 1 to 100, default 10). */
 export const OSS_PAGE_LIMIT_MAX = 100;
+/** An OSS bucket key: 3 to 128 of `a-z`, `0-9`, `-`, `_` and `.` (the OSS rule for a bucket key). */
+export const OSS_BUCKET_KEY = /^[-_.a-z0-9]{3,128}$/;
 
 /**
  * The `urn` of the Model Derivative addresses: the file version's id, URL-safe Base64, without padding.

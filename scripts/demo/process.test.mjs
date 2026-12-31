@@ -87,7 +87,7 @@ test('a titled demo process is ours; another live pid is not; stopProcess stops 
     assert.ok(windowsDescendants(entry.pid).includes(childPid), 'Win32_Process lists the child by ParentProcessId');
   }
 
-  assert.equal(await stopProcess(entry), true, 'the parent stopped');
+  assert.deepEqual(await stopProcess(entry), { stopped: true, survivors: [] }, 'the parent and every listed child stopped');
   for (let i = 0; i < 40 && isAlive(childPid); i += 1) await sleep(250);
   assert.equal(isAlive(entry.pid), false, 'the parent is gone');
   assert.equal(isAlive(childPid), false, 'the child is gone');

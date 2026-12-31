@@ -15,7 +15,7 @@ import {
 } from '@nexus/connectors-core/testing';
 import { describe, expect, it } from 'vitest';
 import { AutodeskOssConnector } from '../src/oss/connector.js';
-import { readOssBuckets } from '../src/oss/factory.js';
+import { parseOssBuckets } from '../src/oss/factory.js';
 import {
   ossBuildingNameOf,
   ossObjectIdOfVersion,
@@ -135,10 +135,18 @@ describe('the key layout (the linker of P2-OSS, keys.ts)', () => {
     expect(ossTimeMs('2026-01-01')).toBeUndefined();
   });
 
-  it('reads AUTODESK_OSS_BUCKETS as a comma list', () => {
-    expect(readOssBuckets(' a-bucket , b.bucket,,a-bucket ')).toEqual(['a-bucket', 'b.bucket']);
-    expect(readOssBuckets(undefined)).toEqual([]);
-    expect(readOssBuckets(' , ')).toEqual([]);
+  it('reads AUTODESK_OSS_BUCKETS as a comma list, and names a bad entry by its position only', () => {
+    expect(parseOssBuckets(' a-bucket , b.bucket,,a-bucket ')).toEqual({
+      keys: ['a-bucket', 'b.bucket'],
+      invalid: [],
+    });
+    expect(parseOssBuckets(undefined)).toEqual({ keys: [], invalid: [] });
+    expect(parseOssBuckets(' , ')).toEqual({ keys: [], invalid: [] });
+    // A space or a semicolon inside an entry is not a separator: the entry is not a bucket key.
+    expect(parseOssBuckets('good-bucket,Bad Bucket!,a;b,ab')).toEqual({
+      keys: ['good-bucket'],
+      invalid: [2, 3, 4],
+    });
   });
 
   it('refuses a bucket key that is not one, and an unknown region', () => {

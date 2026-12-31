@@ -25,6 +25,8 @@
 
 ## 1. The APS / Autodesk Forma account and keys
 
+**Run `pnpm keys:check autodesk` first** (`runbook.md` section 12b), the minute the values are in your `.env` and before 1.1 step 3: the start-up rules, the two-legged and service-account tokens and their scopes, the hubs and projects (counts only), one manifest and, with `AUTODESK_OSS_BUCKETS` set, the objects of those buckets (counts only). At most 24 requests, nothing written.
+
 **What arrives.**
 
 - A Server-to-Server APS application on the free tier, with its Client ID and Client Secret.
@@ -80,8 +82,7 @@ How the code behaves (`docs/04-tech-stack.md`, the rows for these names; Q706, Q
    - the API no longer logs `Autodesk is not configured`.
 
    Until Forma access exists and the job number of Q600 is read, the run links no project. That is expected.
-5. **No command tests only the keys** (Q775).
-   - The connector has a `health()` that reads the hub list once, but nothing calls it from the command line.
+5. **The keys alone:** `pnpm keys:check autodesk` (Q775, answered by P2-KEYS-CHECK, Q810). Run it before step 3, and again after Forma access (1.3): the projects then count more than 0, and the manifest line reads one version.
    - The model bench (`tools/model-bench`, `aps:prepare`) reads other names, `APS_CLIENT_ID` and `APS_CLIENT_SECRET`. It is a developer tool outside the workspace.
 
 **Go back:** empty all five names in `.env` and restart. The worker runs without the model source, and model access answers 503 again. Nothing written so far is deleted.
@@ -235,7 +236,7 @@ The references have no version, and a reference without a version reads the late
 1. Create the bucket(s) with the APS application of section 1 (any APS tool or the portal; Nexus never creates, writes or deletes a bucket or an object).
 2. Upload the models under keys `<job number>/<building name>/<file>.rvt` or `<job number>/<file>.rvt`, the job number exactly as the Nexus project's code: `docs/runbooks/how-to-name-uploads.md`.
 3. Set `AUTODESK_OSS_BUCKETS` (and `AUTODESK_OSS_REGION` when the buckets' copies are not in the US) in **your own** git-ignored `.env`, beside the five `AUTODESK_*`, and restart the worker (`pnpm dev:local`). Each name the worker reads for this source: `AUTODESK_OSS_BUCKETS`, `AUTODESK_OSS_REGION` (and the five of section 1).
-4. Check the keys with `pnpm keys:check autodesk` (from P2-KEYS-CHECK, when it is merged). It should also read one page of each configured bucket (Q848); until it does, step 5 is the check.
+4. Check the keys with `pnpm keys:check autodesk`: its line `autodesk.oss` reads one page of each of the first 3 buckets with the application's two-legged token and prints counts only (never a bucket name). It reads the variable with the worker's own parser (Q815), so a value it accepts is one the worker accepts. `FAIL` with `HTTP 403`: the bucket is not this application's. Then step 5.
 5. **Check:**
    - the worker log says `bim source sync ok` (or `partial`) for `bim-source-sync-oss`, and no longer `bim-source-sync-oss is not registered`;
    - `GET /v1/admin/integrations/health?sourceSystem=autodesk_oss` shows the runs; its `notShown[]` names each key that does not fit, each bucket not readable and each conversion that failed, with a fixed reason;
@@ -248,6 +249,8 @@ The references have no version, and a reference without a version reads the late
 **Azure (P2-47):** the two names are plain settings of the worker; they go into `infra/modules/containerApps.bicep` and `KNOWN_SETTINGS` of `infra/scripts/release.mjs` with the other Autodesk names of 1.8.
 
 ## 2. The DATOMS production key
+
+**Run `pnpm keys:check datoms` first** (`runbook.md` section 12b): type `DATOMS` when it asks, and it sends four calls, one per permission (assets, bulk in id mode for one asset, sites, events of the last hour), page 1 each, with no fixture. It cannot tell the contract key from the non-prod key outside `APP_ENV=prod` (Q811), so it warns that the contract key spends prod's per-key limits (Q359). It replaces the four CLI calls of step 1 below for the first check.
 
 **What arrives.** The contract key from DATOMS, with **all four permissions**: assets read, `bulk_latest_telemetry_read`, sites read and `events_read` (Q77).
 
@@ -267,7 +270,7 @@ The references have no version, and a reference without a version reads the late
 
 **Steps.** These steps are already written elsewhere; follow them there rather than copying them here.
 
-1. **Check the key once** from an approved machine, before you install it (`docs/07-datoms-integration.md` section 4 item 9; `runbook.md` section 12 step 2). In PowerShell:
+1. **Check the key once** from an approved machine, before you install it: `pnpm keys:check datoms` (above). For more detail, the CLI (`docs/07-datoms-integration.md` section 4 item 9; `runbook.md` section 12 step 2). In PowerShell:
    - `$env:DATOMS_LIVE='true'; pnpm --filter @nexus/datoms-client live -- --env-file <path-to-.env> list`
    - then the same with `bulk <one id>`, `sites` and `events --hours 1` (one call each for the four permissions);
    - in Git Bash, `DATOMS_LIVE=true pnpm …` does the same.
@@ -492,6 +495,8 @@ No doc or workflow mentions them yet (Q779).
 
 ### 7.5 The Entra gate: "assignment required" (security review of p2-main)
 
+**Run `pnpm keys:check entra` first** when the tenant id, the two client ids and the audience are in your `.env` (`runbook.md` section 12b): the API's rules for them, then the tenant's discovery document and key set. No sign-in.
+
 Since ADR 0024, every signed-in user sees every project, so the main gate is who may sign in at all (`docs/08-auth-and-access.md` section 1).
 
 - Set **Assignment required? = Yes** on **both** enterprise apps, `nexus-api` and `nexus-web`, in **every** environment (`entra-app-registration.md` sections 3 and 4).
@@ -526,7 +531,7 @@ These were added to `docs/open-questions.md` on 2026-12-30 (P2-DOCS):
 - Q770 and Q771: the docs link check (decided as built).
 - Q772: answered by P2-48c (merged at b226005): the switch is `AUTODESK_SHAPE_READER_ENABLED` (Q764).
 - Q773 and Q774: the Autodesk secrets in Azure, and a narrower key for the API.
-- Q775: no command tests the Autodesk keys.
+- Q775 (answered by P2-KEYS-CHECK, Q810): `pnpm keys:check autodesk` tests the Autodesk keys alone.
 - Q776: what the first run's call count is compared with.
 - Q777: the name of the materials system.
 - Q778 (answered): P2-24 merged at c6e4d0a; section 5 uses its commands. The real-content mode (`--real`) comes in its own PR.

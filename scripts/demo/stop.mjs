@@ -19,6 +19,7 @@ async function main() {
   for (const line of lines) (exitCode === 0 ? console.log : console.error)(`[demo:stop] ${line}`);
   if (keepState) process.exit(exitCode);
   clearState();
+  if (exitCode !== 0) process.exit(exitCode); // A child process outlived its parent: named above.
   console.log(`[demo:stop] Done. The database ${state.database} is kept (pnpm demo:reset makes it new).`);
 }
 

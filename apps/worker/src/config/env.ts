@@ -10,7 +10,8 @@ import {
   AUTODESK_ENV,
   AUTODESK_OSS_ENV,
   AUTODESK_REGIONS,
-  readOssBuckets,
+  OSS_BUCKETS_MAX,
+  parseOssBuckets,
 } from '@nexus/connectors-autodesk-forma';
 import { hideSecretValues, logLevelEnvSchema, REDACTED, type LogLevel } from '@nexus/shared';
 import { z } from 'zod';
@@ -67,12 +68,13 @@ const envSchema = z.object({
     z
       .string()
       .max(3000)
-      .transform((value) => readOssBuckets(value))
-      .refine((buckets) => buckets.length <= 20, 'at most 20 buckets')
+      .transform((value) => parseOssBuckets(value))
       .refine(
-        (buckets) => buckets.every((b) => /^[-_.a-z0-9]{3,128}$/.test(b)),
-        'a bucket key is 3 to 128 characters of a-z, 0-9, -, _ and .',
+        (list) => list.invalid.length === 0,
+        'a bucket key is 3 to 128 characters of a-z, 0-9, -, _ and . (a comma list)',
       )
+      .refine((list) => list.keys.length <= OSS_BUCKETS_MAX, `at most ${OSS_BUCKETS_MAX} buckets`)
+      .transform((list) => list.keys)
       .optional(),
   ),
   // P2-OSS: the region of the buckets' converted copies (Model Derivative's region header): one of AUTODESK_REGIONS.

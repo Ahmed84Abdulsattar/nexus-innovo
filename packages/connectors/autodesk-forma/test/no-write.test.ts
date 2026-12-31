@@ -218,7 +218,7 @@ describe('every address the package can build is a known read address', () => {
     /^https:\/\/developer\.api\.autodesk\.com\/oss\/v2\/buckets\/[^/]+\/objects\/[^/]+\/signeds3download$/,
     /^https:\/\/developer\.api\.autodesk\.com\/modelderivative\/v2\/designdata\/[^/]+\/manifest$/,
     /^https:\/\/developer\.api\.autodesk\.com\/modelderivative\/v2\/designdata\/[^/]+\/manifest\/[^/]+\/signedcookies$/,
-    // P2-OSS: a page of a bucket's list, and one object's details (reads, `data:read`).
+    // A page of a bucket's list (the bucket source of P2-OSS and `pnpm keys:check`), and one object's details.
     /^https:\/\/developer\.api\.autodesk\.com\/oss\/v2\/buckets\/[^/]+\/objects\?limit=\d+(&beginsWith=[^&#/]+)?(&startAt=[^&#/]+)?$/,
     /^https:\/\/developer\.api\.autodesk\.com\/oss\/v2\/buckets\/[^/]+\/objects\/[^/]+\/details\?with=lastModifiedDate$/,
   ];
@@ -241,6 +241,9 @@ describe('every address the package can build is a known read address', () => {
       }),
       objectDetails: autodeskUrls.objectDetails(hostile, hostile),
     };
+    // The page limit is clamped to what the page allows, and the plain form (the key check's) is a read address too.
+    expect(autodeskUrls.bucketObjects('b-1', 1000)).toMatch(/\?limit=100$/);
+    expect(autodeskUrls.bucketObjects('b-1', 0)).toMatch(/\?limit=1$/);
     // A builder that is added without a line here fails the type of `built`; one with no read address fails below.
     expect(Object.keys(built).sort()).toEqual(Object.keys(autodeskUrls).sort());
     for (const [name, url] of Object.entries(built)) {

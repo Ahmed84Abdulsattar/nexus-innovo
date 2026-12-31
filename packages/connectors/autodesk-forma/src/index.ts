@@ -17,9 +17,12 @@ export {
   type AutodeskViewable,
 } from './mapping.js';
 export {
+  AUTODESK_API_HOST,
   AUTODESK_LIMITS,
   AUTODESK_REGIONS,
+  OSS_BUCKET_KEY,
   SIGNED_HOST_SUFFIXES,
+  autodeskUrls,
   encodeVersionUrn,
   type AutodeskEndpointClass,
 } from './endpoints.js';
