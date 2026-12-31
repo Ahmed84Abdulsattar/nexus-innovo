@@ -4,6 +4,9 @@ import { open, stat } from 'node:fs/promises';
 /**
  * ROUTE A, THE ONE-TIME STEP, FOR THE BENCH ONLY: upload an IFC file to Autodesk and ask for one SVF2 conversion.
  * Also the RVT to IFC spike (`exportIfc`, Q558): one IFC derivative of a Revit file Autodesk already holds.
+ * Also the upload of the spike P2-41a, only if needed (`startModelTranslation`, `spike:prepare`): a Revit file put
+ * into a bucket of the application and translated once (Q431). The spike's main route reads a model that is already
+ * in a bucket (or in Forma) and writes nothing (`src/spike/`).
  *
  * THIS IS THE ONLY CODE OF THE REPOSITORY THAT MAY ASK AUTODESK FOR A WRITE SCOPE OR START A CONVERSION
  * (ADR 0025 decision 2; P2-41a allows a dev-only script). It is a developer tool in `tools/`, it is in no image,
@@ -11,9 +14,13 @@ import { open, stat } from 'node:fs/promises';
  * `packages/connectors/autodesk-forma`, which refuses every write scope.
  *
  * The rules it keeps:
- * - The credentials come from the environment (`APS_CLIENT_ID`, `APS_CLIENT_SECRET`) and stay in private fields.
- *   They are read ONCE (`takeApsCredentials`), and every `APS_*` variable is deleted from the process's
- *   environment at that moment, so no child process (the browser of a run) inherits them.
+ * - The credentials come from the environment and stay in private fields: the application's own names first
+ *   (`AUTODESK_CLIENT_ID`, `AUTODESK_CLIENT_SECRET`, the names the worker and the API read, so the keys are set
+ *   once: Q775, Q820), else the bench's older names (`APS_CLIENT_ID`, `APS_CLIENT_SECRET`, for an application of
+ *   the bench's own). The two pairs are never mixed. They are read ONCE (`takeBenchSecrets`, `takeApsCredentials`),
+ *   and every `APS_*` and `AUTODESK_*` variable is deleted from the process's environment at that moment, so no
+ *   child process (the browser of a run) inherits them. This file never reads the service account: only the spike
+ *   does, through the connector's own sign-in client, which refuses every scope that is not a read scope.
  *   They are in no error, no log line and no file. An answer of Autodesk is never copied into an error: only the
  *   step and the HTTP status are.
  * - A token for the browser has the scope `viewables:read` and nothing else.
@@ -35,7 +42,23 @@ import { open, stat } from 'node:fs/promises';
  * - download: https://aps.autodesk.com/en/docs/model-derivative/v2/reference/http/manifest/urn-manifest-derivativeUrn-signedcookies-GET/
  */
 
+/** The bench's own names (an APS application made for the bench). The fallback since Q820. */
 export const APS_ENV = { clientId: 'APS_CLIENT_ID', clientSecret: 'APS_CLIENT_SECRET' } as const;
+
+/**
+ * The application's names, the same as the worker's and the API's (the connector's sign-in reads the same), so the keys are
+ * set once (Q775, Q820). Read first. Only these two are read here; the service account's three are read by the
+ * connector's sign-in client in the spike, never by this file.
+ */
+export const APP_ENV = {
+  clientId: 'AUTODESK_CLIENT_ID',
+  clientSecret: 'AUTODESK_CLIENT_SECRET',
+} as const;
+
+/** Every variable of these prefixes is taken out of the bench's environment once it is read. */
+const SECRET_PREFIXES = ['APS_', 'AUTODESK_'] as const;
+const isSecretName = (name: string): boolean =>
+  SECRET_PREFIXES.some((prefix) => name.toUpperCase().startsWith(prefix));
 
 export const APS_BASE_URL = 'https://developer.api.autodesk.com';
 
@@ -44,6 +67,13 @@ export const VIEWER_SCOPE = 'viewables:read';
 
 /** What `prepare` needs: make a bucket, write the file into it, start and read the conversion. */
 export const PREPARE_SCOPES = ['bucket:create', 'bucket:read', 'data:read', 'data:write'] as const;
+
+/**
+ * The scopes a READ of the spike may have (every two-legged token of `src/spike/tokens.ts`): the buckets and their
+ * objects, data, viewables, and the one-file form `data:read:<urn>` (ADR 0025 decision 7). Nothing that writes.
+ */
+export const SPIKE_READ_SCOPE =
+  /^(bucket:read|data:read|viewables:read|data:read:urn:[A-Za-z0-9._:\-/?=%+]{1,512})$/;
 
 /** What `exportIfc` needs: start one more derivative of a model that exists, and read it. */
 export const EXPORT_SCOPES = ['data:read', 'data:write'] as const;
@@ -111,31 +141,98 @@ export class ApsError extends Error {
   }
 }
 
-/** Reads the credentials from the environment. Names what is missing, never a value. */
+/** Which pair of names the credentials come from: the application's, the bench's, or none. Names only. */
+export function credentialNames(
+  env: Readonly<Record<string, string | undefined>>,
+): 'AUTODESK_*' | 'APS_*' | null {
+  const set = (name: string) => (env[name]?.trim() ?? '') !== '';
+  if (set(APP_ENV.clientId) || set(APP_ENV.clientSecret)) return 'AUTODESK_*';
+  if (set(APS_ENV.clientId) || set(APS_ENV.clientSecret)) return 'APS_*';
+  return null;
+}
+
+/**
+ * Reads the credentials from the environment: the application's pair (`AUTODESK_CLIENT_ID`,
+ * `AUTODESK_CLIENT_SECRET`) when either of it is set, otherwise the bench's (`APS_CLIENT_ID`, `APS_CLIENT_SECRET`).
+ * A half pair is an error; the two pairs are never mixed. Names what is missing, never a value.
+ */
 export function readApsCredentials(
   env: Readonly<Record<string, string | undefined>>,
 ): ApsCredentials {
-  const clientId = env[APS_ENV.clientId]?.trim() ?? '';
-  const clientSecret = env[APS_ENV.clientSecret]?.trim() ?? '';
+  const names = credentialNames(env) === 'AUTODESK_*' ? APP_ENV : APS_ENV;
+  const clientId = env[names.clientId]?.trim() ?? '';
+  const clientSecret = env[names.clientSecret]?.trim() ?? '';
   const missing = [
-    clientId === '' ? APS_ENV.clientId : null,
-    clientSecret === '' ? APS_ENV.clientSecret : null,
+    clientId === '' ? names.clientId : null,
+    clientSecret === '' ? names.clientSecret : null,
   ].filter((name) => name !== null);
+  if (missing.length === 2) {
+    throw new ApsError(
+      'configuration',
+      null,
+      `Set ${APP_ENV.clientId} and ${APP_ENV.clientSecret} (the application's names, as for the worker), or ` +
+        `${APS_ENV.clientId} and ${APS_ENV.clientSecret} (an application of the bench's own), in the environment ` +
+        'of this command.',
+    );
+  }
   if (missing.length > 0) {
     throw new ApsError(
       'configuration',
       null,
-      `Set ${missing.join(' and ')} in the environment of this command (the APS application's values).`,
+      `Set ${missing.join(' and ')} in the environment of this command too (the APS application's values; ` +
+        'the two pairs of names are never mixed).',
     );
   }
   return { clientId, clientSecret };
 }
 
+/** What the bench reads of the environment, once. */
+export interface BenchSecrets {
+  /** The two-legged credentials, or null with the reason in `apsProblem` (names only). */
+  aps: ApsCredentials | null;
+  apsProblem: string | null;
+  /** Which names they came from. */
+  apsNames: 'AUTODESK_*' | 'APS_*' | null;
+}
+
+/** Deletes every `APS_*` and `AUTODESK_*` variable from `env`. */
+function dropSecrets(env: Record<string, string | undefined>): void {
+  for (const name of Object.keys(env)) {
+    if (isSecretName(name)) delete env[name];
+  }
+}
+
 /**
- * READS THE CREDENTIALS ONCE AND TAKES THEM OUT OF THE ENVIRONMENT. Every `APS_*` variable is deleted from
- * `env` (the process's own, by default), whether or not the pair was complete. After this call the secret is in
- * the returned object only: a child process (the browser, a build tool) cannot inherit it, and a dump of the
- * environment cannot show it. Every command of the bench calls this first and never reads `APS_*` again.
+ * READS THE ENVIRONMENT ONCE AND TAKES THE SECRETS OUT OF IT. Every `APS_*` and `AUTODESK_*` variable is deleted
+ * from `env` (the process's own, by default), whatever was found. After this call the values are in the returned
+ * object only: a child process (the browser, a build tool) cannot inherit them, and a dump of the environment
+ * cannot show them.
+ */
+export function takeBenchSecrets(
+  env: Record<string, string | undefined> = process.env,
+): BenchSecrets {
+  try {
+    const apsNames = credentialNames(env);
+    let aps: ApsCredentials | null = null;
+    let apsProblem: string | null = null;
+    try {
+      aps = readApsCredentials(env);
+    } catch (error) {
+      apsProblem = error instanceof Error ? error.message : 'the credentials could not be read';
+    }
+    // The pair only. This file asks for write scopes, so it never holds the service account: the spike reads that
+    // itself, by the connector's own names, before calling this (`takeSpikeSecrets` in src/spike/tokens.ts).
+    return { aps, apsProblem, apsNames };
+  } finally {
+    dropSecrets(env);
+  }
+}
+
+/**
+ * READS THE CREDENTIALS ONCE AND TAKES THEM OUT OF THE ENVIRONMENT. Every `APS_*` and `AUTODESK_*` variable is
+ * deleted from `env` (the process's own, by default), whether or not the pair was complete. After this call the
+ * secret is in the returned object only. Every command of the bench calls this (or `takeBenchSecrets`) first and
+ * never reads the environment for them again.
  */
 export function takeApsCredentials(
   env: Record<string, string | undefined> = process.env,
@@ -143,9 +240,31 @@ export function takeApsCredentials(
   try {
     return readApsCredentials(env);
   } finally {
-    for (const name of Object.keys(env)) {
-      if (name.toUpperCase().startsWith('APS_')) delete env[name];
+    dropSecrets(env);
+  }
+}
+
+/**
+ * THE CREDENTIALS OF A COMMAND THAT WRITES (`aps:prepare`, `aps:ifc-export`, `spike:prepare`): the bench's own pair
+ * (`APS_*`) ONLY. The product's application (`APP_ENV`) is read by the bench for READS (the spike: Innovo's buckets
+ * and Forma) and never gets a write scope: "the product's application must never have done either" (the README),
+ * and Nexus itself never gets `data:write` (ADR 0025). Deletes every `APS_*` and `AUTODESK_*` variable either way.
+ */
+export function takeWriteCredentials(
+  env: Record<string, string | undefined> = process.env,
+): ApsCredentials {
+  try {
+    if (credentialNames(env) === 'AUTODESK_*') {
+      throw new ApsError(
+        'configuration',
+        null,
+        `This command uploads or converts, so it takes ${APS_ENV.clientId} and ${APS_ENV.clientSecret} (an ` +
+          `application of the bench's own) only. ${APP_ENV.clientId} is the product's application: it only reads.`,
+      );
     }
+    return readApsCredentials(env);
+  } finally {
+    dropSecrets(env);
   }
 }
 
@@ -153,15 +272,17 @@ export function takeApsCredentials(
 export function takeApsClient(
   env: Record<string, string | undefined> = process.env,
 ): ApsClient | null {
+  // The product's application only reads (`takeWriteCredentials`): its client is a read-only one.
+  const readOnly = credentialNames(env) === 'AUTODESK_*';
   try {
-    return new ApsClient(takeApsCredentials(env));
+    return new ApsClient(takeApsCredentials(env), { readOnly });
   } catch {
     return null;
   }
 }
 
 /**
- * An environment for a child process with no `APS_*` variable in it. The browser of a measurement run is
+ * An environment for a child process with no `APS_*` and no `AUTODESK_*` variable in it. The browser of a run is
  * started with this, so even a caller that forgot `takeApsCredentials` hands it nothing.
  */
 export function withoutApsVariables(
@@ -169,7 +290,7 @@ export function withoutApsVariables(
 ): Record<string, string> {
   const clean: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) {
-    if (value !== undefined && !name.toUpperCase().startsWith('APS_')) clean[name] = value;
+    if (value !== undefined && !isSecretName(name)) clean[name] = value;
   }
   return clean;
 }
@@ -215,6 +336,11 @@ export interface ApsClientOptions {
   transferTimeoutMs?: number;
   /** The size of one part of an upload (default 20 MB; at least 5 MB at Autodesk, except the last). */
   partBytes?: number;
+  /**
+   * READ SCOPES ONLY (`SPIKE_READ_SCOPE`): a token with any other scope is refused before it is asked for. The spike
+   * makes its clients so, and every client of the product's application (`APP_ENV`) is one.
+   */
+  readOnly?: boolean;
 }
 
 export class ApsClient {
@@ -225,6 +351,7 @@ export class ApsClient {
   readonly #requestTimeoutMs: number;
   readonly #transferTimeoutMs: number;
   readonly #partBytes: number;
+  readonly #readOnly: boolean;
   #viewerToken: { token: ApsToken; expiresAt: number } | null = null;
   /** Tokens for the API calls of this process, by scope list. Never handed out. */
   readonly #apiTokens = new Map<string, ApsToken>();
@@ -237,6 +364,7 @@ export class ApsClient {
     this.#requestTimeoutMs = options.requestTimeoutMs ?? 60_000;
     this.#transferTimeoutMs = options.transferTimeoutMs ?? 15 * 60_000;
     this.#partBytes = options.partBytes ?? DEFAULT_PART_BYTES;
+    this.#readOnly = options.readOnly ?? false;
   }
 
   /** Nothing of this object is printed by `console.log`, `JSON.stringify` or an inspector. */
@@ -252,8 +380,20 @@ export class ApsClient {
     return benchBucketKey(this.#clientId);
   }
 
+  /**
+   * The bucket of the spike's own uploads (`spike:prepare`), only if one is needed: Innovo's models are in buckets of
+   * their own, already translated. `temporary` (Autodesk keeps the files 30 days), so a dev URN lives through the
+   * build days; the bake-off's bucket stays `transient`.
+   */
+  get spikeBucketKey(): string {
+    return `${benchBucketKey(this.#clientId)}-spike`;
+  }
+
   /** A two-legged token. The secret travels only in the Authorization header of this one request. */
   async token(scopes: readonly string[]): Promise<ApsToken> {
+    if (this.#readOnly && !scopes.every((scope) => SPIKE_READ_SCOPE.test(scope))) {
+      throw new ApsError('token', null, 'A read-only client asks for read scopes only.');
+    }
     const basic = Buffer.from(`${this.#clientId}:${this.#clientSecret}`).toString('base64');
     const response = await this.#send('token', `${this.#baseUrl}/authentication/v2/token`, {
       method: 'POST',
@@ -297,8 +437,17 @@ export class ApsClient {
     return token;
   }
 
-  /** Makes the bench's transient bucket (Autodesk deletes its files after 24 hours). An existing one is fine. */
-  async ensureBucket(region: ApsRegion): Promise<void> {
+  /**
+   * Makes the bench's transient bucket (Autodesk deletes its files after 24 hours), or the one named. An existing
+   * one is fine.
+   */
+  async ensureBucket(
+    region: ApsRegion,
+    bucket: { key: string; policy: 'transient' | 'temporary' } = {
+      key: this.bucketKey,
+      policy: 'transient',
+    },
+  ): Promise<void> {
     const response = await this.#api(
       PREPARE_SCOPES,
       'bucket',
@@ -306,7 +455,7 @@ export class ApsClient {
       {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-ads-region': region },
-        body: JSON.stringify({ bucketKey: this.bucketKey, policyKey: 'transient' }),
+        body: JSON.stringify({ bucketKey: bucket.key, policyKey: bucket.policy }),
       },
       [409],
     );
@@ -324,11 +473,12 @@ export class ApsClient {
     objectKey: string,
     filePath: string,
     onProgress?: (fraction: number) => void,
+    bucketKey: string = this.bucketKey,
   ): Promise<string> {
     const size = (await stat(filePath)).size;
     const partBytes = this.#partBytes;
     const parts = Math.max(1, Math.ceil(size / partBytes));
-    const object = `${this.#baseUrl}/oss/v2/buckets/${this.bucketKey}/objects/${encodeURIComponent(objectKey)}/signeds3upload`;
+    const object = `${this.#baseUrl}/oss/v2/buckets/${bucketKey}/objects/${encodeURIComponent(objectKey)}/signeds3upload`;
     let uploadKey: string | null = null;
 
     const handle = await open(filePath, 'r');
@@ -458,6 +608,38 @@ export class ApsClient {
             formats: [
               { type: 'ifc', ...(exportSettingName ? { advanced: { exportSettingName } } : {}) },
             ],
+          },
+        }),
+      },
+    );
+    await response.arrayBuffer();
+  }
+
+  /**
+   * THE SPIKE'S UPLOAD ROUTE, ONLY IF NEEDED (P2-41a, Q431): ONE translation of a Revit file in the spike's own bucket
+   * to `format`, with the 2D sheets and views and the 3D views. Never on a model of Innovo's: the spike reads those as
+   * they are. `force` replaces a translation that failed (only ever on the spike's own file).
+   */
+  async startModelTranslation(
+    urn: string,
+    region: ApsRegion,
+    options: { format: 'svf' | 'svf2'; force?: boolean },
+  ): Promise<void> {
+    const response = await this.#api(
+      PREPARE_SCOPES,
+      'translation',
+      `${this.#derivativeBase(region)}/designdata/job`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(options.force ? { 'x-ads-force': 'true' } : {}),
+        },
+        body: JSON.stringify({
+          input: { urn },
+          output: {
+            destination: { region: region === 'EMEA' ? 'emea' : 'us' },
+            formats: [{ type: options.format, views: ['2d', '3d'] }],
           },
         }),
       },

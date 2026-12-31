@@ -512,6 +512,8 @@ The five `AUTODESK_*` values (`docs/04`, `docs/07b` section 8.2) are read once, 
 2. **Restart the API and the worker.** Until then both keep the old key and the tokens made with it. Model access (`POST /v1/projects/{id}/models/{id}/access`) keeps answering 200 with the token it holds until that token is too old to hand out (at most about 45 minutes), and then answers 503 `model_host_unavailable`, because the next token is asked for with the old key. So it looks fine at first and fails later: that is why the restart is needed.
 3. Open a model in Nexus, then remove the old key at Autodesk.
 
+**The spike P2-41a, the day the keys arrive:** the commands, in order, are in `tools/model-bench/README.md`, section "Day one with the APS keys: the spike" (P2-41a-PREP). They read with the same application pair (`AUTODESK_CLIENT_ID`, `AUTODESK_CLIENT_SECRET`) and write nothing at Autodesk.
+
 ## 12b. Check a key the minute it lands (`pnpm keys:check`)
 
 **Who:** whoever holds the key (Ahmed), on the laptop, before anything is started or installed (P2-KEYS-CHECK, Q775, Q810). The command and every check are in `docs/04` ("Checking the keys").

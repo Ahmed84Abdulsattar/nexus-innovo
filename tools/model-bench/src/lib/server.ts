@@ -43,12 +43,31 @@ const FOREVER = 'public, max-age=31536000, immutable';
 const brotli = promisify(brotliCompress);
 const gzipAsync = promisify(gzip);
 
+/** What an extra route of the server may use: the same JSON and file answers as the server's own. */
+export interface RouteContext {
+  pathname: string;
+  url: URL;
+  sendJson(status: number, body: unknown): void;
+  /** A file of the built page, with more headers (the spike page's content security policy). */
+  sendWebFile(relative: string, headers?: Record<string, string>): Promise<void>;
+}
+
+/**
+ * MORE ROUTES, ONLY FOR THE SPIKE PAGE (P2-41a-PREP, `src/spike/page-server.ts`): asked first, after the Host
+ * check. True: answered. Its own POST routes check the method, the origin and the size themselves; every other
+ * request still meets the server's GET and HEAD rule. The bake-off's `serve` and `run` pass none.
+ */
+export interface ExtraRoutes {
+  handle(req: IncomingMessage, res: ServerResponse, context: RouteContext): Promise<boolean>;
+}
+
 export interface BenchServerOptions {
   port: number;
   webDir?: string;
   modelsDir?: string;
   /** Absent when the APS credentials are not set: route A's token route then answers 503. */
   aps?: ApsClient | null;
+  extra?: ExtraRoutes;
 }
 
 export interface BenchServer {
@@ -124,6 +143,7 @@ export async function startBenchServer(options: BenchServerOptions): Promise<Ben
     res: ServerResponse,
     file: string,
     cache: string,
+    extraHeaders: Record<string, string> = {},
   ): Promise<void> {
     let info;
     try {
@@ -139,6 +159,7 @@ export async function startBenchServer(options: BenchServerOptions): Promise<Ben
       'cache-control': cache,
       etag,
       'x-content-type-options': 'nosniff',
+      ...extraHeaders,
     };
     if (req.headers['if-none-match'] === etag) {
       res.writeHead(304, headers);
@@ -173,8 +194,6 @@ export async function startBenchServer(options: BenchServerOptions): Promise<Ben
     const host = String(req.headers.host ?? req.headers[':authority'] ?? '').replace(/:\d+$/, '');
     if (host !== 'localhost' && host !== '127.0.0.1')
       return sendJson(res, 403, { error: 'forbidden_host' });
-    if (req.method !== 'GET' && req.method !== 'HEAD')
-      return sendJson(res, 405, { error: 'method_not_allowed' });
 
     const url = new URL(req.url ?? '/', 'http://localhost');
     let pathname: string;
@@ -183,6 +202,23 @@ export async function startBenchServer(options: BenchServerOptions): Promise<Ben
     } catch {
       return sendJson(res, 400, { error: 'bad_path' });
     }
+
+    if (options.extra) {
+      const handled = await options.extra.handle(req, res, {
+        pathname,
+        url,
+        sendJson: (status, body) => sendJson(res, status, body),
+        sendWebFile: (relative, headers) => {
+          const file = path.resolve(webDir, relative);
+          if (!file.startsWith(webDir + path.sep))
+            return Promise.resolve(sendJson(res, 404, { error: 'not_found' }));
+          return sendFile(req, res, file, 'no-cache', headers);
+        },
+      });
+      if (handled) return;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD')
+      return sendJson(res, 405, { error: 'method_not_allowed' });
 
     if (pathname === '/api/models') return sendJson(res, 200, await listModels(modelsDir));
 

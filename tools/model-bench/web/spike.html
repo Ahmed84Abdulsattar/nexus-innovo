@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nexus · spike P2-41a</title>
+    <link rel="stylesheet" href="./src/style.css" />
+    <link rel="stylesheet" href="./src/spike/spike.css" />
+  </head>
+  <body>
+    <div id="spike">
+      <header>
+        <div class="logo">NEXUS <b>·</b> spike P2-41a</div>
+        <output id="viewer-version" aria-live="polite"></output>
+        <output id="times" aria-live="polite"></output>
+        <button class="btn" id="save" type="button" disabled>Save results</button>
+      </header>
+      <aside id="checks">
+        <section>
+          <h2>Floors (Autodesk.AEC.LevelsExtension)</h2>
+          <p class="note">Isolate each floor by our level list, then say whether it looks right.</p>
+          <div id="levels"></div>
+          <button class="btn" id="all-floors" type="button">Show all</button>
+        </section>
+        <section>
+          <h2>Sheets and plan views</h2>
+          <div id="sheets"></div>
+          <button class="btn" id="back-3d" type="button">Back to 3D</button>
+        </section>
+        <section>
+          <h2>S10(a) our corners against the viewer</h2>
+          <div id="s10a"></div>
+        </section>
+        <section>
+          <h2>S10(b) our outline on the satellite basemap</h2>
+          <div id="map" aria-label="Satellite basemap with our outline"></div>
+          <p class="note" id="map-scale"></p>
+          <p class="attribution" id="map-attribution"></p>
+          <div class="verdict" role="group" aria-label="Does the outline sit on the building?">
+            <button class="btn" data-s10b="right" type="button">Sits on the building</button>
+            <button class="btn" data-s10b="wrong" type="button">Wrong place</button>
+            <button class="btn" data-s10b="cannot_tell" type="button">Cannot tell</button>
+          </div>
+          <label class="note"
+            >What you saw <textarea id="s10b-note" rows="2" maxlength="500"></textarea>
+          </label>
+        </section>
+        <p class="note" id="status">Loading…</p>
+      </aside>
+      <main id="view"></main>
+    </div>
+    <script type="module" src="./src/spike/main.ts"></script>
+  </body>
+</html>

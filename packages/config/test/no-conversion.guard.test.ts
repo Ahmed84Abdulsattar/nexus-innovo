@@ -26,8 +26,9 @@ import { describe, expect, it } from 'vitest';
  * and nothing else.
  *
  * THE ONE EXCEPTION (Q621, Q558): `tools/model-bench/`. It is tooling for the speed test of the two ways to show a
- * model and for the spike of P2-41a: run by hand, with its own credentials (`APS_*`), on sample files that are not
- * Innovo's. It orders a conversion on purpose. It is never deployed, and the last group of tests keeps it that way.
+ * model and for the spike of P2-41a: run by hand, with the APS application's pair (`AUTODESK_CLIENT_ID` and
+ * `AUTODESK_CLIENT_SECRET`, or its older `APS_*` names; Q820), on sample files that are not Innovo's when it writes;
+ * the spike reads Innovo's models only, never writing. It orders a conversion on purpose. It is never deployed, and the last group of tests keeps it that way.
  * Only rules 1 and 2 are lifted for it: the SDK ban (rule 3) holds there too.
  *
  * THE ONE ORDER OF NEXUS (P2-OSS, ADR 0027, amending ADR 0025 decision 2 for the Forge bucket source only): the
@@ -454,15 +455,78 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
     expect(depends).toEqual([]);
   });
 
-  it('the tooling never names the Autodesk variables of Nexus: it has its own (APS_*)', () => {
-    // The service account of Nexus is for Nexus. A bench that read `AUTODESK_*` would order conversions with it.
-    const NEXUS_VARIABLE = /\bAUTODESK_[A-Z0-9_]+/;
-    expect(NEXUS_VARIABLE.test('process.env.AUTODESK_CLIENT_SECRET')).toBe(true);
-    expect(NEXUS_VARIABLE.test('process.env.APS_CLIENT_SECRET')).toBe(false);
+  /**
+   * P2-41a-PREP (Q820): THE AUTODESK VARIABLES THE TOOLING MAY NAME, each in the files listed, and no other.
+   * - The APS application's pair, so the bench and the spike read with the same keys as Nexus (two-legged, the
+   *   buckets Innovo uploads to): only where the bench reads its credentials (`src/lib/aps.ts`, which also holds the
+   *   bench's write scopes), and in the bench's tests.
+   * - The shape reader's switch, NAMED (never read) by the spike's report, which says when it may be turned on (Q764).
+   * Nothing else: the service account (`AUTODESK_SERVICE_ACCOUNT_*`) is read by the connector's own sign-in client
+   * (`packages/connectors/autodesk-forma/src/sign-in.ts`, read scopes only), never by the tooling itself.
+   */
+  const TOOLING_VARIABLES: Readonly<Record<string, (name: string) => boolean>> = {
+    AUTODESK_CLIENT_ID: (name) => name === 'tools/model-bench/src/lib/aps.ts' || isTest(name),
+    AUTODESK_CLIENT_SECRET: (name) => name === 'tools/model-bench/src/lib/aps.ts' || isTest(name),
+    AUTODESK_SHAPE_READER_ENABLED: (name) =>
+      name === 'tools/model-bench/src/spike/report.ts' || isTest(name),
+    // The service account: never named by the tooling's code (the connector's own sign-in reads it); its tests set
+    // synthetic values to check that the bench takes them out of its environment.
+    AUTODESK_SERVICE_ACCOUNT_ID: isTest,
+    AUTODESK_SERVICE_ACCOUNT_KEY_ID: isTest,
+    AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: isTest,
+    // Not a variable: the connector's own constant that names its five variables (`sign-in.ts`), by which the
+    // spike's tokens.ts copies the service account for the connector's sign-in client, and nothing else.
+    AUTODESK_ENV: (name) => name === 'tools/model-bench/src/spike/tokens.ts' || isTest(name),
+    // Not variables: the connector's own addresses (`endpoints.ts`), which the spike reads through.
+    AUTODESK_API_ORIGIN: () => true,
+    AUTODESK_TOKEN_URL: () => true,
+  };
+
+  it('the tooling names only the Autodesk variables it is allowed to, each where it is allowed (Q820)', () => {
+    const NEXUS_VARIABLE = /\bAUTODESK_[A-Z0-9_]+/g;
+    expect('process.env.AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY'.match(NEXUS_VARIABLE)).toEqual([
+      'AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY',
+    ]);
+    expect('process.env.APS_CLIENT_SECRET'.match(NEXUS_VARIABLE)).toBeNull();
     // Code and configuration only (`CODE`), tests included: a sample model or a picture is never read as text.
     const own = all.filter((name) => isExcepted(name) && CODE.test(name));
     expect(own.length).toBeGreaterThan(20);
-    expect(own.filter((name) => NEXUS_VARIABLE.test(read(name)))).toEqual([]);
+    const misplaced = own.flatMap((name) =>
+      [...new Set(read(name).match(NEXUS_VARIABLE) ?? [])]
+        .filter((variable) => !(TOOLING_VARIABLES[variable]?.(name) ?? false))
+        .map((variable) => `${name}: ${variable}`),
+    );
+    expect(misplaced).toEqual([]);
+    // A name not on the list fails anywhere, a listed one outside its files fails too.
+    expect(TOOLING_VARIABLES['AUTODESK_HUB_ID']).toBeUndefined();
+    expect(
+      TOOLING_VARIABLES['AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY']?.(
+        'tools/model-bench/src/spike/tokens.ts',
+      ),
+    ).toBe(false);
+    expect(
+      TOOLING_VARIABLES['AUTODESK_CLIENT_SECRET']?.('tools/model-bench/src/spike/report.ts'),
+    ).toBe(false);
+  });
+
+  it('the write scopes of the tooling never sit with the service account (P2-41a-PREP)', () => {
+    const own = all.filter((name) => isExcepted(name) && CODE.test(name) && !isTest(name));
+    const WRITE = /data:(write|create)|bucket:create|designdata\/job/;
+    const SERVICE_ACCOUNT =
+      /autodesk-forma\/src\/sign-in|createAutodeskSignInClient|SERVICE_ACCOUNT/;
+    // The one file with write scopes reads no service account; a file that reaches the service account orders nothing.
+    const writing = own.filter((name) => WRITE.test(read(name)));
+    expect(writing).toEqual(['tools/model-bench/src/lib/aps.ts']);
+    expect(writing.filter((name) => SERVICE_ACCOUNT.test(read(name)))).toEqual([]);
+    // Nor does it copy the AUTODESK_* variables by their prefix (which would take the service account's key along).
+    const PREFIX_COPY = /startsWith\(\s*(?:['"`]AUTODESK_|SECRET_PREFIXES\s*\[\s*1\s*\])/;
+    expect('name.startsWith(SECRET_PREFIXES[1])').toMatch(PREFIX_COPY);
+    expect("name.startsWith('AUTODESK_')").toMatch(PREFIX_COPY);
+    expect(writing.filter((name) => PREFIX_COPY.test(read(name)))).toEqual([]);
+    const ORDERS = /\.(ensureBucket|upload|startModelTranslation|startConversion|startIfcExport)\(/;
+    const reaching = own.filter((name) => SERVICE_ACCOUNT.test(read(name)));
+    expect(reaching.length).toBeGreaterThan(0);
+    expect(reaching.filter((name) => ORDERS.test(read(name)))).toEqual([]);
   });
 
   it('no sample model of the tooling can be committed: its model and result folders are git-ignored', () => {

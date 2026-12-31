@@ -156,6 +156,11 @@ overrides:
   # DEPS-1225. From @esri/calcite-components (under @arcgis/core, which is pinned) and commitlint
   # (GHSA-mc5p-3gj7-h877, `compat` template injection).
   'es-toolkit@>=1.26.0 <1.53.1': 1.53.2
+  # FIX-audit-js-yaml (2026-12-31). Dev only: js-yaml 4 comes from @eslint/eslintrc (eslint), cosmiconfig
+  # (commitlint) and @redocly/openapi-core (openapi-typescript); every parent allows ^4.1, none requires the fix
+  # (GHSA-2xrw-5p2q-h55j, high, alias fan-out in sequence keys). js-yaml 3.15.3 (json-schema-ref-parser) is already
+  # fixed, and js-yaml 5 (@nestjs/swagger, the only runtime copy) is outside the advisory.
+  'js-yaml@>=4.0.0 <4.3.3': 4.3.3
   # P2-SYNC-MAIN (first run of the job `audit` on phase 2, 2026-12-29). Dev only, never in an image: both come
   # from @stoplight/prism-cli 5.14.2, the mock API of P2-34 (pinned: later releases need Node 24).
   # GHSA-r5fr-rjxr-66jc (code injection through `_.template`): postman-collection pins lodash 4.17.21.

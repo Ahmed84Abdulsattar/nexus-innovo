@@ -57,7 +57,7 @@ const rel = (path: string): string => relative(root, path).split(sep).join('/');
  * a path into its folder, or one of its synthetic connectors and fixtures.
  */
 const KIT_MENTION =
-  /connectors-core\/|connectors[\\/]core[\\/]testing|core[\\/]testing[\\/]|Synthetic(DailyFact|Camera|ModelSource)Connector|AUTODESK_SHAPED_FIXTURE/;
+  /connectors-core\\?\/|connectors[\\/]core[\\/]testing|core[\\/]testing[\\/]|Synthetic(DailyFact|Camera|ModelSource)Connector|AUTODESK_SHAPED_FIXTURE/;
 /**
  * Inside the core package the kit is also a plain relative path: `../testing` from src, `./testing` from a file of
  * the package root (vitest.config.ts), or a roundabout one (`./src/../testing`, `.//testing`). The same pattern as `KIT_SPECIFIER_IN_CORE` in eslint/boundaries.js, here
