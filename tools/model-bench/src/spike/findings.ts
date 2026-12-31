@@ -15,8 +15,12 @@ import type { Finding, LonLat, SpikeMeasure, Verdict } from './shared/types.js';
 
 export type MeasureFacts = Omit<SpikeMeasure, 'findings' | 'suggestions' | 'person'>;
 
-/** The placement refusals that mean "this model has no location": what S6 must give on an unset model. */
-export const UNSET_REFUSALS: readonly string[] = ['unset_location', 'no_position'];
+/**
+ * The placement refusals that mean "this model has no location": what S6 must give on an unset model. The same three
+ * readings as the S6 header of shape-transform.ts: no `positionLL84` (`no_position`), no matrix and no `refPointLMV`
+ * (`no_ref_point`), or a position in `UNSET_POSITIONS_LL84` (`unset_location`).
+ */
+export const UNSET_REFUSALS: readonly string[] = ['unset_location', 'no_position', 'no_ref_point'];
 
 export interface PersonStatements {
   /** The person states that the model's Revit location was never set (Revit's `<Default>`). */

@@ -20,6 +20,7 @@ import type {
   LonLat,
   PageConfig,
   PageLevel,
+  PageStage,
   SpikePageResult,
 } from '../../../src/spike/shared/types.js';
 
@@ -114,6 +115,8 @@ const RUN_NONCE = new URLSearchParams(location.search).get('run') ?? '';
 /** The result so far, and whether it was saved: a page that stops early still saves what it has. */
 let current: SpikePageResult | null = null;
 let saved = false;
+/** The step the page is at: recorded as `stoppedAt` when it stops. */
+let stage: PageStage = 'script';
 
 function postResult(result: SpikePageResult): Promise<Response> {
   saved = true;
@@ -132,6 +135,7 @@ async function main(): Promise<void> {
     viewerRequested: config.viewerVersion,
     viewerLoaded: null,
     format: config.format,
+    stoppedAt: null,
     tokenChoice: config.tokenChoice,
     savedAt: '',
     userAgent: navigator.userAgent,
@@ -165,6 +169,7 @@ async function main(): Promise<void> {
 
   const svf2 = config.format === 'svf2';
   const emea = config.region.toUpperCase() !== 'US';
+  stage = 'viewer';
   await new Promise<void>((resolve) =>
     AV.Initializer(
       {
@@ -200,6 +205,7 @@ async function main(): Promise<void> {
       `${event} did not come`,
     );
 
+  stage = 'document';
   status('Opening the model…');
   const doc: Av = await within(
     new Promise((resolve, reject) =>
@@ -250,6 +256,7 @@ async function main(): Promise<void> {
   };
 
   // --- 1. Floors -----------------------------------------------------------------------------------------------
+  stage = 'levels';
   status('Loading the levels extension…');
   let levels: Av = null;
   try {
@@ -277,6 +284,7 @@ async function main(): Promise<void> {
   );
   const factor = elevationFactor(result.levels.rows, config.levels, globalOffset[2]);
   if (factor !== null) errors.push(`note: floors / elevations factor ${factor.toFixed(4)} (Q503)`);
+  stage = 'checks';
 
   // --- 2. Sheets and plan views ---------------------------------------------------------------------------------
   result.sheets.rows = config.sheets.map((s) => ({
@@ -543,6 +551,7 @@ main().catch((error: unknown) => {
   status(`Stopped: ${(error as Error)?.message ?? String(error)}`);
   // Save what there is (viewerLoaded stays null when the script never loaded), so spike:page moves on.
   if (current && !saved) {
+    current.stoppedAt = stage;
     current.savedAt = new Date().toISOString();
     current.network.hosts = hostsOf(
       performance.getEntriesByType('resource') as PerformanceResourceTiming[],

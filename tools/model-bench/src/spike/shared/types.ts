@@ -206,6 +206,9 @@ export interface TokenCheck {
 
 export type ViewerKey = 'pinned' | 'preview';
 
+/** The steps of the spike page, in order: the viewer script, the viewer, the model, the levels, the other checks. */
+export type PageStage = 'script' | 'viewer' | 'document' | 'levels' | 'checks';
+
 /** One level of the page, against the viewer's levels extension. */
 export interface PageLevel {
   name: string;
@@ -232,6 +235,11 @@ export interface SpikePageResult {
   viewerLoaded: string | null;
   /** The format the viewer opened (SVF first, `--format` overrides). */
   format: 'svf' | 'svf2';
+  /**
+   * The step the page stopped at when it could not go on (then it saved what it had), or null when it ran through
+   * to "Save results". Before `checks`, nothing of the page's items was measured.
+   */
+  stoppedAt: PageStage | null;
   tokenChoice: string;
   savedAt: string;
   userAgent: string;

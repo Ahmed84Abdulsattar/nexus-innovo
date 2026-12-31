@@ -83,6 +83,7 @@ function page(
     viewerRequested: key === 'pinned' ? '7.*' : '8.*',
     viewerLoaded: key === 'pinned' ? '7.110.0' : '8.0.1',
     format: 'svf',
+    stoppedAt: null,
     tokenChoice: 'two_legged_one_file',
     savedAt: '2026-12-30T10:00:00.000Z',
     userAgent: 'synthetic',
@@ -195,6 +196,28 @@ describe('spike:report', () => {
       { locationUnset: true },
     );
     expect(sVerdicts(unset, []).S6).toBe('PASS');
+    // Each refusal of shape-transform.ts's S6 reading counts: no position, no reference point, an unset position.
+    for (const why of ['no_position', 'no_ref_point', 'unset_location']) {
+      const refused = asModel(
+        measured,
+        `refused-${why.replace(/_/g, '-')}`,
+        (m) => {
+          m.placement = { placed: false, why };
+        },
+        { locationUnset: true },
+      );
+      expect(sVerdicts(refused, []).S6, why).toBe('PASS');
+    }
+    // Another refusal (not "never set") is no proof of S6.
+    const otherRefusal = asModel(
+      measured,
+      'unit-unknown',
+      (m) => {
+        m.placement = { placed: false, why: 'unit_unknown' };
+      },
+      { locationUnset: true },
+    );
+    expect(sVerdicts(otherRefusal, []).S6).not.toBe('PASS');
     // Stated unset, but placed by the connector: S6 fails.
     const placedAnyway = asModel(measured, 'placed-anyway', () => undefined, {
       locationUnset: true,
@@ -258,6 +281,42 @@ describe('spike:report', () => {
       'P2-41b time': 'PASS',
       'Token margin': 'MEASURED',
     });
+    // A minimal result (the viewer script never loaded): every page item UNKNOWN, never a FAIL.
+    const minimal = page(measured, 'pinned', {
+      viewerLoaded: null,
+      stoppedAt: 'script',
+      levels: { extensionLoaded: false, floors: [], rows: [] },
+      sheets: { rows: [] },
+      s10a: { hasGeolocationData: null, boxFrom: null, corners: [], maxDistanceM: null },
+      s10b: { verdict: null, note: '' },
+      timings: {},
+      token: { calls: [], refreshMarginS: null },
+      errors: ['The Autodesk viewer script did not load within 60 s.'],
+    });
+    const notLoaded = pageFindings(minimal);
+    expect(notLoaded.map((f) => f.id)).toEqual(
+      pageFindings(page(measured, 'pinned')).map((f) => f.id),
+    );
+    for (const f of notLoaded) {
+      expect(f.verdict, f.id).toBe('UNKNOWN');
+      expect(f.evidence.join(' '), f.id).toMatch(/the viewer did not load/i);
+    }
+    // The viewer loaded but the model did not (stopped before the levels step): the same.
+    const noModel = pageFindings(
+      page(measured, 'pinned', {
+        stoppedAt: 'document',
+        levels: { extensionLoaded: false, floors: [], rows: [] },
+      }),
+    );
+    expect(noModel.every((f) => f.verdict === 'UNKNOWN')).toBe(true);
+    expect(noModel[0]?.evidence[0]).toContain('stopped at the document step');
+    expect(sVerdicts(measured, [minimal]).S7).toBe('UNKNOWN');
+    // Stopped after the levels: what was measured counts.
+    expect(
+      pageFindings(page(measured, 'pinned', { stoppedAt: 'checks' })).find((f) => f.id === 'S10a')
+        ?.verdict,
+    ).toBe('PASS');
+
     const slow = pageFindings(page(measured, 'pinned', { timings: { firstPixelMs: 9_000 } }));
     expect(slow.find((f) => f.id === 'P2-41b time')?.verdict).toBe('FAIL');
     expect(measureMarkdown(measured)).toContain('| S4 |');

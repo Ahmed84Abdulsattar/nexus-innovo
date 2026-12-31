@@ -65,7 +65,20 @@ describe('the credential names', () => {
       ...app,
       AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: 'synthetic-sa-private-key',
     });
+    // Exactly these keys, with a full environment too: nothing of the service account, nothing by prefix.
     expect(Object.keys(pairOnly).sort()).toEqual(['aps', 'apsNames', 'apsProblem']);
+    expect(
+      Object.keys(
+        takeBenchSecrets({
+          ...app,
+          ...bench,
+          AUTODESK_SERVICE_ACCOUNT_ID: 'synthetic-sa',
+          AUTODESK_SERVICE_ACCOUNT_KEY_ID: 'synthetic-sa-key-id',
+          AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: 'synthetic-sa-private-key',
+          AUTODESK_SHAPE_READER_ENABLED: 'true',
+        }),
+      ).sort(),
+    ).toEqual(['aps', 'apsNames', 'apsProblem']);
     expect(JSON.stringify(pairOnly)).not.toContain('synthetic-sa');
     // No service account variable set: none is copied, not even the pair.
     expect(takeSpikeSecrets({ ...app }).serviceAccountEnv).toBeNull();

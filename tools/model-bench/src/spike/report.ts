@@ -116,9 +116,38 @@ export interface ReportInputs {
   csp: SpikeCsp | null;
 }
 
+/** The ids and titles of the page's items, in the order of `pageFindings`. */
+const PAGE_ITEMS: readonly [string, string][] = [
+  ['S10a', "Our corners against the viewer's lmvToLonLat"],
+  ['S10b', "Our outline on the satellite basemap, a person's look"],
+  ['S7', 'Floors stand at their elevations'],
+  ['P2-40 floors', 'Floor isolation by our level list (LevelsExtension)'],
+  ['P2-40 sheets', 'The flip to a sheet or plan view'],
+  ['P2-41b time', 'Time to the first picture (06 section 2.3)'],
+  ['Token margin', "The viewer's own token refresh margin"],
+  ['Q506 viewer', 'Room geometry in the viewer'],
+];
+
 /** The page's findings for one viewer. */
 export function pageFindings(page: SpikePageResult): Finding[] {
   const tag = `(${page.viewerKey} ${page.viewerLoaded ?? page.viewerRequested})`;
+  // A page that stopped before the levels step measured none of its items: each is UNKNOWN, never a FAIL.
+  const stoppedEarly =
+    page.viewerLoaded === null ||
+    (page.stoppedAt !== null && page.stoppedAt !== undefined && page.stoppedAt !== 'checks');
+  if (stoppedEarly) {
+    const why =
+      page.viewerLoaded === null
+        ? 'The viewer did not load (the page saved a minimal result).'
+        : `The viewer did not load the model: the page stopped at the ${page.stoppedAt} step, before the levels.`;
+    const errors = page.errors.slice(0, 3).map((e) => `Error: ${e}`);
+    return PAGE_ITEMS.map(([id, title]) => ({
+      id,
+      title: `${title} ${tag}`,
+      verdict: 'UNKNOWN' as const,
+      evidence: [why, ...errors],
+    }));
+  }
   const out: Finding[] = [];
   const a = page.s10a;
   out.push({
