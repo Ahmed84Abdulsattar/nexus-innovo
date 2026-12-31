@@ -1,5 +1,6 @@
 import type { StatusCount, TypeSummary } from '@nexus/shared';
 import { StatusTag } from '../../../components/data/StatusTag';
+import { LiveText } from '../../../components/motion';
 
 /** Asset count per DATOMS status: the label as reported, with the Nexus display bucket's colour. */
 export function StatusCounts({ items, label }: { items: readonly StatusCount[]; label: string }) {
@@ -12,7 +13,9 @@ export function StatusCounts({ items, label }: { items: readonly StatusCount[]; 
           className="inline-flex items-center gap-2 text-sm"
         >
           <StatusTag sourceValue={entry.sourceValue} display={entry.display} />
-          <span className="font-semibold">{entry.count}</span>
+          <span className="font-semibold">
+            <LiveText>{entry.count}</LiveText>
+          </span>
         </li>
       ))}
     </ul>
@@ -33,7 +36,9 @@ export function TypeBreakdown({ types }: { types: readonly TypeSummary[] }) {
           <li key={type.assetType ?? '(none)'} className="min-w-0">
             <p className="flex items-baseline justify-between gap-2 text-sm">
               <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{name}</span>
-              <span className="font-semibold">{type.count}</span>
+              <span className="font-semibold">
+                <LiveText>{type.count}</LiveText>
+              </span>
             </p>
             <div className="mt-1">
               <StatusCounts items={type.byStatus} label={`${name} by status`} />

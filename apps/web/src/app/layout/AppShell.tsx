@@ -33,7 +33,8 @@ export function AppShell() {
       <AdminCacheGuard />
       <DataIssueProvider>
         <ToastProvider>
-          <div className="flex min-h-dvh flex-col">
+          {/* While sign-in runs nothing under the "Signing you in…" screen can be focused or pressed. */}
+          <div className="flex min-h-dvh flex-col" inert={session.signingIn === true || undefined}>
             {/* Named for the View Transitions API, so a page change never fades the header and nav. */}
             <div className="[view-transition-name:nexus-chrome]">
               <Header session={session} />

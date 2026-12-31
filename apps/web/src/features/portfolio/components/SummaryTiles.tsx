@@ -9,6 +9,7 @@ import {
   showsErrorState,
   Skeleton,
 } from '../../../components/feedback';
+import { Crossfade, LiveText } from '../../../components/motion';
 import { StateTag } from './StateTag';
 
 function Tile({
@@ -33,14 +34,18 @@ function Tile({
       <h2 className="text-xs font-medium tracking-wide text-fg-muted uppercase">{title}</h2>
       {value !== undefined || children === undefined ? (
         <p className="mt-1 text-2xl font-semibold tracking-tight">
-          {value === undefined ? (
-            <>
-              <Skeleton inline className="h-7 w-12" />
-              <span className="sr-only">Loading</span>
-            </>
-          ) : (
-            value
-          )}
+          <Crossfade
+            as="span"
+            loading={value === undefined}
+            skeleton={
+              <>
+                <Skeleton inline className="h-7 w-12" />
+                <span className="sr-only">Loading</span>
+              </>
+            }
+          >
+            {value === undefined ? null : <LiveText>{value}</LiveText>}
+          </Crossfade>
         </p>
       ) : null}
       {children}
@@ -125,26 +130,31 @@ export function SummaryTiles({
           note={data ? `${data.withoutType} without type` : undefined}
         />
         <Tile title="By state" className="col-span-2 sm:col-span-1">
-          {data ? (
-            data.byState.length === 0 ? (
+          <Crossfade
+            loading={!data}
+            skeleton={
+              <div className="mt-2 space-y-2">
+                <Skeleton className="h-5 w-3/4" />
+                <Skeleton className="h-5 w-1/2" />
+                <span className="sr-only">Loading</span>
+              </div>
+            }
+          >
+            {!data ? null : data.byState.length === 0 ? (
               <p className="mt-1 text-2xl font-semibold">—</p>
             ) : (
               <ul className="mt-2 flex flex-col gap-1">
                 {data.byState.map((entry) => (
                   <li key={entry.state} className="flex items-center justify-between gap-2 text-sm">
                     <StateTag state={entry.state} label={stateLabel(entry.state)} />
-                    <span className="font-semibold">{entry.count}</span>
+                    <span className="font-semibold">
+                      <LiveText>{entry.count}</LiveText>
+                    </span>
                   </li>
                 ))}
               </ul>
-            )
-          ) : (
-            <div className="mt-2 space-y-2">
-              <Skeleton className="h-5 w-3/4" />
-              <Skeleton className="h-5 w-1/2" />
-              <span className="sr-only">Loading</span>
-            </div>
-          )}
+            )}
+          </Crossfade>
         </Tile>
       </div>
       {isRefreshFailure(summary) ? (

@@ -35,17 +35,26 @@ describe('duration thresholds (no flash under 300 ms)', () => {
     expect(result.current).toBe('hidden');
   });
 
-  it('a quick sign-in never shows "Signing you in…"; a slow one does, then says it is slow', () => {
+  it('a quick sign-in never shows the screen; a slow one does, then says it is slow', () => {
     vi.useFakeTimers();
-    const { rerender } = render(<SigningInScreen active />);
+    const screenEl = () => document.querySelector('[data-state="signing-in"]');
+    const { rerender } = render(<SigningInScreen active={false} />);
+    // The live region is there before sign-in starts, so its words are announced when they appear.
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent(/^$/);
+    rerender(<SigningInScreen active />);
+    expect(status).toHaveTextContent('Signing you in…');
     act(() => vi.advanceTimersByTime(CUE_DELAY_MS - 50));
-    expect(screen.queryByText('Signing you in…')).toBeNull();
+    expect(screenEl()).toBeNull();
     act(() => vi.advanceTimersByTime(100));
-    expect(screen.getByRole('status')).toHaveTextContent('Signing you in…');
+    // The screen is what sighted people see; it is hidden from screen readers, so nothing is read twice.
+    expect(screenEl()).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getAllByRole('status')).toHaveLength(1);
     act(() => vi.advanceTimersByTime(CUE_SLOW_MS));
-    expect(screen.getByText(/taking longer than usual/)).toBeInTheDocument();
+    expect(status).toHaveTextContent(/taking longer than usual/);
     rerender(<SigningInScreen active={false} />);
-    expect(screen.queryByText('Signing you in…')).toBeNull();
+    expect(screenEl()).toBeNull();
+    expect(status).toHaveTextContent(/^$/);
   });
 
   it('LoadingState tells screen readers at once and uses skeletons, never "—"', () => {

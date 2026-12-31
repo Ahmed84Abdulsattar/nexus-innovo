@@ -3,12 +3,15 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  Crossfade,
+  directionOf,
   enterKeyframes,
   fadeInKeyframes,
   LiveText,
   playPageEnter,
   slideInKeyframes,
   targetPath,
+  withViewTransitions,
 } from '../src/components/motion';
 import { CUE_DELAY_MS, EASE, MOTION_MS, RISE_PX, STAGGER_MS } from '../src/styles/motion';
 
@@ -218,5 +221,135 @@ describe('view transitions: only a change of page runs one', () => {
   it('an object without a pathname keeps the page', () => {
     expect(targetPath({ search: '?q=a' }, base)).toBeNull();
     expect(targetPath({ pathname: '/admin' }, base)).toBe('/admin');
+  });
+});
+
+describe('withViewTransitions', () => {
+  const routerWith = () => {
+    const calls: unknown[][] = [];
+    const router = {
+      navigate: ((...args: unknown[]) => {
+        calls.push(args);
+        return Promise.resolve();
+      }) as never,
+    };
+    return { router: withViewTransitions(router), calls };
+  };
+  const giveApi = () =>
+    Object.defineProperty(document, 'startViewTransition', { value: vi.fn(), configurable: true });
+  const withApi = () => {
+    setReducedMotion(false);
+    giveApi();
+  };
+  afterEach(() => {
+    Reflect.deleteProperty(document, 'startViewTransition');
+  });
+
+  it('a change of page asks for a view transition; a query-only change does not', async () => {
+    withApi();
+    window.history.replaceState(null, '', '/projects/1');
+    const { router, calls } = routerWith();
+    await (router.navigate as (to: string) => Promise<void>)('/explorer');
+    await (router.navigate as (to: string) => Promise<void>)('?asset=2');
+    expect(calls[0]).toEqual(['/explorer', { viewTransition: true }]);
+    expect(calls[1]).toEqual(['?asset=2', { viewTransition: false }]);
+  });
+
+  it('Back and forward (numbers) pass through as they are; a set value wins', async () => {
+    withApi();
+    window.history.replaceState(null, '', '/projects/1');
+    const { router, calls } = routerWith();
+    await (router.navigate as (to: number) => Promise<void>)(-1);
+    await (router.navigate as (to: string, o: object) => Promise<void>)('/admin', {
+      viewTransition: false,
+    });
+    expect(calls[0]).toEqual([-1]);
+    expect(calls[1]).toEqual(['/admin', { viewTransition: false }]);
+  });
+
+  it('with reduced motion, or without the API, no navigation runs one', async () => {
+    setReducedMotion(true);
+    giveApi();
+    window.history.replaceState(null, '', '/projects/1');
+    const { router, calls } = routerWith();
+    await (router.navigate as (to: string) => Promise<void>)('/explorer');
+    expect(calls[0]).toEqual(['/explorer', { viewTransition: false }]);
+  });
+});
+
+describe('PageTransition direction', () => {
+  it('a lower history index is Back; the same or higher is forward', () => {
+    expect(directionOf(5, 4)).toBe('back');
+    expect(directionOf(4, 5)).toBe('forward');
+    expect(directionOf(4, 4)).toBe('forward');
+  });
+});
+
+describe('Crossfade', () => {
+  it('content that came within 300 ms appears without a fade', () => {
+    vi.useFakeTimers();
+    stubAnimate();
+    setReducedMotion(false);
+    const { rerender } = render(
+      <Crossfade loading skeleton={<span>skeleton</span>}>
+        <span>content</span>
+      </Crossfade>,
+    );
+    expect(screen.getByText('skeleton')).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(CUE_DELAY_MS - 100));
+    rerender(
+      <Crossfade loading={false} skeleton={<span>skeleton</span>}>
+        <span>content</span>
+      </Crossfade>,
+    );
+    vi.useRealTimers();
+    expect(screen.getByText('content')).toBeInTheDocument();
+    expect(animate).not.toHaveBeenCalled();
+  });
+
+  it('after a skeleton that showed, the content fades in (opacity only), in a span when asked', () => {
+    vi.useFakeTimers();
+    stubAnimate();
+    setReducedMotion(false);
+    const { rerender, container } = render(
+      <p>
+        <Crossfade as="span" loading skeleton={<span>skeleton</span>}>
+          12
+        </Crossfade>
+      </p>,
+    );
+    act(() => vi.advanceTimersByTime(CUE_DELAY_MS + 50));
+    rerender(
+      <p>
+        <Crossfade as="span" loading={false} skeleton={<span>skeleton</span>}>
+          12
+        </Crossfade>
+      </p>,
+    );
+    vi.useRealTimers();
+    expect(container.querySelector('p > span[data-crossfade]')).toHaveTextContent('12');
+    const calls = animate.mock.calls as unknown as [Keyframe[], KeyframeAnimationOptions][];
+    expect(calls).toHaveLength(1);
+    expect([...animated(calls[0]![0])]).toEqual(['opacity']);
+  });
+
+  it('content already there (from the cache) appears without a fade', () => {
+    stubAnimate();
+    setReducedMotion(false);
+    render(
+      <Crossfade loading={false} skeleton={<span>skeleton</span>}>
+        <span>content</span>
+      </Crossfade>,
+    );
+    expect(animate).not.toHaveBeenCalled();
+  });
+});
+
+describe('LiveText highlight', () => {
+  it('is the neutral wash, never Aqua or a glow', () => {
+    render(<LiveText>1</LiveText>);
+    const highlight = document.querySelector('[data-live-text] > [aria-hidden="true"]')!;
+    expect(highlight.className).toContain('bg-wash');
+    expect(highlight.className).not.toMatch(/primary|glow|accent/);
   });
 });

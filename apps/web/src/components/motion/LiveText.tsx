@@ -3,9 +3,6 @@ import { EASE, MOTION_MS } from '../../styles/motion';
 import { cn } from '../ui/cn';
 import { fadeInKeyframes, play, useReducedMotion } from './motion';
 
-/** How strong the highlight behind a changed value starts (a neutral tint, `--live-highlight`, never Aqua). */
-export const LIVE_HIGHLIGHT_OPACITY = 0.07;
-
 type Key = string | number | null;
 
 export type LiveTextProps =
@@ -24,7 +21,7 @@ export type LiveTextProps =
 
 /**
  * Text that the 60 s refresh can change (docs/11 "Motion"). When it changes, the new text is there at once and
- * fades in over the old place, with a brief neutral highlight behind it (7%) that fades away. It never counts or
+ * fades in over the old place, with the wash behind it (`--wash`, a neutral 7% tint, never Aqua) that fades away. It never counts or
  * slides a number from the old value to the new one: the screen only ever shows values the API returned (hard
  * rule 1). The first render does not flash; neither does a refresh that brings the same value.
  *
@@ -50,7 +47,7 @@ export function LiveText({ children, changeKey, className }: LiveTextProps) {
       easing: EASE.outQuart,
     });
     // A change of colour that fades, not a movement, so it stays with reduced motion too.
-    play(highlight.current, [{ opacity: LIVE_HIGHLIGHT_OPACITY }, { opacity: 0 }], {
+    play(highlight.current, [{ opacity: 1 }, { opacity: 0 }], {
       duration: MOTION_MS.slower,
       easing: EASE.outQuart,
     });
@@ -63,7 +60,7 @@ export function LiveText({ children, changeKey, className }: LiveTextProps) {
       <span
         ref={highlight}
         aria-hidden="true"
-        className="pointer-events-none absolute -inset-x-1 inset-y-0 rounded-sm bg-live-highlight opacity-0"
+        className="pointer-events-none absolute -inset-x-1 inset-y-0 rounded-sm bg-wash opacity-0"
       />
       <span ref={content} className="relative">
         {children}

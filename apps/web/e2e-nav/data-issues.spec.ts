@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import process from 'node:process';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { settle } from '../e2e/settle';
 import { createReceivedFake, makeReceived, type ReceivedFake } from '../src/test/dataIssues';
 import { createEventsFake } from '../src/test/events';
 import { configBody } from '../src/test/handlers';
@@ -125,6 +126,8 @@ async function checkPage(page: Page, root = 'main') {
         .map((el) => el.outerHTML),
     );
   expect(small).toEqual([]);
+  // Motion is on in this suite: let every fade and slide end before axe measures contrast.
+  await settle(page);
   const axe = await new AxeBuilder({ page }).include(root).analyze();
   expect(axe.violations.map((v) => `${v.id}: ${v.nodes[0]?.html ?? ''}`)).toEqual([]);
 }

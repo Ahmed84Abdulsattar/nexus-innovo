@@ -35,11 +35,10 @@ export function DevSignInItems({ devSignIn }: { devSignIn: DevSignIn }) {
           {devSignIn.current === u.key ? ' (current)' : ''}
         </Menu.Item>
       ))}
-      {devSignIn.busy ? (
-        <p role="status" className="px-3 py-2 text-xs text-fg-muted">
-          Signing in…
-        </p>
-      ) : null}
+      {/* Always mounted, so "Signing in…" is announced when it appears. */}
+      <p role="status" className={devSignIn.busy ? 'px-3 py-2 text-xs text-fg-muted' : 'sr-only'}>
+        {devSignIn.busy ? 'Signing in…' : ''}
+      </p>
       {devSignIn.error ? (
         <p role="alert" className="px-3 py-2 text-xs text-fg-muted">
           {devSignIn.error}

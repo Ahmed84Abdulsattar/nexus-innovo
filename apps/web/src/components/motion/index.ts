@@ -1,5 +1,5 @@
 export { Crossfade } from './Crossfade';
-export { LIVE_HIGHLIGHT_OPACITY, LiveText, type LiveTextProps } from './LiveText';
+export { LiveText, type LiveTextProps } from './LiveText';
 export {
   enterKeyframes,
   fadeInKeyframes,

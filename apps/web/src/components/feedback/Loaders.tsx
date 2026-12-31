@@ -1,6 +1,7 @@
 import { type ReactNode } from 'react';
 import { formatDubai } from '../../lib/format-dubai';
 import { InnovoLogo } from '../brand';
+import { IconSync } from '../icons/MaterialIcon';
 import { cn } from '../ui/cn';
 import { Spinner } from '../ui/Spinner';
 import { useLoadingCue } from './loadingCue';
@@ -25,25 +26,8 @@ export function InlineSpinner({ label, className }: { label: string; className?:
   );
 }
 
-function SyncIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={cn('size-4 shrink-0', className)}
-    >
-      <path d="M20 11a8 8 0 0 0-14.3-4.9L4 8" />
-      <path d="M4 4v4h4" />
-      <path d="M4 13a8 8 0 0 0 14.3 4.9L20 16" />
-      <path d="M20 20v-4h-4" />
-    </svg>
-  );
-}
+/** Material Symbols `sync`. */
+const SyncIcon = IconSync;
 
 /**
  * "Data updated 14:32" with a sync icon that turns while the background refresh runs (the 60 s poll, ADR 0017).
@@ -72,10 +56,9 @@ export function SyncIndicator({
   return (
     <span
       data-syncing={syncing || undefined}
-      aria-busy={syncing || undefined}
       className={cn('inline-flex items-center gap-2 text-xs text-fg-muted', className)}
     >
-      <SyncIcon className={syncing ? 'spin text-primary' : undefined} />
+      <SyncIcon className={syncing ? 'spin text-fg-secondary' : undefined} />
       {time ? (
         <span>
           {label} {time}
@@ -146,8 +129,10 @@ export function TopEdgeBar({ active, label }: { active: boolean; label: string }
 }
 
 /**
- * A chart that is being drawn again (a new range or series): the old chart stays, dimmed, with a spinner and the
- * words over it, so the reader keeps their place and never sees an empty box. `aria-busy` on the chart's box.
+ * A chart that is being drawn again (a new range or series): the old chart stays, dimmed under a veil, with a
+ * spinner and the words over it, so the reader keeps their place and never sees an empty box. The words are in a
+ * live region that is always there (outside any `aria-busy`), so a screen reader hears "Updating the chart…" once
+ * when the work starts; the veil itself is decorative and appears only after 300 ms.
  */
 export function ChartBusyOverlay({
   busy,
@@ -161,14 +146,21 @@ export function ChartBusyOverlay({
   className?: string;
 }) {
   return (
-    <div className={cn('relative', className)} aria-busy={busy || undefined}>
+    <div className={cn('relative', className)}>
       {children}
+      <span role="status" className="sr-only">
+        {busy ? label : ''}
+      </span>
       {busy ? (
-        <div className="cue-delay absolute inset-0 z-10 grid place-items-center rounded-md bg-surface/70">
-          <InlineSpinner
-            label={label}
-            className="rounded-md bg-surface-raised px-3 py-2 shadow-pop"
-          />
+        <div
+          aria-hidden="true"
+          data-chart-busy=""
+          className="cue-delay absolute inset-0 z-10 grid place-items-center rounded-md bg-surface/70"
+        >
+          <span className="inline-flex items-center gap-2 rounded-md bg-surface-raised px-3 py-2 text-sm text-fg-secondary shadow-pop">
+            <Spinner />
+            {label}
+          </span>
         </div>
       ) : null}
     </div>
@@ -181,26 +173,34 @@ export function ChartBusyOverlay({
  */
 export function SigningInScreen({ active }: { active: boolean }) {
   const phase = useLoadingCue(active);
-  if (phase === 'hidden') return null;
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      data-state="signing-in"
-      className="surface-slate fixed inset-0 z-[90] grid place-items-center p-6 motion-safe:animate-fade-in"
-    >
-      <div className="flex flex-col items-center gap-5 text-center">
-        <InnovoLogo className="h-7 w-auto text-fg" />
-        <span className="inline-flex items-center gap-3 text-lg font-medium">
-          <Spinner className="size-5 text-primary" />
-          Signing you in…
-        </span>
-        {phase === 'slow' ? (
-          <p className="max-w-xs text-sm text-fg-muted">
-            This is taking longer than usual. Keep this page open.
-          </p>
-        ) : null}
+    <>
+      {/* Always mounted, so the words are announced the moment sign-in starts (a live region added with its
+          text is often not read). The screen below is what sighted people see; it is hidden from screen readers. */}
+      <div role="status" className="sr-only">
+        {active ? 'Signing you in…' : ''}
+        {active && phase === 'slow' ? ' This is taking longer than usual.' : ''}
       </div>
-    </div>
+      {phase === 'hidden' ? null : (
+        <div
+          aria-hidden="true"
+          data-state="signing-in"
+          className="surface-slate fixed inset-0 z-[90] grid place-items-center p-6 motion-safe:animate-fade-in"
+        >
+          <div className="flex flex-col items-center gap-5 text-center">
+            <InnovoLogo className="h-7 w-auto text-fg" />
+            <span className="inline-flex items-center gap-3 text-lg font-medium">
+              <Spinner className="size-5 text-fg" />
+              Signing you in…
+            </span>
+            {phase === 'slow' ? (
+              <p className="max-w-xs text-sm text-fg-muted">
+                This is taking longer than usual. Keep this page open.
+              </p>
+            ) : null}
+          </div>
+        </div>
+      )}
+    </>
   );
 }

@@ -9,6 +9,7 @@ import {
   Skeleton,
 } from '../../../components/feedback';
 import { useEquipmentSummary } from '../../../api/queries';
+import { Crossfade, LiveText } from '../../../components/motion';
 import { FRESHNESS_LABELS, freshnessCountParts } from '../../../components/data/labels';
 import { formatDubai } from '../format';
 import { ReportDataIssueButton } from '../../data-issues';
@@ -46,47 +47,49 @@ function Box({
   project: ProjectRef;
   notice: ReactNode;
 }) {
-  if (!summary) {
-    return (
-      <LiveBox title="Equipment" headline={<Skeleton className="h-8 w-16" />} footer="Loading">
-        <LoadingState label="Loading equipment" />
-      </LiveBox>
-    );
-  }
+  // One LiveBox for loading and loaded, so the skeleton crossfades into the numbers (docs/11 "Loading").
   return (
     <LiveBox
       title="Equipment"
-      notice={notice}
+      notice={summary ? notice : null}
       action={
-        <ReportDataIssueButton
-          target={{ context: 'equipment_box', project }}
-          about="Equipment"
-          label="icon-on-phone"
-        />
+        summary ? (
+          <ReportDataIssueButton
+            target={{ context: 'equipment_box', project }}
+            about="Equipment"
+            label="icon-on-phone"
+          />
+        ) : undefined
       }
       headline={
-        <>
-          {summary.total}
-          <span className="ml-2 text-sm font-normal text-fg-muted">
-            {summary.total === 1 ? 'asset' : 'assets'}
-          </span>
-        </>
+        <Crossfade loading={!summary} skeleton={<Skeleton className="h-8 w-16" />}>
+          {summary ? (
+            <>
+              <LiveText>{summary.total}</LiveText>
+              <span className="ml-2 text-sm font-normal text-fg-muted">
+                {summary.total === 1 ? 'asset' : 'assets'}
+              </span>
+            </>
+          ) : null}
+        </Crossfade>
       }
-      footer={<FreshnessSummary freshness={summary.freshness} />}
+      footer={summary ? <FreshnessSummary freshness={summary.freshness} /> : 'Loading'}
     >
-      {summary.total === 0 ? (
-        <p className="text-sm text-fg-muted">No equipment is assigned to this project yet.</p>
-      ) : (
-        <div className="flex flex-col gap-4">
-          <TypeBreakdown types={summary.byType} />
-          <div>
-            <h3 className="mb-1 text-xs font-medium text-fg-muted">
-              All equipment, by DATOMS status
-            </h3>
-            <StatusCounts items={summary.byStatus} label="By status" />
+      <Crossfade loading={!summary} skeleton={<LoadingState label="Loading equipment" />}>
+        {!summary ? null : summary.total === 0 ? (
+          <p className="text-sm text-fg-muted">No equipment is assigned to this project yet.</p>
+        ) : (
+          <div className="flex flex-col gap-4">
+            <TypeBreakdown types={summary.byType} />
+            <div>
+              <h3 className="mb-1 text-xs font-medium text-fg-muted">
+                All equipment, by DATOMS status
+              </h3>
+              <StatusCounts items={summary.byStatus} label="By status" />
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </Crossfade>
     </LiveBox>
   );
 }

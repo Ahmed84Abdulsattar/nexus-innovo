@@ -13,7 +13,8 @@ export default defineConfig({
   outputDir: './e2e-nav/results',
   // Reduced motion (UI-01): pages and panels enter at once, so axe never measures text mid-fade. The motion itself is
   // checked with motion on by e2e/motion.spec.ts.
-  use: { baseURL: origin, trace: 'off', video: 'off', reducedMotion: 'reduce' },
+  // Motion stays on here (UI-01): these flows run as people see them; the specs settle before axe.
+  use: { baseURL: origin, trace: 'off', video: 'off' },
   webServer: {
     command: `pnpm exec vite --port ${port}`,
     env: { VITE_AUTH_MODE: 'dev', VITE_USE_MOCKS: 'false' },

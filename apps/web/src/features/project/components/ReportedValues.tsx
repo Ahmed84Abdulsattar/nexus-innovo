@@ -1,6 +1,7 @@
 import type { LiveValue } from '@nexus/shared';
 import type { ReactNode } from 'react';
 import { ReportedValue } from '../../../components/data/ReportedValue';
+import { LiveText } from '../../../components/motion';
 import { FRESHNESS_LABELS } from '../../../components/data/labels';
 import { Missing } from '../../../components/data/Missing';
 
@@ -46,11 +47,14 @@ export function ReportedValues({
           </dt>
           <dd className="flex min-w-0 items-center justify-end gap-1 text-right font-medium">
             <span className="min-w-0 [overflow-wrap:anywhere]">
-              <ReportedValue
-                value={entry.value}
-                unit={entry.unit}
-                displayFormat={entry.displayFormat}
-              />
+              {/* A refresh that brings a new reading fades it in; the same reading changes nothing. */}
+              <LiveText changeKey={`${JSON.stringify(entry.value)}|${entry.unit ?? ''}`}>
+                <ReportedValue
+                  value={entry.value}
+                  unit={entry.unit}
+                  displayFormat={entry.displayFormat}
+                />
+              </LiveText>
             </span>
             {action?.(entry)}
           </dd>

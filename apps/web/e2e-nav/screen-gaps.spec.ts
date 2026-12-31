@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { settle } from '../e2e/settle';
 import { mockDeviceCard, mockEquipment } from '../src/test/equipment';
 import { configBody } from '../src/test/handlers';
 import { mockAssets, mockEnergySummary, mockEquipmentSummary } from '../src/test/projectLive';
@@ -110,6 +111,8 @@ async function check(page: Page, root: string) {
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
       ),
     ).toBeLessThanOrEqual(0);
+    // Motion is on in this suite: let every fade and slide end before axe measures contrast.
+    await settle(page);
     const axe = await new AxeBuilder({ page }).include(root).analyze();
     expect(axe.violations.map((v) => `${theme} ${v.id}: ${v.nodes[0]?.html ?? ''}`)).toEqual([]);
   }
