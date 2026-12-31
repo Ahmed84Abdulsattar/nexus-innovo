@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { meResponseSchema, type PermissionKey } from '@nexus/shared';
 import { api, ApiError } from '../api/client';
+import { useBusyAction } from '../components/ui/useBusyAction';
 import { DevSignInItems } from './DevSignInItems';
 import {
   DEV_AUTH_STORAGE_KEY,
@@ -48,6 +49,8 @@ export type CurrentSession = {
   projectScopeKey?: string;
   /** True while who the user is, and so what they may open, is not known yet. */
   loading?: boolean;
+  /** True while a sign-in the person started is running: the app shows "Signing you in…" (docs/11 "Loading"). */
+  signingIn?: boolean;
 };
 
 const NO_SESSION: CurrentSession = { user: null, signOut: null };
@@ -112,17 +115,18 @@ export function useDevSession(): CurrentSession {
     if (me.error instanceof ApiError && me.error.status === 401) endSession();
   }, [me.error, endSession]);
 
-  const signIn = useCallback(
-    (userKey: string) => {
-      setError(null);
-      signInAs(userKey)
-        .then(resetCache)
-        .catch((error: unknown) => {
-          setError(error instanceof Error ? error.message : 'Local sign-in failed.');
-        });
-    },
-    [resetCache],
-  );
+  // One sign-in at a time (docs/11 "Busy buttons"): a second pick while one runs starts nothing.
+  const signingIn = useBusyAction(async (userKey: string) => {
+    setError(null);
+    try {
+      await signInAs(userKey);
+      resetCache();
+    } catch (error: unknown) {
+      setError(error instanceof Error ? error.message : 'Local sign-in failed.');
+    }
+  });
+  const runSignIn = signingIn.run;
+  const signIn = useCallback((userKey: string) => void runSignIn(userKey), [runSignIn]);
 
   const name = me.data ? (me.data.name ?? me.data.email ?? 'Signed in') : null;
   return {
@@ -140,8 +144,9 @@ export function useDevSession(): CurrentSession {
     // A remembered demo user is signed in again after a reload; until then access is unknown.
     loading:
       state.token !== null ? me.isPending : sessionStorage.getItem(DEV_AUTH_STORAGE_KEY) !== null,
+    signingIn: signingIn.busy,
     devMenu: createElement(DevSignInItems, {
-      devSignIn: { users: devUsers, current: state.userKey, signIn, error },
+      devSignIn: { users: devUsers, current: state.userKey, signIn, error, busy: signingIn.busy },
     }),
   };
 }

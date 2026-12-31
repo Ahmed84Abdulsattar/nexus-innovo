@@ -24,6 +24,7 @@ export function RangeBar({
   onResolution,
   onCompare,
   onRefresh,
+  refreshing = false,
 }: {
   selection: Selection;
   windowError: string | undefined;
@@ -32,6 +33,8 @@ export function RangeBar({
   onResolution: (resolution: ResolutionChoice) => void;
   onCompare: (compare: boolean) => void;
   onRefresh: () => void;
+  /** The chart's data is being read: Refresh is busy until it arrives (docs/11 "Busy buttons"). */
+  refreshing?: boolean;
 }) {
   const id = useId();
   const [from, setFrom] = useState(selection.from ?? '');
@@ -56,7 +59,7 @@ export function RangeBar({
           ))}
         </div>
         {selection.range !== 'custom' ? (
-          <Button variant="ghost" onClick={onRefresh}>
+          <Button variant="ghost" onClick={onRefresh} busy={refreshing} busyLabel="Refreshing…">
             Refresh
           </Button>
         ) : null}

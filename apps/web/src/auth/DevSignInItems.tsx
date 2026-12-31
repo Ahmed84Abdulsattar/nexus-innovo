@@ -8,10 +8,12 @@ export type DevSignIn = {
   signIn: (userKey: string) => void;
   /** Set when the last attempt failed (for example the API is not running). */
   error: string | null;
+  /** A sign-in is running: the items are disabled until it ends, so a second pick starts nothing. */
+  busy?: boolean;
 };
 
 const itemClass =
-  'flex min-h-11 cursor-default items-center rounded-sm px-3 text-sm outline-none data-[highlighted]:bg-surface';
+  'flex min-h-11 cursor-default items-center rounded-sm px-3 text-sm outline-none data-[highlighted]:bg-surface data-[disabled]:cursor-progress data-[disabled]:opacity-60';
 
 /**
  * The picker inside the user menu. Reached only through useDevSession (behind
@@ -23,11 +25,21 @@ export function DevSignInItems({ devSignIn }: { devSignIn: DevSignIn }) {
     <>
       <Menu.Label className="px-3 py-1 text-xs text-fg-muted">Local development sign-in</Menu.Label>
       {devSignIn.users.map((u) => (
-        <Menu.Item key={u.key} className={itemClass} onSelect={() => devSignIn.signIn(u.key)}>
+        <Menu.Item
+          key={u.key}
+          className={itemClass}
+          disabled={devSignIn.busy}
+          onSelect={() => devSignIn.signIn(u.key)}
+        >
           Sign in as {u.label}
           {devSignIn.current === u.key ? ' (current)' : ''}
         </Menu.Item>
       ))}
+      {devSignIn.busy ? (
+        <p role="status" className="px-3 py-2 text-xs text-fg-muted">
+          Signing in…
+        </p>
+      ) : null}
       {devSignIn.error ? (
         <p role="alert" className="px-3 py-2 text-xs text-fg-muted">
           {devSignIn.error}

@@ -61,10 +61,11 @@ export function IntegrationsPage() {
         </p>
         <Button
           variant="secondary"
-          disabled={query.isFetching}
+          busy={query.isFetching}
+          busyLabel="Refreshing…"
           onClick={() => void queryClient.invalidateQueries({ queryKey: integrationKey })}
         >
-          {query.isFetching ? 'Refreshing…' : 'Refresh now'}
+          Refresh now
         </Button>
       </div>
 

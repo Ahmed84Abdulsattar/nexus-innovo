@@ -315,10 +315,12 @@ export function ReportDataIssueDialog({
                 <Button
                   ref={sendButton}
                   type="submit"
+                  busy={busy}
+                  busyLabel="Sending…"
                   aria-disabled={busy || undefined}
                   className="aria-disabled:cursor-wait aria-disabled:opacity-60"
                 >
-                  {busy ? 'Sending…' : failure?.retry ? 'Try again' : 'Send'}
+                  {failure?.retry ? 'Try again' : 'Send'}
                 </Button>
               </div>
             </form>
