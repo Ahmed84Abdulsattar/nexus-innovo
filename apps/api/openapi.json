@@ -760,6 +760,138 @@
         ]
       }
     },
+    "/v1/projects/{projectId}/modules": {
+      "get": {
+        "operationId": "listProjectModules",
+        "parameters": [
+          {
+            "name": "projectId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The modules, in tab order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectModulesDto_Output"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or invalid token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Valid token, but missing the access_as_user scope or the required permission.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or out of the caller's project scope.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "entra": []
+          }
+        ],
+        "summary": "The modules connected to a project, with source name and freshness.",
+        "tags": [
+          "modules"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/overview": {
+      "get": {
+        "operationId": "getProjectOverview",
+        "parameters": [
+          {
+            "name": "projectId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Header, modules and summaries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectOverviewDto_Output"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or invalid token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Valid token, but missing the access_as_user scope or the required permission.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or out of the caller's project scope.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "entra": []
+          }
+        ],
+        "summary": "One request for the panel under the map and the Overview tab.",
+        "tags": [
+          "modules"
+        ]
+      }
+    },
     "/v1/projects/{projectId}/equipment": {
       "get": {
         "operationId": "EquipmentController_list",
@@ -2279,7 +2411,19 @@
     "/v1/admin/integrations/health": {
       "get": {
         "operationId": "AdminIntegrationsController_health",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "sourceSystem",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minLength": 1,
+              "maxLength": 60,
+              "default": "datoms",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Integration health.",
@@ -2310,6 +2454,16 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation failed; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2317,6 +2471,53 @@
             "entra": []
           }
         ],
+        "tags": [
+          "admin-integrations"
+        ]
+      }
+    },
+    "/v1/admin/integrations/sources": {
+      "get": {
+        "operationId": "listIntegrationSources",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The source systems, by code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationSourceListDto_Output"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or invalid token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Valid token, but missing the access_as_user scope or the required permission.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "entra": []
+          }
+        ],
+        "summary": "The source systems Nexus knows, for the health screen (admin).",
         "tags": [
           "admin-integrations"
         ]
@@ -2338,7 +2539,8 @@
                 "live_poll",
                 "rollup",
                 "maintenance",
-                "events_sync"
+                "events_sync",
+                "bim_source_sync"
               ]
             }
           },
@@ -3060,7 +3262,7 @@
             }
           },
           "422": {
-            "description": "Unknown or disabled source system. A request that fails validation has no `code` and lists `errors`.",
+            "description": "Unknown or disabled source system, or a source of models that has no sites. A request that fails validation has no `code` and lists `errors`.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3074,7 +3276,8 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "source_system_unavailable"
+                            "source_system_unavailable",
+                            "source_system_not_linkable"
                           ],
                           "description": "Stable machine-readable case (docs/10 \"Errors\"). Tell the cases apart by `code`, never by parsing `detail`."
                         }
@@ -4009,7 +4212,7 @@
             }
           },
           "422": {
-            "description": "Not a site item, or a disabled source system. A request that fails validation has no `code` and lists `errors`.",
+            "description": "Not a site item, a disabled source system, or a source of models that has no sites. A request that fails validation has no `code` and lists `errors`.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4024,7 +4227,8 @@
                           "type": "string",
                           "enum": [
                             "link_todo_not_site",
-                            "source_system_unavailable"
+                            "source_system_unavailable",
+                            "source_system_not_linkable"
                           ],
                           "description": "Stable machine-readable case (docs/10 \"Errors\"). Tell the cases apart by `code`, never by parsing `detail`."
                         }
@@ -5966,6 +6170,547 @@
           "data-issues"
         ]
       }
+    },
+    "/v1/projects/{projectId}/buildings": {
+      "get": {
+        "operationId": "listBuildings",
+        "parameters": [
+          {
+            "name": "projectId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "The `ETag` of the answer the caller holds. A match answers 304 with no body.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Buildings with levels.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildingListDto_Output"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "A strong tag of the bytes of this answer. Send it back in `If-None-Match` to get 304 while it is unchanged.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "`private, no-cache`: keep the answer for this user only, and ask before every use.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not changed since the answer the `If-None-Match` tag names."
+          },
+          "401": {
+            "description": "Missing, expired or invalid token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Valid token, but missing the access_as_user scope or the required permission.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or out of the caller's project scope.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "entra": []
+          }
+        ],
+        "summary": "Buildings of a project with their levels, their shape and their floor slices.",
+        "tags": [
+          "spatial"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/zones": {
+      "get": {
+        "operationId": "listZones",
+        "parameters": [
+          {
+            "name": "projectId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "levelId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": "all",
+              "type": "string",
+              "enum": [
+                "all",
+                "site",
+                "level"
+              ]
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "The `ETag` of the answer the caller holds. A match answers 304 with no body.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Zones.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ZoneListDto_Output"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "A strong tag of the bytes of this answer. Send it back in `If-None-Match` to get 304 while it is unchanged.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "`private, no-cache`: keep the answer for this user only, and ask before every use.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not changed since the answer the `If-None-Match` tag names."
+          },
+          "401": {
+            "description": "Missing, expired or invalid token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Valid token, but missing the access_as_user scope or the required permission.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or out of the caller's project scope.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "entra": []
+          }
+        ],
+        "summary": "Zones of a project with their boundaries.",
+        "tags": [
+          "spatial"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/models": {
+      "get": {
+        "operationId": "listModels",
+        "parameters": [
+          {
+            "name": "projectId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "The `ETag` of the answer the caller holds. A match answers 304 with no body.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Models with their current version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelListDto_Output"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "A strong tag of the bytes of this answer. Send it back in `If-None-Match` to get 304 while it is unchanged.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "`private, no-cache`: keep the answer for this user only, and ask before every use.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not changed since the answer the `If-None-Match` tag names."
+          },
+          "401": {
+            "description": "Missing, expired or invalid token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Valid token, but missing the access_as_user scope or the required permission.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or out of the caller's project scope.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "entra": []
+          }
+        ],
+        "summary": "The models of a project that have a current version.",
+        "tags": [
+          "bim"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/models/{modelId}/access": {
+      "post": {
+        "operationId": "createModelAccess",
+        "parameters": [
+          {
+            "name": "projectId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "modelId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Access for the wrapper.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelAccessDto_Output"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or invalid token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Valid token, but missing the access_as_user scope or the required permission.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or out of the caller's project scope.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "This user asked more than 30 times in a minute; nothing was asked of the model host. Always carries `Retry-After` (seconds). The flood guards (per address, per user) answer 429 without `code`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemDetails"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "model_access_rate_limited"
+                          ],
+                          "description": "Stable machine-readable case (docs/10 \"Errors\"). Tell the cases apart by `code`, never by parsing `detail`."
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model host is not set up, did not answer in time or refused. Try again later.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemDetails"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "model_host_unavailable"
+                          ],
+                          "description": "Stable machine-readable case (docs/10 \"Errors\"). Tell the cases apart by `code`, never by parsing `detail`."
+                        }
+                      },
+                      "required": [
+                        "code"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "entra": []
+          }
+        ],
+        "summary": "Short-lived access to a model's current version, for the Autodesk viewer.",
+        "tags": [
+          "bim"
+        ]
+      }
+    },
+    "/v1/client-timings": {
+      "post": {
+        "operationId": "sendClientTimings",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientTimingsBodyDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "The marks were written as metrics."
+          },
+          "401": {
+            "description": "Missing, expired or invalid token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Valid token, but missing the access_as_user scope or the required permission.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "This user sent more than 10 calls in a minute; the marks of this call were not written. Always carries `Retry-After` (seconds). The flood guards (per address, per user) answer 429 without `code`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemDetails"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "client_timings_rate_limited"
+                          ],
+                          "description": "Stable machine-readable case (docs/10 \"Errors\"). Tell the cases apart by `code`, never by parsing `detail`."
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "entra": []
+          }
+        ],
+        "summary": "Timing marks of the model and sheet viewer (no user data).",
+        "tags": [
+          "client-timings"
+        ]
+      }
     }
   },
   "info": {
@@ -6202,13 +6947,34 @@
                   "zoom"
                 ],
                 "additionalProperties": false
+              },
+              "buildingShapes": {
+                "type": "object",
+                "properties": {
+                  "portfolioMinScale": {
+                    "type": "integer",
+                    "minimum": 500,
+                    "maximum": 1000000
+                  },
+                  "portfolioMaxProjects": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20
+                  }
+                },
+                "required": [
+                  "portfolioMinScale",
+                  "portfolioMaxProjects"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [
               "apiKey",
               "basemaps",
               "extent",
-              "initialView"
+              "initialView",
+              "buildingShapes"
             ],
             "additionalProperties": false
           },
@@ -6386,6 +7152,28 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
+                },
+                "live": {
+                  "type": "boolean"
+                },
+                "lastDataAt": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "liveSources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 600
+                  }
                 }
               },
               "required": [
@@ -6399,7 +7187,10 @@
                 "emirate",
                 "latitude",
                 "longitude",
-                "equipmentCount"
+                "equipmentCount",
+                "live",
+                "lastDataAt",
+                "liveSources"
               ],
               "additionalProperties": false
             }
@@ -6745,6 +7536,28 @@
               ],
               "additionalProperties": false
             }
+          },
+          "live": {
+            "type": "boolean"
+          },
+          "lastDataAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "liveSources": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 600
+            }
           }
         },
         "required": [
@@ -6765,7 +7578,10 @@
           "clientName",
           "consultantName",
           "managerName",
-          "updatedAt"
+          "updatedAt",
+          "live",
+          "lastDataAt",
+          "liveSources"
         ],
         "additionalProperties": false
       },
@@ -8102,6 +8918,469 @@
         "required": [
           "items",
           "nextCursor"
+        ],
+        "additionalProperties": false
+      },
+      "ProjectModulesDto_Output": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          },
+          "live": {
+            "type": "boolean"
+          },
+          "lastDataAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "enum": [
+                    "site_layout",
+                    "equipment",
+                    "energy",
+                    "manpower",
+                    "trips",
+                    "materials",
+                    "cctv"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "sourceSystem": {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                "sourceName": {
+                  "type": "string",
+                  "maxLength": 600
+                },
+                "feedKind": {
+                  "type": "string",
+                  "enum": [
+                    "live",
+                    "catalogue",
+                    "static"
+                  ]
+                },
+                "lastDataAt": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "stale": {
+                  "type": "boolean"
+                },
+                "countsForLive": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "key",
+                "name",
+                "sourceSystem",
+                "sourceName",
+                "feedKind",
+                "lastDataAt",
+                "stale",
+                "countsForLive"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "projectId",
+          "generatedAt",
+          "live",
+          "lastDataAt",
+          "modules"
+        ],
+        "additionalProperties": false
+      },
+      "ProjectOverviewDto_Output": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "code": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 600
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "type": "string",
+                "minLength": 1
+              },
+              "district": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 600
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "emirate": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 600
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "clientName": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 600
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "consultantName": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 600
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "managerName": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 600
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 600
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "districtId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "latitude": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": -90,
+                    "maximum": 90
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "longitude": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": -180,
+                    "maximum": 180
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "equipmentCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "live": {
+                "type": "boolean"
+              },
+              "lastDataAt": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "liveSources": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 600
+                }
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "code",
+              "state",
+              "district",
+              "emirate",
+              "clientName",
+              "consultantName",
+              "managerName",
+              "live",
+              "lastDataAt",
+              "liveSources"
+            ],
+            "additionalProperties": false
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "enum": [
+                    "site_layout",
+                    "equipment",
+                    "energy",
+                    "manpower",
+                    "trips",
+                    "materials",
+                    "cctv"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "sourceSystem": {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                "sourceName": {
+                  "type": "string",
+                  "maxLength": 600
+                },
+                "feedKind": {
+                  "type": "string",
+                  "enum": [
+                    "live",
+                    "catalogue",
+                    "static"
+                  ]
+                },
+                "lastDataAt": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "stale": {
+                  "type": "boolean"
+                },
+                "countsForLive": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "key",
+                "name",
+                "sourceSystem",
+                "sourceName",
+                "feedKind",
+                "lastDataAt",
+                "stale",
+                "countsForLive"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "summaries": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "enum": [
+                "site_layout",
+                "equipment",
+                "energy",
+                "manpower",
+                "trips",
+                "materials",
+                "cctv"
+              ]
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "ok",
+                    "no_data",
+                    "error"
+                  ]
+                },
+                "headline": {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "label": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "value",
+                    "label"
+                  ],
+                  "additionalProperties": false
+                },
+                "valueOrigin": {
+                  "type": "string",
+                  "enum": [
+                    "source",
+                    "counted"
+                  ]
+                },
+                "asOf": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "lines": {
+                  "maxItems": 6,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "label": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "label",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "state"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "project",
+          "modules",
+          "summaries"
         ],
         "additionalProperties": false
       },
@@ -10109,7 +11388,10 @@
           },
           "sourceSystem": {
             "type": "string",
-            "maxLength": 50
+            "maxLength": 60
+          },
+          "enabled": {
+            "type": "boolean"
           },
           "jobs": {
             "type": "array",
@@ -10124,7 +11406,8 @@
                     "live_poll",
                     "rollup",
                     "maintenance",
-                    "events_sync"
+                    "events_sync",
+                    "bim_source_sync"
                   ]
                 },
                 "lastRun": {
@@ -10144,7 +11427,8 @@
                             "live_poll",
                             "rollup",
                             "maintenance",
-                            "events_sync"
+                            "events_sync",
+                            "bim_source_sync"
                           ]
                         },
                         "status": {
@@ -10258,7 +11542,111 @@
                           "anyOf": [
                             {
                               "type": "object",
-                              "properties": {},
+                              "properties": {
+                                "warnings": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "code": {
+                                        "type": "string",
+                                        "maxLength": 64
+                                      }
+                                    },
+                                    "required": [
+                                      "code"
+                                    ],
+                                    "additionalProperties": {}
+                                  }
+                                },
+                                "notShown": {
+                                  "maxItems": 200,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "enum": [
+                                          "source_hub",
+                                          "source_project",
+                                          "model_file",
+                                          "model_version",
+                                          "building_shape",
+                                          "zone",
+                                          "floor_plan"
+                                        ]
+                                      },
+                                      "projectId": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "format": "uuid",
+                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "name": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "maxLength": 300
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reason": {
+                                        "type": "string",
+                                        "enum": [
+                                          "hub_region_unknown",
+                                          "no_project_code_match",
+                                          "several_project_code_matches",
+                                          "viewable_not_finished",
+                                          "viewable_unknown_region",
+                                          "duplicate_version_number",
+                                          "model_in_other_project",
+                                          "levels_pending_newer_version",
+                                          "level_unit_unknown",
+                                          "no_georeference",
+                                          "outline_not_readable",
+                                          "geometry_invalid",
+                                          "too_far_from_project",
+                                          "no_boundary",
+                                          "no_view_for_level",
+                                          "several_views_for_level",
+                                          "unknown_level",
+                                          "no_project_point"
+                                        ]
+                                      },
+                                      "count": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 9007199254740991
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "projectId",
+                                      "name",
+                                      "reason"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "notShownCount": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "notShownTruncated": {
+                                  "type": "boolean"
+                                }
+                              },
                               "additionalProperties": {}
                             },
                             {
@@ -10497,6 +11885,121 @@
                     ],
                     "additionalProperties": false
                   }
+                },
+                "notShownRun": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^\\d{1,19}$"
+                        },
+                        "startedAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        "notShown": {
+                          "maxItems": 200,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "source_hub",
+                                  "source_project",
+                                  "model_file",
+                                  "model_version",
+                                  "building_shape",
+                                  "zone",
+                                  "floor_plan"
+                                ]
+                              },
+                              "projectId": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "name": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "maxLength": 300
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "reason": {
+                                "type": "string",
+                                "enum": [
+                                  "hub_region_unknown",
+                                  "no_project_code_match",
+                                  "several_project_code_matches",
+                                  "viewable_not_finished",
+                                  "viewable_unknown_region",
+                                  "duplicate_version_number",
+                                  "model_in_other_project",
+                                  "levels_pending_newer_version",
+                                  "level_unit_unknown",
+                                  "no_georeference",
+                                  "outline_not_readable",
+                                  "geometry_invalid",
+                                  "too_far_from_project",
+                                  "no_boundary",
+                                  "no_view_for_level",
+                                  "several_views_for_level",
+                                  "unknown_level",
+                                  "no_project_point"
+                                ]
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "projectId",
+                              "name",
+                              "reason"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "notShownCount": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "notShownTruncated": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "startedAt",
+                        "notShownCount",
+                        "notShownTruncated"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -10510,186 +12013,194 @@
                 "skipped24h",
                 "lag",
                 "rollup",
-                "warnings24h"
+                "warnings24h",
+                "notShownRun"
               ],
               "additionalProperties": false
             }
           },
           "budget": {
-            "type": "object",
-            "properties": {
-              "windows": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "window": {
-                      "type": "string",
-                      "enum": [
-                        "1h",
-                        "24h",
-                        "30d"
-                      ]
-                    },
-                    "calls": {
-                      "type": "integer",
-                      "minimum": 0,
-                      "maximum": 9007199254740991
-                    },
-                    "listCalls": {
-                      "type": "integer",
-                      "minimum": 0,
-                      "maximum": 9007199254740991
-                    },
-                    "bulkCalls": {
-                      "type": "integer",
-                      "minimum": 0,
-                      "maximum": 9007199254740991
-                    },
-                    "eventCalls": {
-                      "type": "integer",
-                      "minimum": 0,
-                      "maximum": 9007199254740991
-                    },
-                    "siteCalls": {
-                      "type": "integer",
-                      "minimum": 0,
-                      "maximum": 9007199254740991
-                    },
-                    "credits": {
-                      "type": "integer",
-                      "minimum": 0,
-                      "maximum": 9007199254740991
-                    },
-                    "errors": {
-                      "type": "integer",
-                      "minimum": 0,
-                      "maximum": 9007199254740991
-                    },
-                    "rateLimited": {
-                      "type": "integer",
-                      "minimum": 0,
-                      "maximum": 9007199254740991
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "windows": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "window": {
+                          "type": "string",
+                          "enum": [
+                            "1h",
+                            "24h",
+                            "30d"
+                          ]
+                        },
+                        "calls": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "listCalls": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "bulkCalls": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "eventCalls": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "siteCalls": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "credits": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "errors": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "rateLimited": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "window",
+                        "calls",
+                        "listCalls",
+                        "bulkCalls",
+                        "eventCalls",
+                        "credits",
+                        "errors",
+                        "rateLimited"
+                      ],
+                      "additionalProperties": false
                     }
                   },
-                  "required": [
-                    "window",
-                    "calls",
-                    "listCalls",
-                    "bulkCalls",
-                    "eventCalls",
-                    "credits",
-                    "errors",
-                    "rateLimited"
-                  ],
-                  "additionalProperties": false
-                }
-              },
-              "configuredShare": {
-                "anyOf": [
-                  {
-                    "type": "number",
-                    "minimum": 0
+                  "configuredShare": {
+                    "anyOf": [
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "lastCallAt": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "format": "date-time",
-                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "latestRateLimit": {
-                "anyOf": [
-                  {
-                    "type": "object",
-                    "properties": {
-                      "at": {
+                  "lastCallAt": {
+                    "anyOf": [
+                      {
                         "type": "string",
                         "format": "date-time",
                         "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                       },
-                      "endpoint": {
-                        "type": "string",
-                        "maxLength": 100
-                      },
-                      "unit": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "maxLength": 50
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ]
-                      },
-                      "limit": {
-                        "anyOf": [
-                          {
-                            "type": "number",
-                            "minimum": 0
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ]
-                      },
-                      "remaining": {
-                        "anyOf": [
-                          {
-                            "type": "number",
-                            "minimum": 0
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ]
-                      },
-                      "reset": {
-                        "anyOf": [
-                          {
-                            "type": "number",
-                            "minimum": 0
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ]
+                      {
+                        "type": "null"
                       }
-                    },
-                    "required": [
-                      "at",
-                      "endpoint",
-                      "unit",
-                      "limit",
-                      "remaining",
-                      "reset"
-                    ],
-                    "additionalProperties": false
+                    ]
                   },
-                  {
-                    "type": "null"
+                  "latestRateLimit": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                          },
+                          "endpoint": {
+                            "type": "string",
+                            "maxLength": 100
+                          },
+                          "unit": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "maxLength": 50
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "limit": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "remaining": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "reset": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "at",
+                          "endpoint",
+                          "unit",
+                          "limit",
+                          "remaining",
+                          "reset"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
-                ]
+                },
+                "required": [
+                  "windows",
+                  "configuredShare",
+                  "lastCallAt",
+                  "latestRateLimit"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
               }
-            },
-            "required": [
-              "windows",
-              "configuredShare",
-              "lastCallAt",
-              "latestRateLimit"
-            ],
-            "additionalProperties": false
+            ]
           },
           "linkTodos": {
             "type": "array",
@@ -10722,9 +12233,106 @@
         "required": [
           "generatedAt",
           "sourceSystem",
+          "enabled",
           "jobs",
           "budget",
           "linkTodos"
+        ],
+        "additionalProperties": false
+      },
+      "IntegrationSourceListDto_Output": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "sourceSystem": {
+                  "type": "string",
+                  "maxLength": 60
+                },
+                "sourceName": {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "jobs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "catalogue_sync",
+                      "asset_state",
+                      "live_poll",
+                      "rollup",
+                      "maintenance",
+                      "events_sync",
+                      "bim_source_sync"
+                    ]
+                  }
+                },
+                "lastRun": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "job": {
+                          "type": "string",
+                          "enum": [
+                            "catalogue_sync",
+                            "asset_state",
+                            "live_poll",
+                            "rollup",
+                            "maintenance",
+                            "events_sync",
+                            "bim_source_sync"
+                          ]
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "running",
+                            "ok",
+                            "partial",
+                            "failed",
+                            "skipped"
+                          ]
+                        },
+                        "startedAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        }
+                      },
+                      "required": [
+                        "job",
+                        "status",
+                        "startedAt"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "sourceSystem",
+                "sourceName",
+                "enabled",
+                "jobs",
+                "lastRun"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "items"
         ],
         "additionalProperties": false
       },
@@ -10748,7 +12356,8 @@
                     "live_poll",
                     "rollup",
                     "maintenance",
-                    "events_sync"
+                    "events_sync",
+                    "bim_source_sync"
                   ]
                 },
                 "status": {
@@ -10862,7 +12471,111 @@
                   "anyOf": [
                     {
                       "type": "object",
-                      "properties": {},
+                      "properties": {
+                        "warnings": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "maxLength": 64
+                              }
+                            },
+                            "required": [
+                              "code"
+                            ],
+                            "additionalProperties": {}
+                          }
+                        },
+                        "notShown": {
+                          "maxItems": 200,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "source_hub",
+                                  "source_project",
+                                  "model_file",
+                                  "model_version",
+                                  "building_shape",
+                                  "zone",
+                                  "floor_plan"
+                                ]
+                              },
+                              "projectId": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "name": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "maxLength": 300
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "reason": {
+                                "type": "string",
+                                "enum": [
+                                  "hub_region_unknown",
+                                  "no_project_code_match",
+                                  "several_project_code_matches",
+                                  "viewable_not_finished",
+                                  "viewable_unknown_region",
+                                  "duplicate_version_number",
+                                  "model_in_other_project",
+                                  "levels_pending_newer_version",
+                                  "level_unit_unknown",
+                                  "no_georeference",
+                                  "outline_not_readable",
+                                  "geometry_invalid",
+                                  "too_far_from_project",
+                                  "no_boundary",
+                                  "no_view_for_level",
+                                  "several_views_for_level",
+                                  "unknown_level",
+                                  "no_project_point"
+                                ]
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "projectId",
+                              "name",
+                              "reason"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "notShownCount": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "notShownTruncated": {
+                          "type": "boolean"
+                        }
+                      },
                       "additionalProperties": {}
                     },
                     {
@@ -15982,6 +17695,964 @@
           "reporter",
           "resolvedBy",
           "read"
+        ],
+        "additionalProperties": false
+      },
+      "BuildingListDto_Output": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "modelId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "shape": {
+                  "type": "object",
+                  "properties": {
+                    "footprint": {
+                      "anyOf": [
+                        {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "Polygon"
+                                },
+                                "coordinates": {
+                                  "minItems": 1,
+                                  "maxItems": 11,
+                                  "type": "array",
+                                  "items": {
+                                    "minItems": 4,
+                                    "maxItems": 500,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "array",
+                                      "prefixItems": [
+                                        {
+                                          "type": "number",
+                                          "minimum": -180,
+                                          "maximum": 180
+                                        },
+                                        {
+                                          "type": "number",
+                                          "minimum": -90,
+                                          "maximum": 90
+                                        }
+                                      ],
+                                      "items": false,
+                                      "minItems": 2,
+                                      "maxItems": 2
+                                    }
+                                  }
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "coordinates"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "MultiPolygon"
+                                },
+                                "coordinates": {
+                                  "minItems": 1,
+                                  "maxItems": 20,
+                                  "type": "array",
+                                  "items": {
+                                    "minItems": 1,
+                                    "maxItems": 11,
+                                    "type": "array",
+                                    "items": {
+                                      "minItems": 4,
+                                      "maxItems": 500,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "array",
+                                        "prefixItems": [
+                                          {
+                                            "type": "number",
+                                            "minimum": -180,
+                                            "maximum": 180
+                                          },
+                                          {
+                                            "type": "number",
+                                            "minimum": -90,
+                                            "maximum": 90
+                                          }
+                                        ],
+                                        "items": false,
+                                        "minItems": 2,
+                                        "maxItems": 2
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "coordinates"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "footprintSource": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "model"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "footprintKind": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "outline",
+                            "bounding_box"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "footprintMissingReason": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "not_read_yet",
+                            "no_georeference",
+                            "outline_not_readable",
+                            "geometry_invalid",
+                            "too_far_from_project",
+                            "no_project_point"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sourceVersionId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "baseElevationM": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": -1000,
+                          "maximum": 10000,
+                          "multipleOf": 0.01
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "heightM": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0.01,
+                          "maximum": 1000,
+                          "multipleOf": 0.01
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "groundLevelElevationM": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 100000,
+                          "multipleOf": 0.01
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "drawOffsetM": {
+                      "type": "number",
+                      "minimum": -100000,
+                      "maximum": 10000,
+                      "multipleOf": 0.01
+                    },
+                    "display": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "outline",
+                        "block",
+                        "slices"
+                      ]
+                    },
+                    "missing": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "footprint",
+                          "georeference",
+                          "base_elevation",
+                          "height",
+                          "level_elevation",
+                          "top_level_height"
+                        ]
+                      }
+                    },
+                    "updatedAt": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "footprint",
+                    "footprintSource",
+                    "footprintKind",
+                    "footprintMissingReason",
+                    "sourceVersionId",
+                    "baseElevationM",
+                    "heightM",
+                    "groundLevelElevationM",
+                    "drawOffsetM",
+                    "display",
+                    "missing",
+                    "updatedAt"
+                  ],
+                  "additionalProperties": false
+                },
+                "levels": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "elevationM": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "minimum": -100000,
+                            "maximum": 100000,
+                            "multipleOf": 0.01
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "elevationSource": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "model",
+                              "legacy"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "heightM": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "minimum": 0.01,
+                            "maximum": 100,
+                            "multipleOf": 0.01
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "sortOrder": {
+                        "type": "integer",
+                        "minimum": -2147483648,
+                        "maximum": 2147483647
+                      },
+                      "modelLevelGuid": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "plan": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "modelId": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              "versionId": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              "viewableGuid": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 100
+                              },
+                              "name": {
+                                "type": "string",
+                                "maxLength": 255
+                              },
+                              "role": {
+                                "type": "string",
+                                "const": "2d"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "sheet",
+                                  "view"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "modelId",
+                              "versionId",
+                              "viewableGuid",
+                              "name",
+                              "role",
+                              "kind"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "planMissing": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "no_model",
+                              "no_2d_view_for_level",
+                              "not_read_yet"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "arcgisLevelValue": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": -2147483648,
+                            "maximum": 2147483647
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "slice": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "bottomM": {
+                                "type": "number",
+                                "minimum": -100000,
+                                "maximum": 100000,
+                                "multipleOf": 0.01
+                              },
+                              "topM": {
+                                "type": "number",
+                                "minimum": -100000,
+                                "maximum": 101000,
+                                "multipleOf": 0.01
+                              }
+                            },
+                            "required": [
+                              "bottomM",
+                              "topM"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "sliceMissing": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "elevation",
+                              "below_ground_unknown_base",
+                              "next_level_unknown",
+                              "same_elevation",
+                              "height"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "elevationM",
+                      "elevationSource",
+                      "heightM",
+                      "sortOrder",
+                      "modelLevelGuid",
+                      "plan",
+                      "planMissing",
+                      "slice",
+                      "sliceMissing"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "shape",
+                "levels"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "ZoneListDto_Output": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "kind": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 600
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "levelId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "buildingId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "boundary": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "Polygon",
+                            "MultiPolygon"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "additionalProperties": {}
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "kind",
+                "levelId",
+                "buildingId",
+                "boundary"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "ModelListDto_Output": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "building",
+                    "site"
+                  ]
+                },
+                "buildingId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "buildingCount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "levelCount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "currentVersion": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "versionNo": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "delivery": {
+                      "type": "string",
+                      "enum": [
+                        "aps_viewable",
+                        "arcgis_scene_layer"
+                      ]
+                    },
+                    "currentSince": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                    },
+                    "georeference": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "anchor": {
+                              "type": "object",
+                              "properties": {
+                                "latitude": {
+                                  "type": "number",
+                                  "minimum": -90,
+                                  "maximum": 90
+                                },
+                                "longitude": {
+                                  "type": "number",
+                                  "minimum": -180,
+                                  "maximum": 180
+                                },
+                                "heightM": {
+                                  "type": "number",
+                                  "minimum": -100000,
+                                  "maximum": 100000
+                                }
+                              },
+                              "required": [
+                                "latitude",
+                                "longitude",
+                                "heightM"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "headingDeg": {
+                              "type": "number",
+                              "minimum": 0,
+                              "exclusiveMaximum": 360
+                            },
+                            "scale": {
+                              "type": "number",
+                              "exclusiveMinimum": 0,
+                              "maximum": 1000000
+                            }
+                          },
+                          "required": [
+                            "anchor",
+                            "headingDeg",
+                            "scale"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "versionNo",
+                    "delivery",
+                    "currentSince",
+                    "georeference"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "kind",
+                "currentVersion"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "ModelAccessDto_Output": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "delivery": {
+                "type": "string",
+                "const": "aps_viewable"
+              },
+              "versionId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "urn": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              "region": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20,
+                "pattern": "^[A-Za-z0-9_-]{1,20}$"
+              },
+              "token": {
+                "type": "string",
+                "minLength": 1
+              },
+              "expiresAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+              },
+              "expiresInSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 86400
+              }
+            },
+            "required": [
+              "delivery",
+              "versionId",
+              "urn",
+              "region",
+              "token",
+              "expiresAt",
+              "expiresInSeconds"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "delivery": {
+                "type": "string",
+                "const": "arcgis_scene_layer"
+              },
+              "versionId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "serviceUrl": {
+                "type": "string",
+                "maxLength": 2000,
+                "format": "uri"
+              },
+              "token": {
+                "type": "string",
+                "minLength": 1
+              },
+              "expiresAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+              }
+            },
+            "required": [
+              "delivery",
+              "versionId",
+              "serviceUrl",
+              "token",
+              "expiresAt"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "ClientTimingsBodyDto": {
+        "type": "object",
+        "properties": {
+          "marks": {
+            "minItems": 1,
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "mark": {
+                  "type": "string",
+                  "enum": [
+                    "model.open",
+                    "model.access",
+                    "model.first_visible",
+                    "model.full_detail",
+                    "model.level",
+                    "plan.open",
+                    "plan.first_view",
+                    "plan.zoom"
+                  ]
+                },
+                "ms": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 600000
+                },
+                "delivery": {
+                  "type": "string",
+                  "enum": [
+                    "aps_viewable",
+                    "arcgis_scene_layer"
+                  ]
+                },
+                "cache": {
+                  "type": "string",
+                  "enum": [
+                    "cold",
+                    "warm",
+                    "first_3d_use"
+                  ]
+                },
+                "network": {
+                  "type": "string",
+                  "enum": [
+                    "slow-2g",
+                    "2g",
+                    "3g",
+                    "4g",
+                    "unknown"
+                  ]
+                },
+                "device": {
+                  "type": "string",
+                  "enum": [
+                    "phone",
+                    "tablet",
+                    "desktop"
+                  ]
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 2147483647
+                },
+                "fps": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 240
+                },
+                "usedMemoryMb": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 16384
+                },
+                "quality": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "resourceId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "resourceVersion": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000000
+                },
+                "app": {
+                  "type": "string",
+                  "pattern": "^\\d{1,5}\\.\\d{1,5}\\.\\d{1,5}(?:\\+[0-9a-f]{7,40})?$"
+                }
+              },
+              "required": [
+                "mark",
+                "ms",
+                "delivery",
+                "cache",
+                "network",
+                "device",
+                "app"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "marks"
         ],
         "additionalProperties": false
       },

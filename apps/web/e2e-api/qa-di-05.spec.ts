@@ -2,7 +2,11 @@ import { mkdirSync } from 'node:fs';
 import process from 'node:process';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { withPerProjectAccess } from './access-mode';
 import { type Query, withDb } from './db';
+
+// These tests are about project scope: they run with per-project access, the way back of ADR 0024 (access-mode.ts).
+withPerProjectAccess();
 
 // QA DI-05: what jsdom cannot prove about "Report a data issue" and "My reports", against the REAL local API
 // (AUTH_MODE=dev) and this run's own database (`nexus_e2e_api_<suffix>`, see db.ts): every button that had no browser

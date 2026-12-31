@@ -7,7 +7,7 @@ export interface AccessContext {
   readonly userId: string;
   readonly roles: readonly RoleCode[];
   readonly permissions: ReadonlySet<PermissionKey>;
-  /** Any role has all_projects. */
+  /** Any role has all_projects. Since ADR 0024 (open visibility) every role has, so this is true for everyone. */
   readonly allProjects: boolean;
   /** Lower-case ids. Empty when allProjects is true. */
   readonly projectIds: ReadonlySet<string>;

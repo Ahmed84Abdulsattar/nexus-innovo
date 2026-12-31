@@ -34,6 +34,7 @@ COPY --from=build /out/dist ./dist
 USER 65532:65532
 EXPOSE 3000
 # tini is process 1, passes SIGTERM on to node and reaps child processes. On SIGTERM the API finishes its
-# running requests and closes (apps/api/src/common/http/shutdown.ts, Q291); the platform waits 75 s for that.
+# running requests and closes (apps/api/src/common/http/shutdown.ts, Q291); a running CSV export is cut within
+# 55 s (EXPORT_SHUTDOWN_CUT_MS), and the platform waits 75 s for all of it.
 # Never put a shell, `env`, `printenv` or `set -x` here: console output goes to Log Analytics.
 ENTRYPOINT ["/usr/bin/tini", "--", "/nodejs/bin/node", "dist/main.js"]

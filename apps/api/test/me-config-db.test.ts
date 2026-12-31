@@ -102,20 +102,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('GET /v1/me projectScope.all
     await testDb?.drop();
   });
 
-  it('is true with no project ids for all-projects roles, false with the granted ids otherwise', async () => {
-    for (const user of ['admin', 'leadership']) {
+  it('is true with no project ids for every role: all see all projects (ADR 0024), whatever was granted', async () => {
+    // The seed grants projects to the project manager and the site user; with all projects the ids are not listed.
+    for (const user of ['admin', 'leadership', 'project_manager', 'site_user', 'viewer']) {
       const res = await api.get('/v1/me', user);
       expect(res.statusCode, res.body).toBe(200);
       expect(meResponseSchema.parse(res.json()).projectScope, user).toEqual({
         all: true,
         projectIds: [],
       });
-    }
-    for (const user of ['project_manager', 'site_user']) {
-      const scope = meResponseSchema.parse((await api.get('/v1/me', user)).json()).projectScope;
-      expect(scope.all, user).toBe(false);
-      expect(scope.projectIds.length, user).toBeGreaterThan(0);
-      expect(scope.projectIds, user).toEqual([...scope.projectIds].sort());
     }
   });
 

@@ -9,6 +9,7 @@ import { createAppModule } from '../src/app.module.js';
 import { configureApp } from '../src/common/http/configure-app.js';
 import { applySecurity, createHttpAdapter } from '../src/common/http/security.js';
 import { APP_CONFIG, loadConfig } from '../src/config/env.js';
+import { usePerProjectAccess } from './helpers/per-project-access.js';
 
 /** N-04 (docs/02): project info boxes and asset list answer in under 300 ms (p95) at the design target. */
 const P95_LIMIT_MS = 300;
@@ -36,6 +37,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
     beforeAll(async () => {
       testDb = await createTestDatabase({ seed: true });
+      // Per-project access, by data: the scope rules ADR 0024 keeps (helpers/per-project-access.ts).
+      await usePerProjectAccess(testDb.adminUrl);
       admin = new pg.Client({ connectionString: testDb.adminUrl });
       await admin.connect();
       await admin.query(

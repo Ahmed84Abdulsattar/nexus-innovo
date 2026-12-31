@@ -3,6 +3,7 @@ import { type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { createTestDatabase, type TestDatabase } from '@nexus/db/testing';
 import pg from 'pg';
 import { createDbApp } from './db-app.js';
+import { usePerProjectAccess } from './per-project-access.js';
 
 /**
  * Data of the event API tests (D21-04a, D21-04b): DATOMS events inserted directly (the worker tasks are not
@@ -74,8 +75,17 @@ export interface EventsFixture {
   close: () => Promise<void>;
 }
 
-export async function createEventsFixture(): Promise<EventsFixture> {
+/**
+ * `perProjectAccess`: put the database back to per-project access first (helpers/per-project-access.ts), for the
+ * suites that test the scope rules. Without it the roles are as seeded: everyone sees every project (ADR 0024).
+ */
+export interface FixtureAccess {
+  perProjectAccess?: boolean;
+}
+
+export async function createEventsFixture(access: FixtureAccess = {}): Promise<EventsFixture> {
   const db = await createTestDatabase({ seed: true });
+  if (access.perProjectAccess) await usePerProjectAccess(db.adminUrl);
   const admin = new pg.Client({ connectionString: db.adminUrl });
   await admin.connect();
   // Partitions: events.event five months back; events.event_read only two months back, so an event older than the

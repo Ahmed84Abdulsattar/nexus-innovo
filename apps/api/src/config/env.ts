@@ -9,9 +9,30 @@ import {
   requireTlsUnlessLocal,
   type DatabaseAuth,
 } from '@nexus/db';
-import { logLevelEnvSchema, type LogLevel } from '@nexus/shared';
+import {
+  BUILDING_SHAPES_MAX_PROJECTS_MAX,
+  BUILDING_SHAPES_MAX_PROJECTS_MIN,
+  BUILDING_SHAPES_MIN_SCALE_MAX,
+  BUILDING_SHAPES_MIN_SCALE_MIN,
+  hideSecretValues,
+  logLevelEnvSchema,
+  type LogLevel,
+} from '@nexus/shared';
 import { z } from 'zod';
+import {
+  AUTODESK_ENV,
+  MAX_REPLICAS_WITHOUT_SHARED_COUNT,
+  ONE_FILE_VIEWER_TOKEN_CHOICES,
+  VIEWER_TOKEN_CHOICES,
+  type ViewerTokenChoice,
+} from '../modules/bim/autodesk/viewer-token-choices.js';
 import { devModeProblems } from './dev-mode-guards.js';
+
+/** The two Autodesk variables that are secrets: hidden in a logged config (Q795). */
+const AUTODESK_SECRET_NAMES: readonly string[] = [
+  AUTODESK_ENV.clientSecret,
+  AUTODESK_ENV.privateKey,
+];
 
 /**
  * Environment of the API, validated once at startup (docs/04 "Environment variables").
@@ -21,6 +42,12 @@ import { devModeProblems } from './dev-mode-guards.js';
  */
 /** `VAR=` in a copied .env.example means "not set". */
 const blankToUndefined = (v: unknown): unknown => (v === '' ? undefined : v);
+
+/** An optional text value; blank or whitespace-only counts as not set. */
+const optionalSecret = z.preprocess(
+  (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+  z.string().trim().optional(),
+);
 
 /** The one JWKS endpoint of a tenant. Outside local development nothing else is accepted. */
 function derivedJwksUrl(tenantId: string): string {
@@ -226,6 +253,23 @@ const envSchema = z
       blankToUndefined,
       z.coerce.number().int().min(1024).max(50_000_000).default(1_048_576),
     ),
+    /**
+     * Whether the API compresses its answers (compression.ts). `off` only when something in front of the API
+     * is set to compress them instead (Q580): one place compresses, never both.
+     */
+    RESPONSE_COMPRESSION: z.preprocess(blankToUndefined, z.enum(['on', 'off']).default('on')),
+    /**
+     * The longest a CSV export request may take, read and send together, in seconds (export-send-limit.ts). The
+     * read has its own deadline of 60 s inside it. The largest export is 50,000 rows of about 250 bytes, 12.5 MB:
+     * 100 seconds at 1 Mbit/s uncompressed. The default of 230 s still finishes at about 435 kbit/s after a read of
+     * a few seconds. It must stay below the request timeout of the ingress (believed to be about 240 s on Azure
+     * Container Apps, to be confirmed on the first deploy), so a cut always comes from Nexus, with its log line
+     * (docs/04, Q580). At most 540 s (9 minutes), so a wrong value cannot hold a slot for long.
+     */
+    EXPORT_MAX_SEND_SECONDS: z.preprocess(
+      blankToUndefined,
+      z.coerce.number().int().min(10).max(540).default(230),
+    ),
     // Whitespace-only counts as unset, so it cannot satisfy the required-outside-local check.
     TRUST_PROXY: z.preprocess(
       (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
@@ -248,8 +292,75 @@ const envSchema = z
       (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
       z.string().trim().optional(),
     ),
+    /**
+     * Building shapes on the portfolio map (P2-48a), served by GET /v1/config as `arcgis.buildingShapes`. Not
+     * secrets. The portfolio map shows the outlines only when its scale is closer than 1 to MIN_SCALE and at most
+     * MAX_PROJECTS projects are in view. The bounds are the contract's (`buildingShapesConfigSchema`): a value
+     * outside them stops the API at start, it is never clipped.
+     */
+    MAP_BUILDING_SHAPES_MIN_SCALE: z.preprocess(
+      blankToUndefined,
+      z.coerce
+        .number()
+        .int()
+        .min(BUILDING_SHAPES_MIN_SCALE_MIN)
+        .max(BUILDING_SHAPES_MIN_SCALE_MAX)
+        .default(10_000),
+    ),
+    MAP_BUILDING_SHAPES_MAX_PROJECTS: z.preprocess(
+      blankToUndefined,
+      z.coerce
+        .number()
+        .int()
+        .min(BUILDING_SHAPES_MAX_PROJECTS_MIN)
+        .max(BUILDING_SHAPES_MAX_PROJECTS_MAX)
+        .default(4),
+    ),
+    /**
+     * Autodesk (P2-38, ADR 0025): the APS application and its service account, for the viewer token of model
+     * access. All optional HERE: with none of them the API starts and model access answers 503
+     * `model_host_unavailable`. Secrets: Key Vault in Azure, never logged. Only
+     * `apps/api/src/modules/bim/autodesk/` reads them, through the connector's sign-in client.
+     */
+    AUTODESK_CLIENT_ID: optionalSecret,
+    AUTODESK_CLIENT_SECRET: optionalSecret,
+    AUTODESK_SERVICE_ACCOUNT_ID: optionalSecret,
+    AUTODESK_SERVICE_ACCOUNT_KEY_ID: optionalSecret,
+    AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: optionalSecret,
+    /**
+     * Which viewer token a browser gets (ADR 0025 decision 7, Q430). Not a secret. Blank or unset: the default
+     * choice. Any other value that is not on the list stops the API at start (Q711), so a typo is never a silent
+     * 503 of model access; the model host keeps its own check as the second line.
+     */
+    AUTODESK_VIEWER_TOKEN_CHOICE: z.preprocess(
+      (v) => (typeof v === 'string' ? (v.trim() === '' ? undefined : v.trim()) : v),
+      z.enum(VIEWER_TOKEN_CHOICES).optional(),
+    ),
+    /**
+     * The largest number of API replicas that may run at once (Q780). Not a secret. Each replica keeps its own
+     * count of Autodesk token exchanges, so each uses the API's exchange share divided by this number, and N
+     * replicas together keep to the API's share. Default 1. Set it to the scale rule's maximum wherever the API can
+     * run more than one replica (prod). A whole number from 1 to 100; any other value stops the API at start.
+     */
+    API_MAX_REPLICAS: z.preprocess(
+      blankToUndefined,
+      z.coerce.number().int().min(1).max(100).default(1),
+    ),
   })
   .superRefine((env, ctx) => {
+    // A one-file viewer token choice spends one exchange per model version, counted per replica: above
+    // MAX_REPLICAS_WITHOUT_SHARED_COUNT replicas the replicas together could pass the API's share (Q780).
+    if (
+      env.AUTODESK_VIEWER_TOKEN_CHOICE !== undefined &&
+      ONE_FILE_VIEWER_TOKEN_CHOICES.includes(env.AUTODESK_VIEWER_TOKEN_CHOICE) &&
+      env.API_MAX_REPLICAS > MAX_REPLICAS_WITHOUT_SHARED_COUNT
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['API_MAX_REPLICAS'],
+        message: `a one-file AUTODESK_VIEWER_TOKEN_CHOICE allows at most ${MAX_REPLICAS_WITHOUT_SHARED_COUNT} API replicas: more need a token exchange count the replicas share, which is not built (Q780). Lower API_MAX_REPLICAS or use service_account_viewables`,
+      });
+    }
     const cors = parseOrigins(env.CORS_ALLOWED_ORIGINS ?? '', env.APP_ENV);
     for (const message of cors.problems) {
       ctx.addIssue({ code: 'custom', path: ['CORS_ALLOWED_ORIGINS'], message });
@@ -431,6 +542,8 @@ export interface AppConfig {
     /** Exact origins CORS answers for. Empty means no cross-origin browser access. */
     corsOrigins: string[];
     bodyLimitBytes: number;
+    /** Brotli or gzip on answers of 1 kB or more (`RESPONSE_COMPRESSION`, default on). */
+    compression: boolean;
     /** Fastify trustProxy: how the client address is read from X-Forwarded-For. */
     trustProxy: TrustProxy;
     rateLimit: { userPerMinute: number; ipPerMinute: number };
@@ -444,9 +557,29 @@ export interface AppConfig {
         managedIdentityClientId: string | undefined;
       }
     | undefined;
+  explorer: {
+    /** The longest a CSV export request may take, read and send (`EXPORT_MAX_SEND_SECONDS`, default 230). */
+    exportMaxSendSeconds: number;
+  };
   arcgis: {
     /** A credential (referrer-restricted, but still): never log it. Undefined when not configured. */
     apiKey: string | undefined;
+    /** When the maps show building shapes (P2-48a), served by GET /v1/config. */
+    buildingShapes: { portfolioMinScale: number; portfolioMaxProjects: number };
+  };
+  autodesk: {
+    /**
+     * The Autodesk variables of the environment, by name; undefined when not set. The client secret and the private
+     * key are hidden (`hideSecretValues`, Q795): they read by name, but JSON, inspect, keys and a spread never show
+     * them. Read only by `apps/api/src/modules/bim/autodesk/`.
+     */
+    env: Readonly<Record<string, string | undefined>>;
+    /** AUTODESK_VIEWER_TOKEN_CHOICE, checked at start; undefined means the default choice. */
+    viewerTokenChoice: ViewerTokenChoice | undefined;
+    /** APP_ENV: outside `local` a model host with no service account is logged at error level (Q711). */
+    appEnv: AppConfig['appEnv'];
+    /** API_MAX_REPLICAS: this replica's exchange share is the API's share divided by it (Q780). */
+    maxReplicas: number;
   };
 }
 
@@ -519,6 +652,7 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
             : []
           : parseOrigins(e.CORS_ALLOWED_ORIGINS, e.APP_ENV).origins,
       bodyLimitBytes: e.BODY_LIMIT_BYTES,
+      compression: e.RESPONSE_COMPRESSION === 'on',
       trustProxy: parseTrustProxy(e.TRUST_PROXY).value,
       rateLimit: {
         userPerMinute: e.RATE_LIMIT_USER_PER_MINUTE,
@@ -533,7 +667,30 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv): AppConfig {
             connectionString: telemetryString.connectionString,
             managedIdentityClientId: e.AZURE_CLIENT_ID?.toLowerCase(),
           },
-    arcgis: { apiKey: e.ARCGIS_API_KEY },
+    explorer: { exportMaxSendSeconds: e.EXPORT_MAX_SEND_SECONDS },
+    arcgis: {
+      apiKey: e.ARCGIS_API_KEY,
+      buildingShapes: {
+        portfolioMinScale: e.MAP_BUILDING_SHAPES_MIN_SCALE,
+        portfolioMaxProjects: e.MAP_BUILDING_SHAPES_MAX_PROJECTS,
+      },
+    },
+    autodesk: {
+      // The two secrets read by name but never print in a logged config (Q795, the worker's redactor).
+      env: hideSecretValues(
+        {
+          AUTODESK_CLIENT_ID: e.AUTODESK_CLIENT_ID,
+          AUTODESK_CLIENT_SECRET: e.AUTODESK_CLIENT_SECRET,
+          AUTODESK_SERVICE_ACCOUNT_ID: e.AUTODESK_SERVICE_ACCOUNT_ID,
+          AUTODESK_SERVICE_ACCOUNT_KEY_ID: e.AUTODESK_SERVICE_ACCOUNT_KEY_ID,
+          AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: e.AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY,
+        },
+        AUTODESK_SECRET_NAMES,
+      ),
+      viewerTokenChoice: e.AUTODESK_VIEWER_TOKEN_CHOICE,
+      appEnv: e.APP_ENV,
+      maxReplicas: e.API_MAX_REPLICAS,
+    },
   };
 }
 

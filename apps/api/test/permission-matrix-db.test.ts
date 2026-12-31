@@ -26,6 +26,7 @@ import {
   type ScopeTarget,
 } from './helpers/route-matrix.js';
 import { scanHandlers, unprotected, type RegisteredHandler } from './helpers/routes.js';
+import { usePerProjectAccess } from './helpers/per-project-access.js';
 
 /**
  * S7-04: every role's allowed and denied paths (docs/14 "Permission matrix").
@@ -200,8 +201,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
 
   beforeAll(async () => {
     testDb = await createTestDatabase({ seed: true });
+    // Per-project access, by data: the scope rules ADR 0024 keeps (helpers/per-project-access.ts).
+    await usePerProjectAccess(testDb.adminUrl);
     admin = new pg.Client({ connectionString: testDb.adminUrl });
     await admin.connect();
+    // The site layout routes (P2-09) answer 404 while their feature flag is off, which is the seed's value.
+    await q(`UPDATE core.feature_flag SET enabled = true WHERE key = 'project.bim'`);
     await q(`SELECT core.create_range_partitions('events.event', 'month', current_date - 40, 4)`);
     await q(
       `SELECT core.create_range_partitions('events.event_read', 'month', current_date - 40, 4)`,
@@ -693,24 +698,51 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('permission matrix (S7-04)',
       await q(`UPDATE core.project SET retired_at = now() WHERE id = $1`, R);
     });
 
-    it.each([
+    const RETIRED_GETS = [
       'GET /projects/:projectId',
+      'GET /projects/:projectId/modules',
+      'GET /projects/:projectId/overview',
       'GET /projects/:projectId/equipment',
       'GET /projects/:projectId/equipment/summary',
       'GET /projects/:projectId/energy/summary',
       'GET /projects/:projectId/energy/assets',
       'GET /projects/:projectId/assets',
-    ])('%s of a retired project is 404 for every role, even one granted it', async (key) => {
-      const url = `/v1${key.slice(4).replace(':projectId', R)}`;
-      const wrong: string[] = [];
-      for (const u of ra.all()) {
-        const res = await call({ method: 'GET', url }, u);
-        const outcome = expectedOutcome(handlerOf(key).policy, u, ROUTE_SPECS[key]);
-        const want = outcome.kind === 'allowed' ? 404 : outcome.status;
-        if (res.statusCode !== want) wrong.push(`${u.key}: ${res.statusCode}, expected ${want}`);
-      }
-      expect(wrong).toEqual([]);
+      'GET /projects/:projectId/buildings',
+      'GET /projects/:projectId/models',
+      'GET /projects/:projectId/zones',
+    ];
+
+    it('P2-26: the list below holds every GET of a project, so a new one is tested for a retired project too', () => {
+      // Every GET under the project, whatever its segments (camelCase, digits, parameters: review L3).
+      const underProject = (k: string): boolean => /^GET \/projects\/:projectId(?:\/|$)/.test(k);
+      const projectGets = Object.keys(ROUTE_SPECS).filter(underProject);
+      // A GET with a parameter after the project (`…/models/:modelId`) needs a sample id the URL below cannot make:
+      // none exists today, and a new one fails here until this test is given one.
+      const parameterised = projectGets.filter(
+        (k) => k.indexOf('/:', 'GET /projects/:projectId'.length) !== -1,
+      );
+      expect(parameterised, 'give this test a sample id for these').toEqual([]);
+      expect([...projectGets].sort()).toEqual([...RETIRED_GETS].sort());
+      // The filter sees what it is for.
+      expect(underProject('GET /projects/:projectId/floorPlans')).toBe(true);
+      expect(underProject('GET /projects/:projectId/models/:modelId/v2')).toBe(true);
+      expect(underProject('GET /projects/:projectIdX')).toBe(false);
     });
+
+    it.each(RETIRED_GETS)(
+      '%s of a retired project is 404 for every role, even one granted it',
+      async (key) => {
+        const url = `/v1${key.slice(4).replace(':projectId', R)}`;
+        const wrong: string[] = [];
+        for (const u of ra.all()) {
+          const res = await call({ method: 'GET', url }, u);
+          const outcome = expectedOutcome(handlerOf(key).policy, u, ROUTE_SPECS[key]);
+          const want = outcome.kind === 'allowed' ? 404 : outcome.status;
+          if (res.statusCode !== want) wrong.push(`${u.key}: ${res.statusCode}, expected ${want}`);
+        }
+        expect(wrong).toEqual([]);
+      },
+    );
 
     /**
      * [route, which asset, URL suffix, does an all-projects admin see it]. docs/10: the device card and the asset

@@ -52,7 +52,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('events API, read side (Post
   };
 
   beforeAll(async () => {
-    f = await createEventsFixture();
+    f = await createEventsFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
     const now = f.now.getTime();
     T = new Date(now - 3 * DAY);
     X = await f.addAsset({ project: A, name: 'DG moved' });

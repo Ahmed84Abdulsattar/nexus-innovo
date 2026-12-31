@@ -59,7 +59,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA DI-03: GET /v1/data-issu
     b64({ ...c, h: hashOf(c.f, c.t) });
 
   beforeAll(async () => {
-    f = await createFixture();
+    f = await createFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
     await f.setSetting('data_issue.max_per_user_per_hour', 100);
     await f.setSetting('data_issue.max_per_user_per_day', 1000);
     dg = await f.addAsset({ project: P(2), name: 'QA mine DG' });

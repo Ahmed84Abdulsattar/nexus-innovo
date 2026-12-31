@@ -11,11 +11,14 @@
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:perf": "vitest run --config vitest.perf.config.ts"
+    "test:perf": "vitest run --config vitest.perf.config.ts",
+    "perf:check": "vitest run --config vitest.perf-check.config.ts",
+    "perf:full": "vitest run --config vitest.perf-full.config.ts"
   },
   "dependencies": {
     "@azure/identity": "catalog:",
     "@azure/monitor-opentelemetry": "catalog:",
+    "@fastify/compress": "catalog:",
     "@fastify/cors": "catalog:",
     "@fastify/helmet": "catalog:",
     "@fastify/static": "catalog:",
@@ -23,6 +26,7 @@
     "@nestjs/core": "catalog:",
     "@nestjs/platform-fastify": "catalog:",
     "@nestjs/swagger": "catalog:",
+    "@nexus/connectors-autodesk-forma": "workspace:*",
     "@nexus/db": "workspace:*",
     "@nexus/shared": "workspace:*",
     "@opentelemetry/api": "catalog:",
@@ -39,10 +43,12 @@
     "@nexus/config": "workspace:*",
     "@nexus/connectors-core": "workspace:*",
     "@nexus/connectors-datoms": "workspace:*",
+    "@playwright/test": "catalog:",
     "@swc-node/register": "catalog:",
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "yaml": "catalog:"
   }
 }

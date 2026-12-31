@@ -41,3 +41,33 @@ export { loadSiteRetireBaseline } from './site-retire.js';
 export { SERVER_ROLE_LOCK } from './locks.js';
 export type * from './types.js';
 export type { DataIssueApiInsert, DataIssueApiUpdate } from './data-issues.js';
+export { bimProviderRefJson } from './bim.js';
+export type {
+  BimProviderRef,
+  BimModelVersionWorkerInsert,
+  BimModelVersionWorkerUpdate,
+  BimModelWorkerInsert,
+  BimModelWorkerUpdate,
+  BuildingShapeWorkerUpdate,
+  BuildingWorkerInsert,
+  BuildingWorkerUpdate,
+  LevelShapeWorkerUpdate,
+  LevelWorkerInsert,
+  LevelWorkerUpdate,
+  ZoneWorkerInsert,
+  ZoneWorkerUpdate,
+} from './bim.js';
+export type {
+  BimFloorPlanWorkerInsert,
+  BimFloorPlanWorkerUpdate,
+  BimSourceItemWorkerInsert,
+  BimSourceItemWorkerUpdate,
+  BimSourceLevelWorkerInsert,
+  BimSourceLevelWorkerUpdate,
+  BimSourceProjectWorkerInsert,
+  BimSourceProjectWorkerUpdate,
+  BimSourceVersionWorkerInsert,
+  BimSourceVersionWorkerUpdate,
+  BimSourceViewWorkerInsert,
+  BimSourceViewWorkerUpdate,
+} from './bim-source.js';

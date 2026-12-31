@@ -606,7 +606,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0021_data_issue_reports (Po
         { code: 'leadership', description: 'All projects, read; receives and resolves data issue reports' },
         {
           code: 'project_manager',
-          description: 'Assigned projects, read + explorer; receives and resolves data issue reports',
+          description: 'All projects, read + explorer; receives and resolves data issue reports',
         },
       ]);
     });

@@ -1,5 +1,5 @@
 {
   "extends": "../../config/tsconfig/library.json",
   "compilerOptions": { "noEmit": true },
-  "include": ["src", "test", "vitest.config.ts"]
+  "include": ["src", "test", "testing", "vitest.config.ts"]
 }

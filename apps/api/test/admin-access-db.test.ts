@@ -33,6 +33,7 @@ import {
   AccessChangedBus,
   type AccessChanged,
 } from '../src/modules/admin-access/access-changed.js';
+import { usePerProjectAccess } from './helpers/per-project-access.js';
 
 const GROUP = (n: number): string =>
   `00000000-0000-4000-8000-00000000a${String(n).padStart(3, '0')}`;
@@ -84,6 +85,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
     beforeAll(async () => {
       testDb = await createTestDatabase({ seed: true });
+      // Per-project access, by data: the scope rules ADR 0024 keeps (helpers/per-project-access.ts).
+      await usePerProjectAccess(testDb.adminUrl);
       admin = new pg.Client({ connectionString: testDb.adminUrl });
       await admin.connect();
       apiDb = createDatabase({

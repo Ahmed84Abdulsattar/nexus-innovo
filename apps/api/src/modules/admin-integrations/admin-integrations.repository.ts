@@ -2,9 +2,16 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { DB, Database } from '@nexus/db';
 import {
   API_CALL_ENDPOINTS,
+  API_CALL_SOURCES,
+  AUTODESK_SOURCE_SYSTEM,
   BUDGET_WINDOWS,
+  HEALTH_NOT_SHOWN_DETAILS_MAX_CHARS,
+  INTEGRATION_HEALTH_DEFAULT_SOURCE,
+  INTEGRATION_SOURCE_CODE_MAX,
+  INTEGRATION_SOURCE_NAME_MAX,
   LINK_TODO_KINDS,
-  SYNC_RUN_JOBS,
+  RUN_DETAILS_MAX_CHARS,
+  integrationHealthJobsOf,
   livePollDetailsSchema,
   redactSecrets,
   rollupDetailsSchema,
@@ -13,7 +20,9 @@ import {
   type BudgetWindow,
   type IntegrationHealth,
   type IntegrationRun,
+  type IntegrationSource,
   type JobHealth,
+  type NotShownRun,
   type SyncRunJob,
   type SyncRunStatus,
 } from '@nexus/shared';
@@ -22,22 +31,25 @@ import { DB as DB_TOKEN } from '../../common/db/database.module.js';
 
 type Trx = Transaction<DB>;
 
-/** Phase 1 has one source. The tables carry `source_system`, so a second connector adds a parameter here. */
-export const SOURCE_SYSTEM = 'datoms';
+/** The source of the health answer when the query names none (phase 1 had only this one). */
+export const SOURCE_SYSTEM = INTEGRATION_HEALTH_DEFAULT_SOURCE;
 
 /**
- * The maintenance and rollup jobs are not tied to one source: the worker writes their rows with
- * `source_system = 'nexus'` (run-maintenance.ts writeMaintenanceRun, jobs/rollup.job.ts). Every other job belongs to
- * the source.
+ * The `source_system` of each job's `sync_run` rows. The maintenance and rollup jobs are not tied to one source: the
+ * worker writes their rows with `source_system = 'nexus'` (run-maintenance.ts writeMaintenanceRun, jobs/rollup.job.ts).
+ * `bim_source_sync` writes the model source's own code (`connector.sourceSystem`, `autodesk_forma`). Every other job
+ * belongs to DATOMS.
  */
-const JOB_SOURCE: Partial<Record<SyncRunJob, string>> = { maintenance: 'nexus', rollup: 'nexus' };
+const JOB_SOURCE: Partial<Record<SyncRunJob, string>> = {
+  maintenance: 'nexus',
+  rollup: 'nexus',
+  bim_source_sync: AUTODESK_SOURCE_SYSTEM,
+};
 export const sourceOf = (job: SyncRunJob): string => JOB_SOURCE[job] ?? SOURCE_SYSTEM;
 
 /** Health answers are shared for this long (single flight). */
 export const HEALTH_TTL_MS = 20_000;
 
-/** A run whose typed details are larger than this (JSON characters) is not returned. The worker writes counts only. */
-const MAX_DETAILS_CHARS = 20_000;
 const MAX_ERROR_CHARS = 300;
 const MAX_WARNING_CODES_PER_JOB = 20;
 
@@ -63,7 +75,10 @@ export const ADMIN_INTEGRATIONS_REPOSITORY = Symbol('ADMIN_INTEGRATIONS_REPOSITO
  * and runs in a read-only transaction with a 5 s statement timeout. `health()` is shared for 20 s (single flight).
  */
 export interface AdminIntegrationsRepository {
-  health(): Promise<IntegrationHealth>;
+  /** The health of one source system; null when `core.source_system` has no such code (P2-50b). */
+  health(sourceSystem: string): Promise<IntegrationHealth | null>;
+  /** Every code of `core.source_system`, enabled or not, by code, with its health jobs and newest run (P2-50c). */
+  sources(): Promise<IntegrationSource[]>;
   runs(
     filters: RunFilters,
     limit: number,
@@ -105,20 +120,95 @@ function errorOf(error: unknown): { message: string | null } | null {
   return { message: null };
 }
 
-/** The typed details when they match the job's schema; nothing else is ever passed on. */
-function detailsOf(row: RunRow): Pick<IntegrationRun, 'details' | 'detailsState'> {
+/**
+ * Details over `maxChars` with a `notShown[]` list (P2-50b, Q671): the lines are cut from the end of the list until
+ * the details fit, `notShownTruncated` becomes true and `notShownCount` stays the real number (the length of the
+ * whole list when the worker wrote no count). The lines of the hubs not read (`source_hub`: at most 20 named and one
+ * counted, P2-50c review M2) get room first, then the counted lines with no project (`projectId` null, a `count`: one
+ * line for many things, Q703), as in the worker's cut; the other lines then fill the rest in the worker's
+ * fixed order, so the first of them stay. The answer keeps the worker's order. null when they do not fit even with
+ * no line.
+ */
+export function cutNotShown(
+  details: Record<string, unknown>,
+  maxChars: number,
+): Record<string, unknown> | null {
+  const lines = details['notShown'];
+  if (!Array.isArray(lines)) return null;
+  const count =
+    typeof details['notShownCount'] === 'number' ? details['notShownCount'] : lines.length;
+  const cut = {
+    ...details,
+    notShown: [] as unknown[],
+    notShownCount: count,
+    notShownTruncated: true,
+  };
+  // The size with no line; each kept line adds its own JSON and one comma (none for the first).
+  let size = JSON.stringify(cut).length;
+  if (size > maxChars) return null;
+  const kept = new Set<unknown>();
+  const fill = (candidates: readonly unknown[]): void => {
+    for (const line of candidates) {
+      const add = JSON.stringify(line).length + (kept.size > 0 ? 1 : 0);
+      if (size + add > maxChars) break;
+      size += add;
+      kept.add(line);
+    }
+  };
+  fill(lines.filter(isSourceHubLine));
+  fill(lines.filter((line) => !isSourceHubLine(line) && isNotShownSummary(line)));
+  fill(lines.filter((line) => !isSourceHubLine(line) && !isNotShownSummary(line)));
+  cut.notShown = lines.filter((line) => kept.has(line));
+  // The sum above is exact for JSON.stringify; this check only guards the answer against a mistake in it.
+  return JSON.stringify(cut).length <= maxChars ? cut : null;
+}
+
+/** A line of a hub the connector did not read (P2-50c, Q692), as the worker's `isSourceHubLine`. */
+function isSourceHubLine(line: unknown): boolean {
+  return (
+    typeof line === 'object' && line !== null && (line as { kind?: unknown }).kind === 'source_hub'
+  );
+}
+
+/** A counted line with no project (Q703), as the worker's `isNotShownSummary`. */
+function isNotShownSummary(line: unknown): boolean {
+  if (typeof line !== 'object' || line === null) return false;
+  const { projectId, count } = line as { projectId?: unknown; count?: unknown };
+  return projectId === null && typeof count === 'number';
+}
+
+/**
+ * The typed details when they match the job's schema; nothing else is ever passed on. Over `maxChars` JSON
+ * characters (the worker writes counts, codes and at most 200 `notShown` lines): a `notShown` list is cut to fit
+ * (`cutNotShown`), anything else is `too_large`.
+ */
+export function detailsOf(
+  row: { job: string; details: unknown },
+  maxChars: number = RUN_DETAILS_MAX_CHARS,
+): Pick<IntegrationRun, 'details' | 'detailsState'> {
   if (row.details === null || row.details === undefined)
     return { details: null, detailsState: 'none' };
   const parsed = syncRunDetailsSchema.safeParse(row.details);
   if (!parsed.success || parsed.data.job !== row.job)
     return { details: null, detailsState: 'unreadable' };
-  if (JSON.stringify(parsed.data).length > MAX_DETAILS_CHARS) {
-    return { details: null, detailsState: 'too_large' };
+  if (JSON.stringify(parsed.data).length > maxChars) {
+    const cut = cutNotShown(parsed.data, maxChars);
+    return cut === null
+      ? { details: null, detailsState: 'too_large' }
+      : // The same parsed details, with a shorter list: still the job's typed shape.
+        { details: cut as IntegrationRun['details'], detailsState: 'ok' };
   }
   return { details: parsed.data, detailsState: 'ok' };
 }
 
-function toRun(row: RunRow): IntegrationRun {
+/**
+ * The details limit of a job's newest run in the health answer: more room for the job whose `notShown[]` list an
+ * admin reads there (Q671). The run list (`/runs`, up to 100 runs a page) keeps `RUN_DETAILS_MAX_CHARS` for every job.
+ */
+export const healthDetailsMaxChars = (job: SyncRunJob): number =>
+  job === 'bim_source_sync' ? HEALTH_NOT_SHOWN_DETAILS_MAX_CHARS : RUN_DETAILS_MAX_CHARS;
+
+function toRun(row: RunRow, maxDetailsChars: number = RUN_DETAILS_MAX_CHARS): IntegrationRun {
   return {
     id: String(row.id),
     job: row.job as SyncRunJob,
@@ -132,8 +222,59 @@ function toRun(row: RunRow): IntegrationRun {
     creditsUsed: Number(row.credits_used),
     lagSeconds: row.lag_seconds === null ? null : Math.max(0, row.lag_seconds),
     error: errorOf(row.error),
-    ...detailsOf(row),
+    ...detailsOf(row, maxDetailsChars),
   };
+}
+
+/**
+ * The list of the newest run that has one, for `notShownRun` (Q675): null when that run is the newest run (its list
+ * is then in `lastRun.details`), when there is none, or when its details cannot be answered (unreadable, too large
+ * even with no line). Cut like `lastRun` (Q671).
+ */
+export function notShownRunOf(
+  listRow: RunRow | undefined,
+  newestRunId: string | null,
+  maxChars: number = HEALTH_NOT_SHOWN_DETAILS_MAX_CHARS,
+): NotShownRun | null {
+  if (listRow === undefined || String(listRow.id) === newestRunId) return null;
+  const { details, detailsState } = detailsOf(listRow, maxChars);
+  const lines = details?.notShown;
+  if (detailsState !== 'ok' || !Array.isArray(lines)) return null;
+  const count = details?.notShownCount ?? lines.length;
+  return {
+    id: String(listRow.id),
+    startedAt: listRow.started_at.toISOString(),
+    notShown: lines,
+    notShownCount: count,
+    notShownTruncated: details?.notShownTruncated ?? count > lines.length,
+  };
+}
+
+/** The newest run of one (source, job) pair, as the source list reads it. */
+export interface SourceJobRunRow {
+  owner: string;
+  job: string;
+  status: string;
+  started_at: Date;
+  /** integration.sync_run.id (bigint) as text. */
+  id: string;
+}
+
+/**
+ * The newest run of each source over its jobs (P2-50c): by `started_at`, then by id, the same order as every
+ * "newest" read of this file (`started_at DESC, id DESC`). The id is a bigint as text, so a longer one is larger.
+ */
+export function newestRunPerSource(rows: readonly SourceJobRunRow[]): Map<string, SourceJobRunRow> {
+  const later = (a: SourceJobRunRow, b: SourceJobRunRow): number =>
+    a.started_at.getTime() - b.started_at.getTime() ||
+    a.id.length - b.id.length ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const out = new Map<string, SourceJobRunRow>();
+  for (const row of rows) {
+    const seen = out.get(row.owner);
+    if (seen === undefined || later(row, seen) > 0) out.set(row.owner, row);
+  }
+  return out;
 }
 
 const RUN_COLUMNS = sql`r.id::text AS id, r.job, r.status, r.started_at, r.finished_at,
@@ -157,35 +298,107 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
    * browser still gets `no-store`. Tests set 0.
    */
   ttlMs = HEALTH_TTL_MS;
-  private cached: { at: number; value: IntegrationHealth } | undefined;
-  private inflight: Promise<IntegrationHealth> | undefined;
+  /** Per source system (P2-50b). The keys are codes that `core.source_system` holds, so the map stays small. */
+  private readonly cached = new Map<string, { at: number; value: IntegrationHealth | null }>();
+  private readonly inflight = new Map<string, Promise<IntegrationHealth | null>>();
 
   constructor(@Inject(DB_TOKEN) private readonly db: Database) {}
 
-  /** Single flight: one read at a time, shared by concurrent callers, reused for `ttlMs`. A failure is not cached. */
-  health(): Promise<IntegrationHealth> {
+  /**
+   * Single flight per source system: one read at a time, shared by concurrent callers, reused for `ttlMs`. A failure
+   * is not cached. An unknown code is not kept either, so the map holds known codes only.
+   */
+  health(sourceSystem: string): Promise<IntegrationHealth | null> {
     const now = Date.now();
-    if (this.cached && now - this.cached.at < this.ttlMs) return Promise.resolve(this.cached.value);
-    if (this.inflight) return this.inflight;
-    const flight = this.readHealth()
+    const cached = this.cached.get(sourceSystem);
+    if (cached && now - cached.at < this.ttlMs) return Promise.resolve(cached.value);
+    const running = this.inflight.get(sourceSystem);
+    if (running) return running;
+    const flight = this.readHealth(sourceSystem)
       .then((value) => {
-        this.cached = { at: Date.now(), value };
+        if (value !== null) this.cached.set(sourceSystem, { at: Date.now(), value });
         return value;
       })
       .finally(() => {
-        this.inflight = undefined;
+        this.inflight.delete(sourceSystem);
       });
-    this.inflight = flight;
+    this.inflight.set(sourceSystem, flight);
     return flight;
   }
 
-  private async readHealth(): Promise<IntegrationHealth> {
+  /**
+   * The source list (P2-50c, Q691): two statements in one read-only transaction. The sources table holds a handful
+   * of rows (codes of at most 60 characters, as health takes them: review N2); the newest run is one index probe per
+   * (source, own job) pair of `INTEGRATION_HEALTH_JOBS`
+   * (`sync_run_job_time_idx`), the same probe as the health answer's `lastRun`. Not cached: it is that small.
+   */
+  async sources(): Promise<IntegrationSource[]> {
     return this.db
       .transaction()
       .setAccessMode('read only')
       .execute(async (trx) => {
         await sql`SET LOCAL statement_timeout = '5s'`.execute(trx);
-        const jobs = [...SYNC_RUN_JOBS];
+        const systems = await sql<{ code: string; name: string; enabled: boolean }>`
+          SELECT code, name, enabled FROM core.source_system
+           WHERE length(code) <= ${INTEGRATION_SOURCE_CODE_MAX}
+           ORDER BY code COLLATE "C"`.execute(trx);
+        const owners: string[] = [];
+        const jobs: string[] = [];
+        const srcs: string[] = [];
+        for (const { code } of systems.rows) {
+          for (const job of integrationHealthJobsOf(code)) {
+            // Only the source's own runs (review N1): a Nexus job listed with DATOMS never hides a DATOMS failure.
+            if (sourceOf(job) !== code) continue;
+            owners.push(code);
+            jobs.push(job);
+            srcs.push(sourceOf(job));
+          }
+        }
+        const newest =
+          owners.length === 0
+            ? { rows: [] as SourceJobRunRow[] }
+            : await sql<SourceJobRunRow>`
+          SELECT j.owner, j.job, r.status, r.started_at, r.id::text AS id
+          FROM unnest(${owners}::text[], ${jobs}::text[], ${srcs}::text[]) AS j(owner, job, src)
+          JOIN LATERAL (
+            SELECT s.status, s.started_at, s.id FROM integration.sync_run s
+            WHERE s.source_system = j.src AND s.job = j.job
+            ORDER BY s.started_at DESC, s.id DESC LIMIT 1
+          ) r ON true`.execute(trx);
+        const lastOf = newestRunPerSource(newest.rows);
+        return systems.rows.map((row) => {
+          const last = lastOf.get(row.code);
+          return {
+            sourceSystem: row.code,
+            sourceName: clean(row.name, INTEGRATION_SOURCE_NAME_MAX),
+            enabled: row.enabled,
+            jobs: [...integrationHealthJobsOf(row.code)],
+            lastRun:
+              last === undefined
+                ? null
+                : {
+                    job: last.job as SyncRunJob,
+                    status: last.status as SyncRunStatus,
+                    startedAt: last.started_at.toISOString(),
+                  },
+          };
+        });
+      });
+  }
+
+  private async readHealth(sourceSystem: string): Promise<IntegrationHealth | null> {
+    return this.db
+      .transaction()
+      .setAccessMode('read only')
+      .execute(async (trx) => {
+        await sql`SET LOCAL statement_timeout = '5s'`.execute(trx);
+        // Any code of core.source_system, enabled or not: a source that is switched off still has its runs to show.
+        // `enabled` as stored, as the source list gives it (P2-50c F2): a source switched off writes no run row.
+        const known = await sql<{ code: string; enabled: boolean }>`
+          SELECT code, enabled FROM core.source_system WHERE code = ${sourceSystem}`.execute(trx);
+        const source = known.rows[0];
+        if (source === undefined) return null;
+        const jobs = [...integrationHealthJobsOf(sourceSystem)];
         const sources = jobs.map(sourceOf);
         const jobSources = sql`unnest(${jobs}::text[], ${sources}::text[]) AS j(job, src)`;
 
@@ -211,8 +424,11 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
             ORDER BY s.started_at DESC, s.id DESC LIMIT 1
           ) r ON true`.execute(trx);
 
-        // One statement for the two "newest run with ..." reads: poll lag and rollup progress.
-        const progress = await sql<RunRow>`
+        // One statement for the two "newest run with ..." reads: poll lag and rollup progress. Only for a source
+        // that lists one of those jobs (review N2).
+        const progress = !(jobs.includes('live_poll') || jobs.includes('rollup'))
+          ? { rows: [] as RunRow[] }
+          : await sql<RunRow>`
           (SELECT ${RUN_COLUMNS} FROM integration.sync_run r
             WHERE r.source_system = ${sourceOf('live_poll')} AND r.job = 'live_poll'
               AND r.lag_seconds IS NOT NULL AND r.started_at >= now() - interval '92 days'
@@ -222,6 +438,18 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
             WHERE r.source_system = ${sourceOf('rollup')} AND r.job = 'rollup'
               AND r.details IS NOT NULL AND r.started_at >= now() - interval '92 days'
             ORDER BY r.started_at DESC, r.id DESC LIMIT 1)`.execute(trx);
+
+        // The newest model source run with a `notShown` list (Q675): a run cut short or whose model sync step failed
+        // writes none, and the list before it still holds. Only for a source that lists `bim_source_sync`.
+        const listRun = !jobs.includes('bim_source_sync')
+          ? undefined
+          : (
+              await sql<RunRow>`
+                SELECT ${RUN_COLUMNS} FROM integration.sync_run r
+                 WHERE r.source_system = ${sourceOf('bim_source_sync')} AND r.job = 'bim_source_sync'
+                   AND r.details ? 'notShown' AND r.started_at >= now() - interval '92 days'
+                 ORDER BY r.started_at DESC, r.id DESC LIMIT 1`.execute(trx)
+            ).rows[0];
 
         const counts = await sql<{
           job: string;
@@ -272,7 +500,7 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
           return {
             job,
             // A job that never ran still yields a row (LEFT JOIN) with an empty `id`.
-            lastRun: last && last.id !== null ? toRun(last) : null,
+            lastRun: last && last.id !== null ? toRun(last, healthDetailsMaxChars(job)) : null,
             lastSuccessAt: iso(last?.ok_at),
             lastCompletedAt: iso(last?.done_at),
             runs24h: c?.runs ?? 0,
@@ -282,15 +510,20 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
             lag: job === 'live_poll' ? pollLag(lagRun) : null,
             rollup: job === 'rollup' ? rollupProgress(rollupRun) : null,
             warnings24h: warningsOf.get(job) ?? [],
+            notShownRun:
+              job === 'bim_source_sync'
+                ? notShownRunOf(listRun, last && last.id !== null ? String(last.id) : null)
+                : null,
           };
         });
 
         return {
           generatedAt,
-          sourceSystem: SOURCE_SYSTEM,
+          sourceSystem,
+          enabled: source.enabled,
           jobs: jobHealth,
-          budget: await this.budget(trx),
-          linkTodos: await this.linkTodos(trx),
+          budget: await this.budget(trx, sourceSystem),
+          linkTodos: await this.linkTodos(trx, sourceSystem),
         };
       });
   }
@@ -299,7 +532,9 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
    * One statement: the window sums, the newest call and the share setting. Calls are split by the logical endpoint the
    * worker stored (`API_CALL_ENDPOINTS`): asset list, events list, site list, and the rest (bulk reads). Counts only.
    */
-  private async budget(trx: Trx): Promise<BudgetUsage> {
+  private async budget(trx: Trx, sourceSystem: string): Promise<BudgetUsage | null> {
+    // A source that records no call (Q676): its counts are not known, so null ("—"), never 0.
+    if (!API_CALL_SOURCES.includes(sourceSystem)) return null;
     const cols = BUDGET_WINDOWS.map((w) => {
       // The interval is a bound parameter; the alias names come from the fixed window list.
       const at = sql`at >= now() - ${WINDOW_INTERVAL[w]}::interval`;
@@ -315,15 +550,17 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
     });
     const res = await sql<Record<string, unknown>>`
       SELECT agg.*, latest.at AS latest_at, latest.endpoint AS latest_endpoint, latest.rate_limit AS latest_rate_limit,
-             (SELECT value FROM core.setting WHERE key = 'budget.max_share') AS share
+             -- budget.max_share is the DATOMS budget's setting: no other source has one (P2-50b).
+             (SELECT value FROM core.setting
+               WHERE key = 'budget.max_share' AND ${sourceSystem === SOURCE_SYSTEM}::boolean) AS share
       FROM (
         SELECT ${sql.join(cols)}
         FROM integration.api_call
-        WHERE source_system = ${SOURCE_SYSTEM} AND at >= now() - interval '30 days'
+        WHERE source_system = ${sourceSystem} AND at >= now() - interval '30 days'
       ) agg
       LEFT JOIN LATERAL (
         SELECT at, endpoint, rate_limit FROM integration.api_call
-        WHERE source_system = ${SOURCE_SYSTEM} AND at >= now() - interval '30 days'
+        WHERE source_system = ${sourceSystem} AND at >= now() - interval '30 days'
         ORDER BY at DESC LIMIT 1
       ) latest ON true`.execute(trx);
     const row = res.rows[0] ?? {};
@@ -360,10 +597,10 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
     };
   }
 
-  private async linkTodos(trx: Trx): Promise<IntegrationHealth['linkTodos']> {
+  private async linkTodos(trx: Trx, sourceSystem: string): Promise<IntegrationHealth['linkTodos']> {
     const res = await sql<{ entity_type: string; open: number }>`
       SELECT entity_type, count(*)::int AS open FROM integration.link_todo
-      WHERE source_system = ${SOURCE_SYSTEM} AND status = 'open'
+      WHERE source_system = ${sourceSystem} AND status = 'open'
       GROUP BY entity_type`.execute(trx);
     const byKind = new Map(res.rows.map((r) => [r.entity_type, r.open]));
     // A count of rows is a real number: a kind with no open row is 0, not missing.
@@ -395,7 +632,7 @@ export class PostgresAdminIntegrationsRepository implements AdminIntegrationsRep
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
     return {
-      items: page.map(toRun),
+      items: page.map((row) => toRun(row)),
       next: rows.length > limit && last?.started_key ? { at: last.started_key, id: last.id } : null,
     };
   }

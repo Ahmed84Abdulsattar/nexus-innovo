@@ -9,7 +9,8 @@
 // It sets only the documented passwordless local database URLs and the switches above.
 // .env: the script loads the repo-root .env into its own process (nothing from it is printed) so the
 // map key can be passed on, but each child gets its OWN environment (see childEnv): the API and the
-// web app get no DATOMS_* values, the web app no database or map-key values, the worker no map key.
+// web app get no DATOMS_* values, the web app no database or map-key values, the worker no map key, and the
+// build, the database steps and the web app no AUTODESK_* values (the service account of the API and the worker).
 // A name set to "" blocks that name: the apps' own --env-file-if-exists never overrides a variable
 // that already exists in the environment.
 import { spawn, spawnSync } from 'node:child_process';
@@ -64,11 +65,24 @@ function childEnv(hide) {
 }
 const HIDE = {
   // Nothing needs the dev switches or secrets while building packages or migrating.
-  build: [/^VITE_(AUTH_MODE|USE_MOCKS)$/, /^DATOMS_/, /^ARCGIS_API_KEY$/, /^VITE_DEV_ARCGIS_API_KEY$/],
-  db: [/^VITE_/, /^DATOMS_/, /^ARCGIS_API_KEY$/, /^WORKER_DATABASE_URL$/],
+  build: [
+    /^VITE_(AUTH_MODE|USE_MOCKS)$/,
+    /^DATOMS_/,
+    /^AUTODESK_/,
+    /^ARCGIS_API_KEY$/,
+    /^VITE_DEV_ARCGIS_API_KEY$/,
+  ],
+  db: [/^VITE_/, /^DATOMS_/, /^AUTODESK_/, /^ARCGIS_API_KEY$/, /^WORKER_DATABASE_URL$/],
   api: [/^DATOMS_/, /^WORKER_DATABASE_URL$/, /^DATABASE_ADMIN_URL$/, /^VITE_/],
   worker: [/^VITE_/, /^ARCGIS_API_KEY$/, /^DATABASE_ADMIN_URL$/],
-  web: [/^DATOMS_/, /^DATABASE_/, /^WORKER_DATABASE_URL$/, /^ARCGIS_API_KEY$/, /^VITE_DEV_ARCGIS_API_KEY$/],
+  web: [
+    /^DATOMS_/,
+    /^AUTODESK_/,
+    /^DATABASE_/,
+    /^WORKER_DATABASE_URL$/,
+    /^ARCGIS_API_KEY$/,
+    /^VITE_DEV_ARCGIS_API_KEY$/,
+  ],
 };
 
 /** True when something already listens on this port (IPv4 or IPv6 loopback). */

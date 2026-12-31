@@ -31,7 +31,7 @@ Innovo runs many active construction projects across the UAE. Site data about eq
 2. **Show data as the source reports it.** Values, units, statuses (Running, Idle, Maintenance, Off), alerts and events come from DATOMS exactly as DATOMS reports them. Nexus does not invent thresholds, statuses, alarms or calculations that the source does not provide. If DATOMS has no value, Nexus shows "no data", not a guess.
 3. **One source today, many later.** Phase 1 reads only from DATOMS. Every piece of equipment on site gets its own sensor connected through DATOMS. The design must allow other platforms to be added later without changing the screens (see the connector pattern in `03-architecture.md`).
 4. **Automatic growth.** New sites and assets are added in DATOMS and must appear in Nexus automatically, with no code change and no manual step.
-5. **Secure by default.** Every request is checked for both role and project access. Users see only the projects they are allowed to see.
+5. **Secure by default.** Every request is checked for both role and project access. Users see only the projects they are allowed to see (today every signed-in user may see every project, ADR 0024; the scope check stays).
 6. **Built to grow.** It is small today (fewer than 500 users, 2 developers) and grows with more developers, sites, data sources and BIM. Choose the simplest design that will not need a rewrite.
 7. **Desktop, tablet and mobile.** It is fully responsive. English only. No wall-screen mode.
 
@@ -65,6 +65,6 @@ Innovo runs many active construction projects across the UAE. Site data about eq
 ## Success looks like
 - All DATOMS sites appear on the map automatically, with live statuses within about 2 poll intervals of DATOMS (about 1–2 minutes at the normal 60 s poll; see N-03).
 - A user goes from portfolio to project to equipment in 3 clicks on desktop or mobile.
-- No user can ever see a project they are not assigned to.
+- No user can ever see a project they are not assigned to (today every role holds `all_projects`, ADR 0024 and migration 0027, so every signed-in user sees every project; the scope check stays).
 - Adding the 501st site or the 5,000th user needs no code change.
 - A new developer understands the system from `docs/` in a day.

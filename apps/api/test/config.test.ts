@@ -1,5 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { inspect } from 'node:util';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ConfigError, loadConfig } from '../src/config/env.js';
@@ -284,6 +285,94 @@ describe('loadConfig', () => {
         expect(message, bad).not.toContain('example.test');
       }
     });
+  });
+
+  it('AUTODESK_VIEWER_TOKEN_CHOICE: blank is the default, a choice on the list is kept, a typo stops the start (Q711)', () => {
+    expect(loadConfig({ ...TEST_ENV }).autodesk.viewerTokenChoice).toBeUndefined();
+    expect(
+      loadConfig({ ...TEST_ENV, AUTODESK_VIEWER_TOKEN_CHOICE: '  ' }).autodesk.viewerTokenChoice,
+    ).toBeUndefined();
+    expect(
+      loadConfig({ ...TEST_ENV, AUTODESK_VIEWER_TOKEN_CHOICE: ' service_account_one_file ' })
+        .autodesk.viewerTokenChoice,
+    ).toBe('service_account_one_file');
+    for (const typo of ['service_account_viewable', 'SERVICE_ACCOUNT_VIEWABLES', 'data:write']) {
+      expect(() => loadConfig({ ...TEST_ENV, AUTODESK_VIEWER_TOKEN_CHOICE: typo })).toThrow(
+        /AUTODESK_VIEWER_TOKEN_CHOICE/,
+      );
+    }
+    expect(loadConfig({ ...TEST_ENV }).autodesk.appEnv).toBe('local');
+  });
+
+  it('a one-file AUTODESK_VIEWER_TOKEN_CHOICE with more than 5 API replicas stops the start, naming the shared count (Q780)', () => {
+    for (const choice of ['service_account_one_file', 'two_legged_one_file']) {
+      expect(() =>
+        loadConfig({ ...TEST_ENV, AUTODESK_VIEWER_TOKEN_CHOICE: choice, API_MAX_REPLICAS: '6' }),
+      ).toThrow(/API_MAX_REPLICAS.*count the replicas share.*Q780/s);
+      expect(
+        loadConfig({ ...TEST_ENV, AUTODESK_VIEWER_TOKEN_CHOICE: choice, API_MAX_REPLICAS: '5' })
+          .autodesk.maxReplicas,
+      ).toBe(5);
+    }
+    // The default choice makes about one exchange an hour a replica: any replica count is fine.
+    for (const choice of [undefined, 'service_account_viewables']) {
+      const env: Record<string, string> = { ...TEST_ENV, API_MAX_REPLICAS: '10' };
+      if (choice) env['AUTODESK_VIEWER_TOKEN_CHOICE'] = choice;
+      expect(loadConfig(env).autodesk.maxReplicas).toBe(10);
+    }
+  });
+
+  it('config.autodesk.env reads every value by name but never prints the two secrets (Q795)', () => {
+    // Made-up values, short and plain on purpose.
+    const secret = 'made-up-client-secret';
+    const key = 'made-up-private-key-text';
+    const config = loadConfig({
+      ...TEST_ENV,
+      AUTODESK_CLIENT_ID: 'client-id-aaaa',
+      AUTODESK_CLIENT_SECRET: secret,
+      AUTODESK_SERVICE_ACCOUNT_ID: 'account-id-bbbb',
+      AUTODESK_SERVICE_ACCOUNT_KEY_ID: 'key-id-cccc',
+      AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: key,
+    });
+    const env = config.autodesk.env;
+    expect(env['AUTODESK_CLIENT_SECRET']).toBe(secret);
+    expect(env['AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY']).toBe(key);
+    expect(env['AUTODESK_CLIENT_ID']).toBe('client-id-aaaa');
+    for (const text of [
+      JSON.stringify(env),
+      JSON.stringify(config),
+      JSON.stringify(config, null, 2),
+      inspect(env),
+      inspect(config, { depth: Infinity }),
+      inspect(config, { showHidden: true, depth: Infinity }),
+      inspect(config, { getters: true, depth: Infinity }),
+      JSON.stringify({ ...env }),
+      JSON.stringify(Object.entries(env)),
+    ]) {
+      expect(text).not.toContain(secret);
+      expect(text).not.toContain(key);
+    }
+    expect(JSON.parse(JSON.stringify(env))).toEqual({
+      AUTODESK_CLIENT_ID: 'client-id-aaaa',
+      AUTODESK_CLIENT_SECRET: '[redacted]',
+      AUTODESK_SERVICE_ACCOUNT_ID: 'account-id-bbbb',
+      AUTODESK_SERVICE_ACCOUNT_KEY_ID: 'key-id-cccc',
+      AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY: '[redacted]',
+    });
+    expect(inspect(env)).toContain('[redacted]');
+    // Not set: nothing to hide, and nothing is shown for it.
+    const empty = loadConfig({ ...TEST_ENV }).autodesk.env;
+    expect(empty['AUTODESK_CLIENT_SECRET']).toBeUndefined();
+    expect(JSON.stringify(empty)).not.toContain('[redacted]');
+  });
+
+  it('API_MAX_REPLICAS: 1 by default and when blank, a whole number from 1 to 100 is kept, anything else stops the start (Q780)', () => {
+    expect(loadConfig({ ...TEST_ENV }).autodesk.maxReplicas).toBe(1);
+    expect(loadConfig({ ...TEST_ENV, API_MAX_REPLICAS: '' }).autodesk.maxReplicas).toBe(1);
+    expect(loadConfig({ ...TEST_ENV, API_MAX_REPLICAS: '10' }).autodesk.maxReplicas).toBe(10);
+    for (const bad of ['0', '-1', '2.5', '101', 'ten']) {
+      expect(() => loadConfig({ ...TEST_ENV, API_MAX_REPLICAS: bad })).toThrow(/API_MAX_REPLICAS/);
+    }
   });
 
   it('defaults AUTH_MODE to entra', () => {

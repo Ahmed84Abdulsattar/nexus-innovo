@@ -84,6 +84,33 @@ export interface RouteSpec {
 }
 
 const get = (url: string): MatrixRequest => ({ method: 'GET', url });
+
+/** A site model of the project with a current `aps_viewable` version, made once per project (P2-38). */
+async function matrixModel(project: string, c: MatrixContext): Promise<string> {
+  // The "unknown ids" call names a project that is not there: no model can be made in it, so the model id is
+  // unknown too (the project id as it is; any UUID that is no model does).
+  const [known] = await c.q('SELECT 1 FROM core.project WHERE id = $1', project);
+  if (!known) return project;
+  const [model] = await c.q<{ id: string }>(
+    `INSERT INTO bim.model (project_id, kind, name, source_system, external_id)
+       VALUES ($1, 'site', 'S7-04 matrix model', 'bim', $2)
+     ON CONFLICT (source_system, external_id) DO UPDATE SET name = EXCLUDED.name
+     RETURNING id`,
+    project,
+    `s7-04-matrix-model-${project}`,
+  );
+  if (!model) throw new Error('The matrix model was not made.');
+  await c.q(
+    `INSERT INTO bim.model_version (model_id, project_id, version_no, source_version_id, delivery, provider_ref,
+                                    status, ready_at)
+       VALUES ($1, $2, 1, 's7-04-matrix-version', 'aps_viewable',
+               '{"urn":"dXJuOnRlc3Q","region":"EMEA"}'::jsonb, 'ready', now())
+     ON CONFLICT (model_id, version_no) DO NOTHING`,
+    model.id,
+    project,
+  );
+  return model.id;
+}
 const post = (url: string, payload?: object): MatrixRequest => ({
   method: 'POST',
   url,
@@ -204,6 +231,24 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /health/ready': { ok: 200, request: () => get('/health/ready') },
   'GET /me': { ok: 200, request: () => get('/v1/me') },
   'GET /config': { ok: 200, request: () => get('/v1/config') },
+  // P2-36a: a timing mark names no project, so there is no out-of-scope call.
+  'POST /client-timings': {
+    ok: 204,
+    request: () =>
+      post('/v1/client-timings', {
+        marks: [
+          {
+            mark: 'model.first_visible',
+            ms: 2_400,
+            delivery: 'aps_viewable',
+            cache: 'cold',
+            network: '4g',
+            device: 'desktop',
+            app: '0.0.0',
+          },
+        ],
+      }),
+  },
 
   // ---- Portfolio and project pages ----
   'GET /projects': { ok: 200, request: () => get('/v1/projects?limit=500') },
@@ -212,6 +257,16 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 200,
     scoped: true,
     request: (d) => get(`/v1/projects/${d.project}`),
+  },
+  'GET /projects/:projectId/modules': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}/modules`),
+  },
+  'GET /projects/:projectId/overview': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}/overview`),
   },
   'GET /projects/:projectId/equipment': {
     ok: 200,
@@ -237,6 +292,30 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 200,
     scoped: true,
     request: (d) => get(`/v1/projects/${d.project}/assets`),
+  },
+
+  // ---- Site layout (P2-09): behind the feature flag project.bim, which the matrix test turns on ----
+  'GET /projects/:projectId/buildings': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}/buildings`),
+  },
+  'GET /projects/:projectId/models': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}/models`),
+  },
+  'GET /projects/:projectId/zones': {
+    ok: 200,
+    scoped: true,
+    request: (d) => get(`/v1/projects/${d.project}/zones`),
+  },
+  // Model access (P2-38): a model of the project with a current version. The test app's model host is a stub.
+  'POST /projects/:projectId/models/:modelId/access': {
+    ok: 200,
+    scoped: true,
+    request: async (d, c) =>
+      post(`/v1/projects/${d.project}/models/${await matrixModel(d.project, c)}/access`),
   },
 
   // ---- Device card, history, explorer ----
@@ -459,6 +538,11 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 200,
     request: () => get('/v1/admin/integrations/runs?job=live_poll'),
   },
+  'GET /admin/integrations/sources': {
+    adminWide: ADMIN_WIDE_INTEGRATIONS,
+    ok: 200,
+    request: () => get('/v1/admin/integrations/sources'),
+  },
   'GET /admin/source-sites': {
     adminWide: ADMIN_WIDE_INTEGRATIONS,
     ok: 200,
@@ -601,15 +685,22 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
   'GET /health/ready': { access: 'public', roles: EVERY_ROLE },
   'GET /me': { access: 'any-signed-in', roles: EVERY_ROLE },
   'GET /config': { access: 'any-signed-in', roles: EVERY_ROLE },
+  'POST /client-timings': { access: 'any-signed-in', roles: EVERY_ROLE },
 
   'GET /projects': p('portfolio.read', EVERY_ROLE),
   'GET /projects/summary': p('portfolio.read', EVERY_ROLE),
   'GET /projects/:projectId': p('project.read', EVERY_ROLE),
+  'GET /projects/:projectId/modules': p('project.read', EVERY_ROLE),
+  'GET /projects/:projectId/overview': p('project.read', EVERY_ROLE),
   'GET /projects/:projectId/equipment': p('asset.read', EVERY_ROLE),
   'GET /projects/:projectId/equipment/summary': p('project.read', EVERY_ROLE),
   'GET /projects/:projectId/energy/summary': p('project.read', EVERY_ROLE),
   'GET /projects/:projectId/energy/assets': p('asset.read', EVERY_ROLE),
   'GET /projects/:projectId/assets': p('asset.read', EVERY_ROLE),
+  'GET /projects/:projectId/buildings': p('project.read', EVERY_ROLE),
+  'GET /projects/:projectId/models': p('project.read', EVERY_ROLE),
+  'GET /projects/:projectId/zones': p('project.read', EVERY_ROLE),
+  'POST /projects/:projectId/models/:modelId/access': p('project.read', EVERY_ROLE),
 
   'GET /assets/:assetId': p('asset.read', EVERY_ROLE),
   'GET /assets/:assetId/trend': p('telemetry.history', HISTORY_ROLES),
@@ -649,6 +740,7 @@ export const ROUTE_ACCESS: Record<string, RouteAccess> = {
 
   'GET /admin/integrations/health': p('admin.integrations', ADMIN_ONLY),
   'GET /admin/integrations/runs': p('admin.integrations', ADMIN_ONLY),
+  'GET /admin/integrations/sources': p('admin.integrations', ADMIN_ONLY),
   'GET /admin/source-sites': p('admin.integrations', ADMIN_ONLY),
   'POST /admin/source-sites/:id/retire': p('admin.integrations', ADMIN_ONLY),
   'GET /admin/link-todo': p('admin.integrations', ADMIN_ONLY),
@@ -763,6 +855,20 @@ export const SCOPE_CASES: ScopeCase[] = [
     request: (t) => g(`/v1/projects/${t.project.toUpperCase()}`),
   },
   {
+    name: 'modules',
+    route: 'GET /projects/:projectId/modules',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}/modules`),
+  },
+  {
+    name: 'overview',
+    route: 'GET /projects/:projectId/overview',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}/overview`),
+  },
+  {
     name: 'equipment',
     route: 'GET /projects/:projectId/equipment',
     probes: ['path:projectId'],
@@ -796,6 +902,36 @@ export const SCOPE_CASES: ScopeCase[] = [
     probes: ['path:projectId'],
     status: 404,
     request: (t) => g(`/v1/projects/${t.project}/assets`),
+  },
+  {
+    name: 'buildings',
+    route: 'GET /projects/:projectId/buildings',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}/buildings`),
+  },
+  {
+    name: 'models',
+    route: 'GET /projects/:projectId/models',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}/models`),
+  },
+  {
+    name: 'zones',
+    route: 'GET /projects/:projectId/zones',
+    probes: ['path:projectId'],
+    status: 404,
+    request: (t) => g(`/v1/projects/${t.project}/zones`),
+  },
+  {
+    name: 'model access',
+    route: 'POST /projects/:projectId/models/:modelId/access',
+    probes: ['path:projectId'],
+    status: 404,
+    // The model id is made up: a project out of scope is refused before any model is looked for.
+    request: (t) =>
+      post(`/v1/projects/${t.project}/models/0193a7c2-0000-7000-8000-0000000000d1/access`),
   },
   {
     name: 'device card',

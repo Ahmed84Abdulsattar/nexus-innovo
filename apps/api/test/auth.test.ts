@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   createTestApp,
   makeKeys,
@@ -172,6 +172,63 @@ describe('token validation (EntraJwtGuard)', () => {
   });
 });
 
+describe('guest accounts (Q781): refused by the optional claim acct only', () => {
+  const OTHER_TENANT = '22222222-3333-4444-8555-666666666666';
+  const FOREIGN_IDP = `https://sts.windows.net/${OTHER_TENANT}/`;
+
+  function expectGuestRefused(res: {
+    statusCode: number;
+    headers: Record<string, unknown>;
+    json(): unknown;
+  }) {
+    // The token is valid but the caller may not: 403, never 401 (the web does not renew and retry).
+    expectProblem(res, 403);
+    expect(res.json()).toMatchObject({
+      code: 'guest_account_refused',
+      detail: 'Guest accounts cannot sign in to Nexus.',
+    });
+  }
+
+  it('refuses acct = 1 (a guest) with no idp, as a number or a string, with 403 guest_account_refused', async () => {
+    for (const acct of [1, '1']) {
+      expectGuestRefused(
+        await t.get('/v1/test-auth/any', await t.token({ claims: { acct, idp: undefined } })),
+      );
+    }
+  });
+
+  it('refuses acct = 1 with a foreign idp too', async () => {
+    expectGuestRefused(
+      await t.get('/v1/test-auth/any', await t.token({ claims: { acct: 1, idp: FOREIGN_IDP } })),
+    );
+  });
+
+  it('accepts acct = 0 (a member) even with a foreign idp: an external MEMBER of a group company', async () => {
+    const res = await t.get(
+      '/v1/test-auth/any',
+      await t.token({ claims: { acct: 0, idp: FOREIGN_IDP } }),
+    );
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('accepts a token with no acct, whatever its idp', async () => {
+    // Without the optional claim the check cannot tell a guest from an external member (cross-tenant sync makes
+    // external MEMBERS by default, and both carry a foreign idp), so it does nothing and "assignment required" on
+    // the enterprise app stays the gate. Never lock out a member.
+    for (const idp of [undefined, FOREIGN_IDP, 'live.com', t.config.auth.issuer]) {
+      const res = await t.get('/v1/test-auth/any', await t.token({ claims: { idp } }));
+      expect(res.statusCode).toBe(200);
+    }
+  });
+
+  it('any other acct value is not a guest marker', async () => {
+    for (const acct of [0, '0', 2, true, null]) {
+      const res = await t.get('/v1/test-auth/any', await t.token({ claims: { acct } }));
+      expect(res.statusCode).toBe(200);
+    }
+  });
+});
+
 describe('groups claim (ADR 0008)', () => {
   it('refuses a token with a group overage marker with 403 and no Graph call', async () => {
     const res = await t.get(
@@ -239,10 +296,22 @@ describe('decorators', () => {
     expect((await t.get('/v1/test-auth/asset')).statusCode).toBe(401);
   });
 
-  it('@RequirePermission denies a user without the permission (403)', async () => {
+  it('a signed-in user with no role is a viewer (ADR 0024): reads, but no admin route', async () => {
     const oid = 'aaaaaaaa-0000-4000-8000-000000000003';
-    const res = await t.get('/v1/test-auth/asset', await t.token({ claims: { oid } }));
-    expectProblem(res, 403);
+    const token = await t.token({ claims: { oid } });
+    expect((await t.get('/v1/test-auth/asset', token)).statusCode).toBe(200);
+    expectProblem(await t.get('/v1/test-auth/admin', token), 403);
+  });
+
+  it('@RequirePermission denies a user without the permission (403)', async () => {
+    const oid = 'aaaaaaaa-0000-4000-8000-00000000003a';
+    t.directory.setDefaultRole(null); // no default role: a user without a role has no permission
+    try {
+      const res = await t.get('/v1/test-auth/asset', await t.token({ claims: { oid } }));
+      expectProblem(res, 403);
+    } finally {
+      t.directory.useOpenVisibility();
+    }
   });
 
   it('@RequirePermission allows a user with the permission', async () => {
@@ -270,11 +339,42 @@ describe('decorators', () => {
   });
 });
 
-describe('project scope (404, never 403)', () => {
+describe('open visibility (ADR 0024): every signed-in user reaches every project', () => {
+  it.each(['viewer', 'site_user', 'project_manager'] as const)(
+    'a %s with no project grant reaches any project',
+    async (role) => {
+      const oid = `aaaaaaaa-0000-4000-8000-0000000007${role.length.toString().padStart(2, '0')}`;
+      t.directory.assignUserRole(oid, role);
+      const token = await t.token({ claims: { oid } });
+      expect((await t.get(`/v1/test-auth/projects/${PROJECT_A}`, token)).statusCode).toBe(200);
+      expect((await t.get(`/v1/test-auth/projects/${PROJECT_B}`, token)).statusCode).toBe(200);
+    },
+  );
+
+  it('a user with no role and no grant reaches any project, as a viewer', async () => {
+    const token = await t.token({ claims: { oid: 'aaaaaaaa-0000-4000-8000-000000000770' } });
+    expect((await t.get(`/v1/test-auth/projects/${PROJECT_B}`, token)).statusCode).toBe(200);
+    // Viewing is open; an admin route is not.
+    expectProblem(await t.get('/v1/test-auth/admin', token), 403);
+  });
+
+  it('still needs a token, and a malformed project id is still 404', async () => {
+    expect((await t.get(`/v1/test-auth/projects/${PROJECT_B}`)).statusCode).toBe(401);
+    const token = await t.token({ claims: { oid: 'aaaaaaaa-0000-4000-8000-000000000771' } });
+    expect((await t.get('/v1/test-auth/projects/not-a-project', token)).statusCode).toBe(404);
+  });
+});
+
+// The scope mechanism is kept (ADR 0024): with roles limited to their projects again, it answers as before.
+describe('project scope with roles limited to their projects (404, never 403)', () => {
   const oid = 'aaaaaaaa-0000-4000-8000-000000000007';
   beforeEach(() => {
+    t.directory.usePerProjectAccess();
     t.directory.assignUserRole(oid, 'site_user');
     t.directory.grantProjectToUser(oid, PROJECT_A);
+  });
+  afterEach(() => {
+    t.directory.useOpenVisibility();
   });
 
   it('allows a project in scope', async () => {

@@ -105,7 +105,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     };
 
     beforeAll(async () => {
-      f = await createFixture();
+      f = await createFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
       await f.setSetting('data_issue.max_per_user_per_hour', 100);
       await f.setSetting('data_issue.max_per_user_per_day', 1000);
       const res = await report(A, NO_SUCH, 'project_manager', ago(1));

@@ -13,6 +13,7 @@ import { DB, STATEMENT_TIMEOUT_MS } from '../../src/common/db/database.module.js
 import { configureApp } from '../../src/common/http/configure-app.js';
 import { applySecurity, createHttpAdapter } from '../../src/common/http/security.js';
 import { APP_CONFIG, loadConfig } from '../../src/config/env.js';
+import { usePerProjectAccess } from './per-project-access.js';
 
 /**
  * Data of the DI-04 tests (recipients of data issue reports; plan docs/sprints/Q64-data-issue.md DI-04). The real
@@ -87,8 +88,17 @@ export function problemBody(res: Injected): string {
   return JSON.stringify(b);
 }
 
-export async function createFixture(): Promise<Fixture> {
+/**
+ * `perProjectAccess`: put the database back to per-project access first (helpers/per-project-access.ts), for the
+ * suites that test the scope rules. Without it the roles are as seeded: everyone sees every project (ADR 0024).
+ */
+export interface FixtureAccess {
+  perProjectAccess?: boolean;
+}
+
+export async function createFixture(access: FixtureAccess = {}): Promise<Fixture> {
   const db = await createTestDatabase({ seed: true });
+  if (access.perProjectAccess) await usePerProjectAccess(db.adminUrl);
   const admin = new pg.Client({ connectionString: db.adminUrl });
   await admin.connect();
   const config = loadConfig({ APP_ENV: 'local', AUTH_MODE: 'dev', DATABASE_URL: db.adminUrl });

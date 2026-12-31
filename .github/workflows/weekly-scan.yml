@@ -1,9 +1,11 @@
 # Every Monday: are the packages and the released images still free of known problems? (security review L11)
 # A problem can become known long after a release, so a scan at build time is not enough.
 # Every day, while the repository is public: is every branch free of secrets? (security review L5)
-#   secrets: gitleaks on every branch and tag. The job `secrets` of ci.yml reads only the history of the commit
-#            under test, so a branch without a pull request is read here and nowhere else.
-#   audit:   `pnpm audit` on main, as in ci.yml, but without waiting for a commit.
+#   secrets: gitleaks on every branch and tag, the lockfiles too (Q788). The job `secrets` of ci.yml reads only
+#            the history of the commit under test, so a branch without a pull request is read here and nowhere
+#            else.
+#   audit:   `pnpm audit` on main, as in ci.yml, but without waiting for a commit; and the audit of the own
+#            lockfile of the model bench (P2-60), which the product's audit does not read.
 #   images:  the images that dev and prod run, by digest, from the release records (release.json) that
 #            release.yml keeps for 90 days. Prod runs the very digests that ran in dev, so all of them are
 #            read from the dev registry. The job needs no approval and changes nothing: it signs in through
@@ -30,7 +32,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Every branch and tag (`--all`), with the rules and the allow-lists of .gitleaks.toml on the default branch.
+  # Every branch and tag (`--all`), with the rules and the allow-lists of .gitleaks.toml on the default branch,
+  # then the lockfiles of every branch and tag with .gitleaks-lockfiles.toml (P2-SEC-b, Q788).
   # A finding on a branch fails this run, not the pull requests of other people. The log shows file, line, rule
   # and commit, never the value. The container has no network and reads the repository read-only.
   # Runs on both schedules and by hand; from another branch than main it reads with that branch's rules.
@@ -52,6 +55,16 @@ jobs:
           zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
           git --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1
           --log-opts "--full-history --text --all" /repo
+      # P2-SEC-b (Q788, Q790): the lockfiles of every branch and tag, which the step above never reads (gitleaks'
+      # default config skips every pnpm-lock.yaml). Same image and flags, the config .gitleaks-lockfiles.toml.
+      - name: Lockfile secret scan of every branch and tag (gitleaks)
+        shell: bash
+        run: >-
+          docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo
+          --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/repo
+          zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git --config /repo/.gitleaks-lockfiles.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1
+          --log-opts "--full-history --text --all" /repo
 
   audit:
     # Not on the daily schedule of the job `secrets`.
@@ -69,6 +82,23 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: pnpm audit --audit-level high
+      # The ignore list of pnpm-workspace.yaml hides an advisory everywhere. This reads the audit without the
+      # list and fails when an accepted advisory is reached by any other path than the accepted one. pnpm ends
+      # with 1 when it reports anything, hence "|| true": the check fails by itself on an output it cannot read.
+      - name: Accepted advisories are reached only as accepted
+        run: |
+          pnpm audit --json --ignore-workspace > "$RUNNER_TEMP/audit.json" || true
+          node infra/scripts/audit-accepted.mjs "$RUNNER_TEMP/audit.json"
+      # The model bench of P2-60 has its own lockfile, outside the product's audit, and its own workflow audits
+      # it only on a pull request that touches it. This reads the same lockfile every week (pnpm audit installs
+      # nothing and runs none of its code): a high or critical advisory fails here. Accepted, moderate, lint only:
+      # minimatch 10 under typescript-eslint (GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4), accepted at the root for
+      # the same reason (a major override would be forced; pnpm-workspace.yaml `overrides`). It runs also when a
+      # step above failed (only a cancelled run skips it), so a week with an open advisory of the product still
+      # audits the bench; the job fails when either does.
+      - name: Audit the lockfile of the model bench
+        if: ${{ !cancelled() }}
+        run: pnpm --dir tools/model-bench audit --audit-level=high
 
   # Reads GitHub only. It has no environment: GitHub would create a missing environment `scan` by itself,
   # without protection (release.md section 2). The image job below starts only when a release exists and

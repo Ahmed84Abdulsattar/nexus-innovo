@@ -247,10 +247,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       // docs/10: a link whose site record is retired is left out of sourceSites.
       const detail = projectDetailSchema.parse((await call('GET', `/projects/${project}`)).json());
       expect(detail.sourceSites).toEqual([]);
-      // Another project's reader: 404, and nothing of the site or the item.
-      const hidden = await call('GET', `/projects/${project}`, 'project_manager');
-      expect(hidden.statusCode).toBe(404);
-      expect(hidden.body).not.toContain(name);
+      // A reader who was never granted the project sees it too (ADR 0024), and nothing of the site or the item.
+      const other = await call('GET', `/projects/${project}`, 'project_manager');
+      expect(other.statusCode).toBe(200);
+      expect(projectDetailSchema.parse(other.json()).sourceSites).toEqual([]);
     });
 
     it('dismissing it answers with the field too, and a non-admin gets 403 without it', async () => {

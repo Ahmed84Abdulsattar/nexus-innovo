@@ -8,6 +8,7 @@ import {
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
+import { setAccessMode } from './helpers/per-project-access.js';
 
 const sample = (n: number): string =>
   `00000000-0000-4000-8000-00000000e0${String(n).padStart(2, '0')}`;
@@ -413,9 +414,15 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-01 equipment API on Post
       expect(res.statusCode).toBe(401);
     });
 
-    it('404 for a user whose scope excludes the project', async () => {
+    it('200 for a user who was never granted the project: every signed-in user sees it (ADR 0024)', async () => {
+      const asAdmin = await list(`/v1/projects/${P1}/equipment`, 'admin');
       for (const user of ['site_user', 'viewer']) {
-        expect((await get(`/v1/projects/${P1}/equipment`, user)).statusCode, user).toBe(404);
+        expect((await get(`/v1/projects/${P1}/equipment`, user)).statusCode, user).toBe(200);
+        const page = await list(`/v1/projects/${P1}/equipment`, user);
+        expect(
+          page.items.map((i) => i.id),
+          user,
+        ).toEqual(asAdmin.items.map((i) => i.id));
       }
     });
 
@@ -424,12 +431,86 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-01 equipment API on Post
       expect((await get('/v1/projects/not-a-uuid/equipment')).statusCode).toBe(404);
     });
 
-    it('200 for users whose scope includes it, each seeing only their own project', async () => {
+    it('200 for every role, and a project lists only its own equipment', async () => {
       for (const user of ['admin', 'leadership', 'project_manager']) {
         expect((await get(`/v1/projects/${P1}/equipment`, user)).statusCode, user).toBe(200);
       }
       const p2 = await list(`/v1/projects/${P2}/equipment`, 'site_user');
       expect(p2.items.map((i) => i.name)).toEqual(['Other project crane']);
+    });
+
+    // L1: null for a user limited to the asset's project. Since ADR 0024 every role sees all projects, so all get it.
+    it('siteName of a moved asset (its site is linked to another project): the name, for every role (all projects)', async () => {
+      // Crane A is in P1 and reports site 1270, which is linked to P2: an admin moved it.
+      await admin.query(
+        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method)
+         VALUES ($1, 'sample', '1270', 'auto_name')`,
+        [P2],
+      );
+      try {
+        const manager = (await list(`/v1/projects/${P1}/equipment?q=Crane%20A`, 'project_manager'))
+          .items[0];
+        expect(manager?.siteName).toBe('GHAFWOODS');
+        const all = (await list(`/v1/projects/${P1}/equipment?q=Crane%20A`, 'admin')).items[0];
+        expect(all?.siteName).toBe('GHAFWOODS');
+      } finally {
+        await admin.query(
+          `DELETE FROM core.project_source WHERE source_system = 'sample' AND external_id = '1270'`,
+        );
+      }
+    });
+
+    it('siteName of an asset whose site is linked to its own project: shown, and still shown after the unlink (all projects)', async () => {
+      await admin.query(
+        `UPDATE core.asset SET source_site_id = 'p2-site', source_site_name = 'P2 SITE'
+          WHERE name = 'Other project crane'`,
+      );
+      await admin.query(
+        `INSERT INTO core.project_source (project_id, source_system, external_id, link_method)
+         VALUES ($1, 'sample', 'p2-site', 'auto_name')`,
+        [P2],
+      );
+      try {
+        const linked = (await list(`/v1/projects/${P2}/equipment`, 'site_user')).items[0];
+        expect(linked?.siteName).toBe('P2 SITE');
+        await admin.query(
+          `UPDATE core.project_source SET unlinked_at = now() WHERE external_id = 'p2-site'`,
+        );
+        // A user limited to P2 would get null here (L1); with all projects the name stays (ADR 0024).
+        const unlinked = (await list(`/v1/projects/${P2}/equipment`, 'site_user')).items[0];
+        expect(unlinked?.siteName).toBe('P2 SITE');
+      } finally {
+        await admin.query(`DELETE FROM core.project_source WHERE external_id = 'p2-site'`);
+        await admin.query(
+          `UPDATE core.asset SET source_site_id = NULL, source_site_name = NULL
+            WHERE name = 'Other project crane'`,
+        );
+      }
+    });
+
+    it('a retired project is 404 for everyone', async () => {
+      await admin.query('UPDATE core.project SET retired_at = now() WHERE id = $1', [sample(4)]);
+      try {
+        expect((await get(`/v1/projects/${sample(4)}/equipment`)).statusCode).toBe(404);
+      } finally {
+        await admin.query('UPDATE core.project SET retired_at = NULL WHERE id = $1', [sample(4)]);
+      }
+    });
+  });
+
+  // The scope rules on PostgreSQL, with the roles limited to their projects again by data (ADR 0024).
+  describe('per-project access (the way back, ADR 0024)', () => {
+    const LIMITED = ['project_manager', 'site_user', 'viewer'];
+    const getAs = (url: string, user: string) => api.get(url, user);
+    beforeAll(() => setAccessMode(admin, 'per-project', getAs, LIMITED), 60_000);
+    afterAll(() => setAccessMode(admin, 'open', getAs, LIMITED), 60_000);
+
+    it('404 for a user whose scope excludes the project, and never an equipment name', async () => {
+      for (const user of ['site_user', 'viewer']) {
+        const res = await get(`/v1/projects/${P1}/equipment`, user);
+        expect(res.statusCode, user).toBe(404);
+        expect(res.body, user).not.toContain('Crane A');
+      }
     });
 
     it('siteName of a moved asset (its site is linked to another project): null for a scoped user, the name for all projects (L1)', async () => {
@@ -442,6 +523,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-01 equipment API on Post
       try {
         const scoped = (await list(`/v1/projects/${P1}/equipment?q=Crane%20A`, 'project_manager'))
           .items[0];
+        expect(scoped?.name).toBe('Crane A');
         expect(scoped?.siteName).toBeNull();
         const all = (await list(`/v1/projects/${P1}/equipment?q=Crane%20A`, 'admin')).items[0];
         expect(all?.siteName).toBe('GHAFWOODS');
@@ -476,15 +558,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-01 equipment API on Post
           `UPDATE core.asset SET source_site_id = NULL, source_site_name = NULL
             WHERE name = 'Other project crane'`,
         );
-      }
-    });
-
-    it('a retired project is 404 for everyone', async () => {
-      await admin.query('UPDATE core.project SET retired_at = now() WHERE id = $1', [sample(4)]);
-      try {
-        expect((await get(`/v1/projects/${sample(4)}/equipment`)).statusCode).toBe(404);
-      } finally {
-        await admin.query('UPDATE core.project SET retired_at = NULL WHERE id = $1', [sample(4)]);
       }
     });
   });

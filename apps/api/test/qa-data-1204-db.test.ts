@@ -21,6 +21,7 @@ import {
   P5,
   type HistoryFixture,
 } from './helpers/history-fixture.js';
+import { setAccessMode } from './helpers/per-project-access.js';
 
 /**
  * QA of branch data-decisions-1204 (Ahmed's answers of 2026-12-04: Q75, Q84, Q85, Q86). Adds what the branch's own
@@ -469,7 +470,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         expect(np.info).toMatchObject({ kva: 650, capacity: 1000 });
       });
 
-      it('units and labels of an out-of-scope project: 404 for a user who holds the permission', async () => {
+      it('units and labels of a project the user was never granted: shown, as to the admin (ADR 0024)', async () => {
         const other = await addDatoms('DG Set', { capacity: 5 }, P5);
         for (const url of [
           `/v1/assets/${other}`,
@@ -481,10 +482,41 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
           `/v1/assets/${otherProject}/trend?parameter=kw&range=month`,
         ]) {
           const res = await fx.get(url, 'project_manager');
-          expect(res.statusCode, url).toBe(404);
-          expect(res.body, url).not.toContain('Fuel tank capacity');
-          expect(res.body, url).not.toContain('"units"');
+          expect(res.statusCode, url).toBe(200);
+          expect(res.statusCode, url).toBe((await fx.get(url, 'admin')).statusCode);
         }
+        expect((await fx.get(`/v1/projects/${P5}/equipment`, 'project_manager')).body).toContain(
+          'Fuel tank capacity',
+        );
+      });
+
+      // The scope rule on PostgreSQL, with the roles limited to their projects again by data (ADR 0024).
+      describe('per-project access (the way back, ADR 0024)', () => {
+        const LIMITED = ['project_manager'];
+        const getAs = (url: string, user: string) => fx.get(url, user);
+        beforeAll(() => setAccessMode(fx.admin, 'per-project', getAs, LIMITED), 60_000);
+        afterAll(() => setAccessMode(fx.admin, 'open', getAs, LIMITED), 60_000);
+
+        it('units and labels of an out-of-scope project: 404 for a user who holds the permission', async () => {
+          const other = await addDatoms('DG Set', { capacity: 5 }, P5);
+          expect((await fx.get(`/v1/projects/${P5}/equipment`, 'admin')).body).toContain(
+            'Fuel tank capacity',
+          );
+          for (const url of [
+            `/v1/assets/${other}`,
+            `/v1/assets/${otherProject}`,
+            `/v1/projects/${P5}/equipment`,
+            `/v1/projects/${P5}/energy/summary`,
+            `/v1/projects/${P5}/energy/assets`,
+            `/v1/assets/${otherProject}/parameters`,
+            `/v1/assets/${otherProject}/trend?parameter=kw&range=month`,
+          ]) {
+            const res = await fx.get(url, 'project_manager');
+            expect(res.statusCode, url).toBe(404);
+            expect(res.body, url).not.toContain('Fuel tank capacity');
+            expect(res.body, url).not.toContain('"units"');
+          }
+        });
       });
     });
   },

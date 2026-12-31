@@ -14,10 +14,39 @@
       "dependsOn": ["^build"],
       "passThroughEnv": ["CI", "TEST_DATABASE_ADMIN_URL", "PG_DUMP", "NEXUS_PG_BIN"]
     },
+    "test:timing": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": ["CI"]
+    },
     "test:perf": {
       "dependsOn": ["^build"],
       "cache": false,
       "passThroughEnv": ["CI", "TEST_DATABASE_ADMIN_URL", "PERF_SCALE_20K"]
+    },
+    "perf:check": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": [
+        "CI",
+        "TEST_DATABASE_ADMIN_URL",
+        "GITHUB_SHA",
+        "PERF_COMMIT",
+        "PERF_OUT_DIR"
+      ]
+    },
+    "perf:full": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": [
+        "CI",
+        "TEST_DATABASE_ADMIN_URL",
+        "GITHUB_SHA",
+        "PERF_COMMIT",
+        "PERF_OUT_DIR",
+        "PERF_RUNS",
+        "PLAYWRIGHT_BROWSERS_PATH"
+      ]
     },
     "dev": {
       "dependsOn": ["^build"],

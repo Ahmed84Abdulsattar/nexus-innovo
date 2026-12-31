@@ -63,7 +63,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA 1215: own 422s and zod 4
   });
 
   beforeAll(async () => {
-    f = await createFixture();
+    f = await createFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
     asset = await f.addAsset({ project: P(1), name: 'QA 422' });
     await f.app.listen(0, '127.0.0.1');
     base = `http://127.0.0.1:${(f.app.getHttpServer().address() as AddressInfo).port}`;

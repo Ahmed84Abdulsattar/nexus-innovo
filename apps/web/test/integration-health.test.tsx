@@ -46,6 +46,7 @@ const emptyJob = (
   lag: null,
   rollup: null,
   warnings24h: [],
+  notShownRun: null,
 });
 
 /** Typed details of an events-sync run as the worker stores them (D21-03g, ADR 0015). */
@@ -123,6 +124,7 @@ function healthy(over: Partial<IntegrationHealth> = {}): IntegrationHealth {
   return {
     generatedAt: NOW,
     sourceSystem: 'datoms',
+    enabled: true,
     jobs: [
       emptyJob('catalogue_sync'),
       emptyJob('asset_state'),

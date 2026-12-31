@@ -12,6 +12,8 @@ coverage/
 **/.env
 .env.*
 !.env.example
+# the laptop demo's example file holds names only, no values (P2-24)
+!.env.demo.example
 *.pem
 *.pfx
 
@@ -34,6 +36,11 @@ test-results/
 .vite/
 apps/web/e2e-api/results/
 apps/web/e2e-nav/results/
+# the reports and traces of pnpm perf:check and pnpm perf:full (P2-36a)
+apps/api/test/perf/out/
+
+# the laptop demo's state file and process logs (pnpm demo:start, P2-24)
+/.demo/
 
 # stray test-run logs in the repo root
 /*.log

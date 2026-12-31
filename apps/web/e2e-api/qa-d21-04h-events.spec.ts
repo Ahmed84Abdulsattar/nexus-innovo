@@ -1,7 +1,11 @@
 import { mkdirSync } from 'node:fs';
 import process from 'node:process';
 import { expect, test, type Page } from '@playwright/test';
+import { withPerProjectAccess } from './access-mode';
 import { type Query, withDb } from './db';
+
+// These tests are about project scope: they run with per-project access, the way back of ADR 0024 (access-mode.ts).
+withPerProjectAccess();
 
 // D21-04h QA, real API (Q89, Q90; Ahmed 2026-12-07):
 // - Q90: for an asset moved from project 01 to 02, the site user (project 02 only) sees on the device card and on

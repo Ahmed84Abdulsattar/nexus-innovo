@@ -63,7 +63,12 @@ export default defineConfig({
   globalTeardown: './e2e-api/global-teardown.ts',
   // The first page load compiles the app in a cold Vite dev server, which is slow on a loaded machine.
   timeout: 180_000,
+  // One worker, always: the spec files share this run's database, and a file that tests project scope switches
+  // the whole database to per-project access for its tests (e2e-api/access-mode.ts). Two files at once would
+  // see each other's access mode and rows. setAccessMode refuses a run with more workers (`--workers` too),
+  // and apps/web/test/e2e-api-db-guard.test.ts holds this line.
   workers: 1,
+  fullyParallel: false,
   expect: { timeout: 60_000 },
   use: { baseURL: origin, trace: 'off', video: 'off' },
   webServer: dbReady

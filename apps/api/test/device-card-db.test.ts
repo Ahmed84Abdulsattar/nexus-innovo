@@ -3,6 +3,7 @@ import { deviceCardSchema, LOCATION_PARAMETER_KEYS, type DeviceCard } from '@nex
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDbApp, type DbApp } from './helpers/db-app.js';
+import { usePerProjectAccess } from './helpers/per-project-access.js';
 
 const sample = (n: number): string =>
   `00000000-0000-4000-8000-00000000e0${String(n).padStart(2, '0')}`;
@@ -177,6 +178,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('S6-02 device card API on Po
 
   beforeAll(async () => {
     testDb = await createTestDatabase({ seed: true });
+    // Per-project access, by data: the scope rules ADR 0024 keeps (helpers/per-project-access.ts).
+    await usePerProjectAccess(testDb.adminUrl);
     admin = new pg.Client({ connectionString: testDb.adminUrl });
     await admin.connect();
     await admin.query(
@@ -1041,6 +1044,10 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
 
     beforeAll(async () => {
       testDb = await createTestDatabase({ seed: true });
+      // Per-project access, by data: the scope rules ADR 0024 keeps (helpers/per-project-access.ts).
+      await usePerProjectAccess(testDb.adminUrl);
+      // Per-project access, by data: the scope rules ADR 0024 keeps (helpers/per-project-access.ts).
+      await usePerProjectAccess(testDb.adminUrl);
       admin = new pg.Client({ connectionString: testDb.adminUrl });
       await admin.connect();
       // The viewer sees P1 but may not read assets.

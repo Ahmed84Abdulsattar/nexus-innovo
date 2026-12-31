@@ -6,7 +6,8 @@ import {
   resolveDatabaseUrl,
   type DatabaseAuth,
 } from '@nexus/db';
-import { logLevelEnvSchema, type LogLevel } from '@nexus/shared';
+import { AUTODESK_ENV } from '@nexus/connectors-autodesk-forma';
+import { hideSecretValues, logLevelEnvSchema, REDACTED, type LogLevel } from '@nexus/shared';
 import { z } from 'zod';
 
 /**
@@ -40,6 +41,20 @@ const envSchema = z.object({
     blankToUndefined,
     z.coerce.number().int().min(1).max(100).default(10),
   ),
+  // P2-48b (05 section 7.2a): a building outline whose centroid is farther than this many metres from its project's
+  // boundary (or point) is not stored (too_far_from_project); a project with neither stores none (no_project_point,
+  // Q767). Whole metres, 100 to 100,000. Blank: 5000.
+  SPATIAL_MAX_SHAPE_DISTANCE_M: z.preprocess(
+    blankToUndefined,
+    z.coerce.number().int().min(100).max(100_000).default(5000),
+  ),
+  // P2-48c (Q764): the Autodesk shape reader is built only with the Autodesk source AND this set to 'true'. It stays
+  // 'false' until the spike P2-41a has confirmed the transform to WGS 84 (Q681). Strict: 'true' or 'false' (blank
+  // counts as unset = 'false'); any other value fails the boot.
+  AUTODESK_SHAPE_READER_ENABLED: z.preprocess(
+    blankToUndefined,
+    z.enum(['true', 'false']).default('false'),
+  ),
 });
 
 export interface WorkerConfig {
@@ -72,9 +87,70 @@ export interface WorkerConfig {
    * D21-03d security review L4). Ignored in prod and in fixtures mode.
    */
   eventsNonProd: boolean;
+  /**
+   * The Autodesk service account of the model source (P2-28, P2-29; Q706), from the five `AUTODESK_*` variables of
+   * docs/04, by name. `AUTODESK_CLIENT_SECRET` and `AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY` are SECRETS: they are read
+   * by name only and a logged config shows `[redacted]` for them (`readAutodeskEnv`, P2-SEC). Absent when none of
+   * the five is set: then there is no model source and `bim-source-sync` is not registered. Some but not all set
+   * fails the start-up.
+   */
+  autodesk?: { env: Readonly<Record<string, string>> };
+  /**
+   * `SPATIAL_MAX_SHAPE_DISTANCE_M` (P2-48b): the distance limit of the building shape fill, in metres. Always set by
+   * `loadWorkerConfig` (5000 unless the variable says otherwise); optional only for configs built by hand in tests.
+   */
+  spatialMaxShapeDistanceM?: number;
+  /**
+   * `AUTODESK_SHAPE_READER_ENABLED=true` (P2-48c, Q764): with the Autodesk source configured, the shape fill reads
+   * through the Autodesk shape reader. False (the default) until the spike confirms the transform; ignored with no
+   * Autodesk source. Optional only for configs built by hand in tests (absent = false).
+   */
+  autodeskShapeReaderEnabled?: boolean;
 }
 
 export class WorkerConfigError extends Error {}
+
+/** The five variables of the Autodesk service account, by name (the connector's own list, as in the API). */
+export const AUTODESK_ENV_NAMES: readonly string[] = Object.values(AUTODESK_ENV);
+
+/**
+ * The Autodesk variables (Q706): none set (blank counts as unset), no model source; all five set, the connector's
+ * environment; anything between, a start-up error that names the missing variables and never a value. Whether the
+ * values themselves are right (a PEM key, an RSA key) is checked by the connector's factory when the worker starts.
+ */
+export function readAutodeskEnv(
+  env: NodeJS.ProcessEnv,
+): { env: Readonly<Record<string, string>> } | undefined {
+  const set = AUTODESK_ENV_NAMES.filter((name) => (env[name] ?? '').trim() !== '');
+  if (set.length === 0) return undefined;
+  const missing = AUTODESK_ENV_NAMES.filter((name) => !set.includes(name));
+  if (missing.length > 0) {
+    throw new WorkerConfigError(
+      `Invalid environment:\n  ${missing.join(', ')}: not set. The Autodesk service account needs all of ${AUTODESK_ENV_NAMES.join(', ')}, or none of them (then the model source sync does not run)`,
+    );
+  }
+  return { env: redactedAutodeskEnv(env) };
+}
+
+/** The two Autodesk variables that are secrets (P2-SEC): the APS application's secret and the private key. */
+export const AUTODESK_SECRET_ENV_NAMES: readonly string[] = [
+  AUTODESK_ENV.clientSecret,
+  AUTODESK_ENV.privateKey,
+];
+
+/** What a logged config shows in place of a secret (the shared redactor's word). */
+export { REDACTED };
+
+/**
+ * The five variables, readable by name (`env.AUTODESK_CLIENT_SECRET`, as the connector's factory reads them), but a
+ * logged config never prints the two secrets (P2-SEC, Q795; like the private fields of `AutodeskSignInClient`):
+ * `hideSecretValues` of `@nexus/shared`, the same redactor the API uses for its `config.autodesk.env`.
+ */
+function redactedAutodeskEnv(env: NodeJS.ProcessEnv): Readonly<Record<string, string>> {
+  const values: Record<string, string> = {};
+  for (const name of AUTODESK_ENV_NAMES) values[name] = env[name]!;
+  return hideSecretValues<string>(values, AUTODESK_SECRET_ENV_NAMES);
+}
 
 export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
   const parsed = envSchema.safeParse(env);
@@ -109,6 +185,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
       throw new WorkerConfigError(`Invalid environment:\n  ${error.message}`);
     throw error;
   }
+  const autodesk = readAutodeskEnv(env);
   // Fixtures must never be written as current data in prod (L4): prod only runs against the real DATOMS API.
   if (parsed.data.APP_ENV === 'prod' && env['DATOMS_LIVE'] !== 'true') {
     throw new WorkerConfigError(
@@ -119,6 +196,8 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
     maxShareCeiling: ceiling,
     monthlyCreditAllowance: parsed.data.DATOMS_MONTHLY_CREDIT_ALLOWANCE,
     eventsNonProd: parsed.data.DATOMS_EVENTS_NONPROD === 'true',
+    spatialMaxShapeDistanceM: parsed.data.SPATIAL_MAX_SHAPE_DISTANCE_M,
+    autodeskShapeReaderEnabled: parsed.data.AUTODESK_SHAPE_READER_ENABLED === 'true',
     appEnv: parsed.data.APP_ENV,
     logLevel: parsed.data.LOG_LEVEL,
     database: {
@@ -127,6 +206,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
       poolMax: parsed.data.DATABASE_POOL_MAX,
       fellBack: database.fellBack,
     },
+    ...(autodesk ? { autodesk } : {}),
   };
 }
 

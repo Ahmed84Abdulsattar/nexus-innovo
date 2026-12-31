@@ -60,7 +60,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     const pair = (e: StoredEvent | undefined) => ({ eventId: e?.id, occurredAt: e?.occurredAt });
 
     beforeAll(async () => {
-      f = await createEventsFixture();
+      f = await createEventsFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
       const now = f.now.getTime();
       const ago = (ms: number) => new Date(now - ms);
       const T = ago(3 * DAY);

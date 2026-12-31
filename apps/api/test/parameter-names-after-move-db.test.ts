@@ -73,7 +73,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('parameter names after a mov
     ).statusCode;
 
   beforeAll(async () => {
-    fx = await createHistoryFixture();
+    fx = await createHistoryFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
     await fx.admin.query(
       `INSERT INTO telemetry.parameter (source_system, source_type_name, key)
        SELECT 'sample', 'DGX', k FROM unnest($1::text[]) k`,

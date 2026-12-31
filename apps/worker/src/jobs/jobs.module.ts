@@ -1,4 +1,8 @@
 import { Logger, Module } from '@nestjs/common';
+import {
+  createAutodeskShapeReader,
+  type AutodeskFormaConnector,
+} from '@nexus/connectors-autodesk-forma';
 import { createDatomsConnector, datomsMode } from '@nexus/connectors-datoms';
 import type { Database } from '@nexus/db';
 import { SYNC_WARNING_METRIC } from '@nexus/shared';
@@ -9,15 +13,50 @@ import { LoggingMetrics, Metrics } from '../observability/metrics.js';
 import { SchedulerService } from '../scheduler/scheduler.service.js';
 import { DatomsAuthGate } from './datoms-auth-gate.js';
 import { AssetStateJob } from './asset-state.job.js';
+import {
+  AUTODESK_CONNECTOR,
+  autodeskModelSource,
+  createWorkerAutodeskConnector,
+} from './bim-source-sync/autodesk-model-source.js';
+import { createBimSourceSyncSteps } from './bim-source-sync/bim-source-sync-steps.factory.js';
+import { BimSourceSyncJob } from './bim-source-sync/bim-source-sync.job.js';
+import {
+  BIM_SOURCE_SYNC_STEPS,
+  MODEL_SOURCE,
+  type BimSourceSyncSteps,
+  type ModelSource,
+} from './bim-source-sync/bim-source-steps.js';
 import { CatalogueSyncJob, SOURCE_CONNECTOR, SOURCE_MODE } from './catalogue-sync.job.js';
 import { EventsSyncJob } from './events-sync.job.js';
 import { LivePollJob } from './live-poll.job.js';
 import { MaintenanceJob } from './maintenance.job.js';
+import { ModuleFreshnessStep } from './module-freshness.step.js';
 import { RollupJob } from './rollup.job.js';
 import { WorkerConnector } from './worker-connector.js';
 
 /** Messages from the DATOMS client go to the Nest logger (endpoint, status, credits; never the token). */
 const connectorLogger = new Logger('DatomsClient');
+
+/**
+ * The production steps of `bim-source-sync` (createBimSourceSyncSteps), or none with no Autodesk source. P2-48c
+ * (Q764): the shape fill gets the Autodesk shape reader ONLY when the source is configured AND
+ * `AUTODESK_SHAPE_READER_ENABLED=true`. The setting stays false until the spike P2-41a has confirmed the transform to
+ * WGS 84 (`shape-transform.ts` of the connector, Q681); with it false the list is the one of P2-INTEG-W.
+ */
+export function workerBimSourceSyncSteps(
+  connector: AutodeskFormaConnector | null,
+  config: WorkerConfig,
+): BimSourceSyncSteps | null {
+  if (!connector) return null;
+  return createBimSourceSyncSteps(connector, {
+    ...(config.autodeskShapeReaderEnabled === true
+      ? { shapeReader: createAutodeskShapeReader(connector) }
+      : {}),
+    ...(config.spatialMaxShapeDistanceM !== undefined
+      ? { shape: { maxDistanceM: config.spatialMaxShapeDistanceM } }
+      : {}),
+  });
+}
 
 @Module({
   providers: [
@@ -81,12 +120,36 @@ const connectorLogger = new Logger('DatomsClient');
           },
         ),
     },
+    ModuleFreshnessStep,
     CatalogueSyncJob,
     LivePollJob,
     AssetStateJob,
     MaintenanceJob,
     RollupJob,
     EventsSyncJob,
+    // P2-28: the model source catalogue sync (Q706). The Autodesk connector is built only when the five AUTODESK_*
+    // variables are set (config/env.ts; some but not all refuses the start-up). With none: no connector, no model
+    // source, no steps, and the job is not registered, so nothing calls outside.
+    {
+      provide: AUTODESK_CONNECTOR,
+      inject: [WORKER_CONFIG],
+      useFactory: (config: WorkerConfig): AutodeskFormaConnector | null =>
+        createWorkerAutodeskConnector(config.autodesk),
+    },
+    {
+      provide: MODEL_SOURCE,
+      inject: [AUTODESK_CONNECTOR],
+      useFactory: (connector: AutodeskFormaConnector | null): ModelSource | null =>
+        connector ? autodeskModelSource(connector) : null,
+    },
+    // The production steps in the order of one run (workerBimSourceSyncSteps). The shape fill only with
+    // AUTODESK_SHAPE_READER_ENABLED=true (Q764); no room reader exists yet (Q506), so no zones step.
+    {
+      provide: BIM_SOURCE_SYNC_STEPS,
+      inject: [AUTODESK_CONNECTOR, WORKER_CONFIG],
+      useFactory: workerBimSourceSyncSteps,
+    },
+    BimSourceSyncJob,
   ],
   exports: [
     CatalogueSyncJob,
@@ -95,6 +158,7 @@ const connectorLogger = new Logger('DatomsClient');
     MaintenanceJob,
     RollupJob,
     EventsSyncJob,
+    BimSourceSyncJob,
     SchedulerService,
   ],
 })

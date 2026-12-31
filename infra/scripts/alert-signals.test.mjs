@@ -114,7 +114,29 @@ test('the api gets more time to stop than its longest request needs (Q291)', () 
       .replaceAll('_', ''),
   );
   assert.ok(exportMs >= 1000, 'EXPORT_DEADLINE_MS not found');
+  // A statement of the read that runs when SIGTERM comes may take the rest of the read deadline.
   assert.ok(grace >= exportMs / 1000 + 10, `grace ${grace} s for an export of ${exportMs} ms`);
+  // On SIGTERM every running export is cut within EXPORT_SHUTDOWN_CUT_MS (export-send-limit.ts); then the
+  // response, the HTTP server, the database pool and the LISTEN connection close. At least 10 s for those.
+  const cutMs = Number(
+    /export const EXPORT_SHUTDOWN_CUT_MS = ([\d_]+);/
+      .exec(read('apps/api/src/modules/explorer/export-send-limit.ts'))?.[1]
+      .replaceAll('_', ''),
+  );
+  assert.ok(cutMs >= 1000, 'EXPORT_SHUTDOWN_CUT_MS not found');
+  assert.ok(cutMs / 1000 + 10 <= grace, `grace ${grace} s for a shutdown cut of ${cutMs} ms`);
+  assert.ok(cutMs / 1000 + 10 <= 600, `a shutdown cut of ${cutMs} ms`);
+  // The real worst case, one after the other: the last export ends at the later of its shutdown cut and its read
+  // deadline (a statement that was running at SIGTERM), then the last telemetry is sent (TELEMETRY_STOP_MS in
+  // request-timing.service.ts), and 5 s are left for the server, the pool and the LISTEN connection to close.
+  const telemetryMs = Number(
+    /(?:export )?const TELEMETRY_STOP_MS = ([\d_]+);/
+      .exec(read('apps/api/src/common/observability/request-timing.service.ts'))?.[1]
+      .replaceAll('_', ''),
+  );
+  assert.ok(telemetryMs >= 1000, 'TELEMETRY_STOP_MS not found');
+  const worstS = Math.max(cutMs, exportMs) / 1000 + telemetryMs / 1000 + 5;
+  assert.ok(worstS <= grace, `grace ${grace} s for a worst case of ${worstS} s`);
   // Container Apps allows 600 s at most.
   assert.ok(grace <= 600);
 });

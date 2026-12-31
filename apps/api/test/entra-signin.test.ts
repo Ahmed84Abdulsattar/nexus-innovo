@@ -403,10 +403,22 @@ describe('group overage (ADR 0008): refused, logged, never resolved through Micr
     }
   });
 
-  it('a token with no groups at all signs in with no role: 200 on /me routes, 403 on permissions', async () => {
+  it('a token with no groups at all signs in as a viewer (ADR 0024): reads, but no admin route', async () => {
     const token = await t.token({ claims: { oid: 'aaaaaaaa-0000-4000-8000-0000000000f3' } });
     expect((await t.get(ROUTE, token)).statusCode).toBe(200);
-    expect((await t.get('/v1/test-auth/asset', token)).statusCode).toBe(403);
+    expect((await t.get('/v1/test-auth/asset', token)).statusCode).toBe(200);
+    expect((await t.get('/v1/test-auth/admin', token)).statusCode).toBe(403);
+  });
+
+  it('without the default role, a token with no groups has no role: 200 on /me routes, 403 on permissions', async () => {
+    t.directory.setDefaultRole(null);
+    try {
+      const token = await t.token({ claims: { oid: 'aaaaaaaa-0000-4000-8000-0000000000f4' } });
+      expect((await t.get(ROUTE, token)).statusCode).toBe(200);
+      expect((await t.get('/v1/test-auth/asset', token)).statusCode).toBe(403);
+    } finally {
+      t.directory.useOpenVisibility();
+    }
   });
 });
 

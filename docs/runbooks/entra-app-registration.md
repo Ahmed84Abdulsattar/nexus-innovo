@@ -77,6 +77,7 @@ Keep the number of Nexus groups small. A token lists at most 200 groups; beyond 
    - Under **Access**, choose **Group ID**.
    - Save.
 6. **Token configuration**, **Add optional claim**, token type **Access**: tick `email`. (Optional. Without it Nexus shows the sign-in name instead of the email address. If the screen offers to turn on the Microsoft Graph `email` permission, say no.) Q38 asks whether `sid` can be added as well; tick `sid` if it is offered.
+   - **Also tick `acct`** (P2-SEC, Q781): it is `0` for a member and `1` for a guest, and the API refuses a guest with 403. Without it the API cannot tell a guest from an external member of a group company and refuses nobody (assignment required stays the gate). After adding it, check that a member's token carries `acct` = 0 and still signs in.
 7. **Certificates & secrets**: leave empty. **Authentication**: no platform. **API permissions**: remove `User.Read` if it was added by default; the API needs no permission.
 8. **Enterprise applications**, open `nexus-api` (the enterprise application with the same name is created with the registration):
    1. **Properties**: **Assignment required?** = **Yes**. **Visible to users?** = **No**. Save.
@@ -190,6 +191,8 @@ Every other mapping (`Nexus-Viewers` to `viewer`, and later groups) is made by a
 
 ## 7. Check the setup (IT and the Nexus team together)
 
+**Run `pnpm keys:check entra` first**, with the values of section 6 in your git-ignored `.env` (`runbook.md` section 12b): the ids, the audience and the tenant's discovery document and key set, with no sign-in. Then the steps below.
+
 Do this on dev first, and again on prod. It needs a deployed environment and the web sign-in of S0-08. **Steps 1 to 3 are a gate: until all three pass, no real user is added to a Nexus group of that environment.** Use test accounts or the people doing the check.
 
 1. A member of `Nexus-Admins` signs in at `<web-origin>`. They see their name and the Admin menu.
@@ -219,7 +222,8 @@ Do this on dev first, and again on prod. It needs a deployed environment and the
 | 401, and `aud` is neither value 2 nor value 3 | The web app asks for another scope | `…_ENTRA_API_SCOPE` must be value 3 plus `/access_as_user` |
 | 403 "Token was not issued to the Nexus web app." | `ENTRA_WEB_CLIENT_ID` of the api is not value 4, or the dev web app talks to the prod API | Correct the setting |
 | 403 "Token carries a group overage marker instead of groups." | The groups claim is not "Groups assigned to the application", or far too many groups are assigned | Section 3, step 5. The API log has a line "Group overage in token of user …" |
-| The user signs in and sees "No access" everywhere | Their group has no mapping in Nexus, or the group is not assigned to `nexus-api` | Admin, Users, Group mappings; section 3, step 8 |
+| 403 "Guest accounts cannot sign in to Nexus." (code `guest_account_refused`) | The account is a guest of the tenant (`acct` = 1); Nexus is for Innovo employees only | Nothing to fix for a real guest. If the person is an employee, their account must be a member (`userType` Member), not a guest (Q781) |
+| The user signs in and sees "No access" everywhere | Not the groups: with **Assignment required** on, a person outside the assigned groups is stopped by Entra before Nexus (AADSTS50105, section 5). A user who can sign in but whose groups have no mapping gets the default role, viewer (ADR 0024, migration 0027), and sees the map. So the likely causes are: an admin turned the user off, or no role has `access.role.is_default` (migration 0027 sets it on viewer) | Admin, Users: turn the user on. A missing default role needs a new migration; the admin screens cannot set it |
 | AADSTS50011, redirect URI mismatch | The address in the browser is not in the list of section 4, step 3 | Add it exactly |
 | AADSTS65001, consent required | Admin consent was not granted | Section 4, step 6.3 |
 | AADSTS9002326, cross-origin token redemption | The redirect URI was added as "Web" | Move it to "Single-page application" |

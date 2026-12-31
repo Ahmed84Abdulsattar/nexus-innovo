@@ -28,6 +28,7 @@ import {
   ADMIN_INTEGRATIONS_REPOSITORY,
   PostgresAdminIntegrationsRepository,
 } from '../src/modules/admin-integrations/admin-integrations.repository.js';
+import { usePerProjectAccess } from './helpers/per-project-access.js';
 
 /**
  * D21-06g: the API side of DATOMS List Sites (docs/sprints/D21-06-sites.md section 3, docs/10). The rows the worker
@@ -150,6 +151,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
 
   beforeAll(async () => {
     testDb = await createTestDatabase({ seed: true });
+    // Per-project access, by data: the scope rules ADR 0024 keeps (helpers/per-project-access.ts).
+    await usePerProjectAccess(testDb.adminUrl);
     admin = new pg.Client({ connectionString: testDb.adminUrl });
     await admin.connect();
     // The API's own database role, so the owner trigger of core.project runs its API branch (migration 0020).
@@ -962,7 +965,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('D21-06g sites API on Postgr
 
     it('siteCalls counts the sites.list rows the worker recorded, per window, and bulkCalls leaves them out', async () => {
       const w = Object.fromEntries(
-        (await healthOf('admin')).budget.windows.map((x) => [x.window, x]),
+        (await healthOf('admin')).budget!.windows.map((x) => [x.window, x]),
       );
       expect(w['1h']).toMatchObject({
         calls: 5,

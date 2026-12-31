@@ -1,5 +1,12 @@
 {
   "extends": "../../packages/config/tsconfig/nest.json",
   "compilerOptions": { "noEmit": true },
-  "include": ["src", "test", "vitest.config.ts", "vitest.perf.config.ts"]
+  "include": [
+    "src",
+    "test",
+    "vitest.config.ts",
+    "vitest.perf.config.ts",
+    "vitest.perf-check.config.ts",
+    "vitest.perf-full.config.ts"
+  ]
 }

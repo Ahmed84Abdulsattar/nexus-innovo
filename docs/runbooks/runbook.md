@@ -31,7 +31,7 @@ flowchart LR
 - **Access.** Every API endpoint has a permission check, and every project read is scoped (`withProjectScope`). An out-of-scope project answers 404 (`docs/08`).
 - **Cloud plan (Azure UAE North) [waiting for Azure]:** Container Apps (api, worker), Static Web Apps (web), Flexible Server for PostgreSQL 16, Web PubSub, Key Vault, Application Insights, Container Registry. All defined in Bicep under `infra/`, deployed by GitHub Actions with OIDC (`docs/03` §6, `docs/04`).
 
-**Built today:** the portfolio map, the project page, the equipment table, the device card, the energy page, the data explorer with CSV export, Notifications (DATOMS events, with the bell), "Report a data issue" with the recipients' list, and the admin screens for users, projects, linking and integration health. Open screens ask the API again every 60 s (ADR 0017); the device card and the equipment table do not yet. The worker has six jobs (section 4).
+**Built today:** the portfolio map, the project page, the equipment table, the device card, the energy page, the data explorer with CSV export, Notifications (DATOMS events, with the bell), "Report a data issue" with the recipients' list, and the admin screens for users, projects, linking and integration health. Open screens ask the API again every 60 s (ADR 0017), the device card and the equipment table too (S4-06b). The worker has seven jobs (section 4); the seventh, for Autodesk, runs only when the five `AUTODESK_*` variables are set, and `core.source_system.enabled` of `autodesk_forma` is its kill switch (Q717).
 
 **Not built yet:**
 
@@ -109,6 +109,7 @@ Open `http://localhost:5173`, open the user menu and choose **Sign in as Admin**
   - The key is `DATOMS_TOKEN` in your git-ignored local `.env`. It is never in code, docs, fixtures, logs, prompts or commits.
   - **Outside prod, a live run needs `poll.subset_external_ids` to be a list.** The dev seed sets it. Otherwise each tick fails closed and reads nothing.
   - The ceiling is 0.1, so a local worker can never use more than a tenth of the organisation's quota.
+  - To check a key, **run `pnpm keys:check datoms` first** (section 12b): one call per permission, no fixture.
   - Prefer the CLI for one-off checks. It makes one call per command:
     `DATOMS_LIVE=true pnpm --filter @nexus/datoms-client live -- --env-file <path-to-.env> list | latest <id> | bulk <id>...`
     Fleet mode needs `--fleet`. The CLI is the only code allowed to call `data/latest`.
@@ -132,8 +133,9 @@ All jobs run in `apps/worker`, **on the leader only**, and never overlap themsel
 | `asset_state` | Every `poll.asset_list_interval_seconds` (**60 s**), and an early run after each catalogue sync | Walks the Asset List again. Writes status and position **on change only**. A new status label creates a `status_value` to-do | Yes, Asset List |
 | `live_poll` | Every `poll.interval_seconds` (**60 s**), times the budget slow-down; per asset type if `asset_type.poll_interval_seconds` is set (ADR 0006) | Bulk endpoint: fleet mode when every asset is due, else id mode (or the subset). Writes `telemetry.packet` and `latest_packet` only for newer `data.time`. Unknown ids request an early catalogue sync | Yes, bulk credits |
 | `rollup` | On start (catch-up), then every poll interval | SQL rollups once per **closed** 5-minute bucket (ADR 0007), then the hour, then the Dubai day. Re-runs closed buckets that got late packets. Catches up over several ticks after an outage. An idle tick writes no row | No |
-| `maintenance` | On start, then daily at 02:00 Dubai | Creates partitions ahead (daily 7 days, monthly 2 months). Drops partitions past retention (clamped to safe minimums). Prunes `sync_run`. Warns when tomorrow's partition is missing | No |
+| `maintenance` | On start, then daily at 02:00 Dubai | Creates partitions ahead (daily 7 days, monthly 2 months). Drops partitions past retention (clamped to safe minimums). Prunes `sync_run`. Then `ANALYZE` of the partitioned parents `events.event` and `events.event_read` (step `analyze`, Q734, migration 0039). Warns when tomorrow's partition is missing | No |
 | `events_sync` (D21-03f) | Every `events.poll_interval_seconds` (60 s) for the recent window, plus an hourly 24 h sweep (ADR 0015) | Reads DATOMS Customer Events into `events.event`, as reported. A live worker outside prod reads them only with `DATOMS_EVENTS_NONPROD=true` | Yes, events quota |
+| `bim_source_sync` (P2-28) | Only when the five `AUTODESK_*` variables are set. On start, then every `bim.source_poll_minutes` (15, migration 0032) | Reads the versions of the tracked model files from Autodesk (`apps/worker/src/jobs/bim-source-sync/bim-source-sync.job.ts`). Isolated: it never delays the DATOMS poll | No. It calls Autodesk |
 
 - Retention defaults: raw packets 90 days, 5-minute rollups 60 days, hourly 5 years, daily forever, audit log and events 730 days, `sync_run` 90 days (`docs/02` N-10, `docs/06` §4). **Q15 must be answered before prod day 90**, when the first raw partition is dropped for good.
 - A status change reaches the database within about 60 s (the `asset_state` cadence). A value reaches it within about one poll interval.
@@ -272,7 +274,7 @@ Users keep seeing the last values with their times while this is going on.
   2. **Is DATOMS up?** Look at `api_call` (5xx, timeouts, `http_status` 0). If DATOMS is down, the screens keep the last values with their times. Nothing to fix in Nexus. Tell users if it lasts.
   3. **Are only some assets stale?** That is usually the device or DATOMS. Some assets have been "frozen" since September or October 2026 (Q49). Nexus shows them as old and never hides them. Report new ones to DATOMS with the asset ids.
   4. **Is the poll being skipped?** Look for `skipped` runs (budget, see 7.2), `slow_poll`, or failures.
-  5. A status change shows within about 60 s (the `asset_state` job). Values follow the 60 s poll. Open screens ask the API again every 60 s (ADR 0017), so a change shows within about two minutes. The device card and the equipment table do not refresh by themselves yet (S4-06b): users must reload those.
+  5. A status change shows within about 60 s (the `asset_state` job). Values follow the 60 s poll. Open screens ask the API again every 60 s (ADR 0017), so a change shows within about two minutes. The device card and the equipment table refresh the same way (S4-06b).
 
 **After an outage there is no history backfill** (ADR 0010; S3-04 is on hold). The gap stays a gap in charts, and coverage shows it. That is correct.
 
@@ -349,7 +351,7 @@ ArcGIS has its own runbook: `docs/runbooks/arcgis-key.md` §5 and §6. For DATOM
    - The templates derive the server name (`psql-nexus-<env>`). S8-02 decides how they adopt the restored server: a template parameter for the server name, or a redeploy that moves the name back. Until then a redeploy still points the migrate job's `DATABASE_ADMIN_URL` at the old server.
 2. Check the marker: `SELECT environment FROM public.nexus_environment;` must say `prod` for a prod restore. A restore carries the marker, so a copy of prod stays prod, and the dev seeds refuse it.
 3. Check the roles and the logins of the API and worker principals (members of `nexus_api` and `nexus_worker` only). Both apps refuse to boot otherwise.
-4. Point `DATABASE_URL` and `WORKER_DATABASE_URL` (and the migration step's `DATABASE_ADMIN_URL`) at the new server. They are plain settings written by the template (no password: the apps sign in with Entra, `database-entra-auth.md`), so this is the template adopting the restored server (item 1). The roles of the identities and their memberships come with the backup; the Entra administrators of the new server come from the template. Check with `PGFQDN=<new server fqdn> bash /mnt/ops/db-entra-principals.sh <env> check` from the ops container. Restart the worker first, then the API.
+4. Point `DATABASE_URL` and `WORKER_DATABASE_URL` (and the migration step's `DATABASE_ADMIN_URL`) at the new server. They are plain settings written by the template (no password: the apps sign in with Entra, `database-entra-auth.md`), so this is the template adopting the restored server (item 1). The roles of the identities and their memberships come with the backup; the Entra administrators of the new server come from the template. Check with `PGFQDN=<new server fqdn> API_OBJECT_ID=<id> WORKER_OBJECT_ID=<id> bash /mnt/ops/db-entra-principals.sh <env> check` from the ops container. Restart the worker first, then the API.
 5. Check:
    - the worker takes the leader lock;
    - `maintenance` creates any missing partitions;
@@ -376,7 +378,7 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
 
 ## 8. Deploy (high level) [waiting for Azure and Entra]
 
-**Today** the Bicep templates exist (`infra/`, S0-02; how to deploy them: `docs/runbooks/azure-environment.md`) but have never been deployed. The Dockerfiles and the release workflows exist since 2026-12-17 and have never run. **How to release, the first deploy and the way back: `docs/runbooks/release.md`.** `.github/workflows/ci.yml` runs lint, format, typecheck, tests, `db:check`, build and an OpenAPI drift check. The team works on **local git only** (handover, section 3), so the checks run on the merging machine.
+**Today** the Bicep templates exist (`infra/`, S0-02; how to deploy them: `docs/runbooks/azure-environment.md`) but have never been deployed. The Dockerfiles and the release workflows exist since 2026-12-17 and have never run. **How to release, the first deploy and the way back: `docs/runbooks/release.md`.** `.github/workflows/ci.yml` runs lint, format, typecheck, tests, `db:check`, build and an OpenAPI drift check. Branches are pushed to GitHub and opened as pull requests, and `ci.yml` and `e2e.yml` run on each (handover, section 3).
 
 **Planned** (`docs/03` §6, `docs/04`, `docs/12` §6, backlog S0-02, S0-03, S0-07, S7-05):
 
@@ -392,7 +394,7 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
    - App registrations `nexus-api` (scope `access_as_user`, groups claim = "groups assigned to the application") and `nexus-web` (SPA, PKCE).
    - The Nexus security groups, assigned to the enterprise apps, with assignment required.
    - Needs Q16, Q17 and Q24.
-3. **CI (S0-03).** On every PR: the checks above, plus `pnpm audit --prod`.
+3. **CI (S0-03).** On every PR: the checks above, plus `pnpm audit --audit-level high`.
 4. **Deploy dev (S0-03, S0-07).** `deploy-dev.yml`, started by hand. It gets the trigger on merge to `main` only after three releases to dev by hand went well, one after the other (Q290, decided 2026-12-22; count them in the release log of `release.md`):
    1. Build the images (`pnpm --filter @nexus/api build` and the worker build). The API build fails if `dist/dev` exists.
    2. Push the images to the registry.
@@ -438,7 +440,7 @@ Every admin change is in the audit log (`GET /v1/admin/audit`, admin only; there
   - `event=audit.write_failed` (a failed audit write, for example a missing partition);
   - `nexus.linking.settings_invalid`.
 - **Application Insights [waiting for Azure].** Built (Q292): when `APPLICATIONINSIGHTS_CONNECTION_STRING` is set, the API sends one request record per call (method, route template, status, time, correlation id) with `@azure/monitor-opentelemetry`; without it nothing is loaded. Never seen against a real resource yet. The API also writes `nexus.api.requests` (count, 5xx count, p50, p95, p99, maximum) once a minute, and the worker writes `nexus.worker.heartbeat` once a minute with its leader state. DATOMS calls are not traced. The alert rules of S8-02 read the console lines in Log Analytics and the platform metrics. They are written, not deployed, and **off in every environment until the pilot** (Q294): `docs/runbooks/alerts.md` (meaning of each alert, how to switch them on, and the missing signals). They cover:
-  - sync stopped (no `ok` or `partial` live poll for 5 min);
+  - sync stopped (no `ok` or `partial` live poll for 10 min, `syncStoppedMinutes` in `infra/modules/alerts.bicep`);
   - error spike;
   - slow responses;
   - `partition_missing`;
@@ -485,11 +487,11 @@ A new DATOMS category, for example "Elevator", **appears by itself**. No code ch
 **Who:** the backend owner, with the person who holds the DATOMS account.
 
 1. Ask DATOMS for the new key with **all four permissions**: assets read, `bulk_latest_telemetry_read`, sites read, `events_read` (Q77). Ask for an IP restriction to Nexus's outbound addresses if Innovo wants one.
-2. **Before** you install it, check it once from an approved machine with the CLI (`list`, then `bulk <one id>`). Do not record fixtures with it unless that was asked for.
+2. **Before** you install it, check it once from an approved machine: **run `pnpm keys:check datoms` first** (section 12b; four calls, one per permission, no fixture). For more detail, the CLI (`list`, then `bulk <one id>`). Do not record fixtures with it unless that was asked for.
 3. **[waiting for Azure]** Add it as a new version of the Key Vault secret `datoms-token` of the environment (prod only for now; secret list in `azure-environment.md` section 5) from the ops container: `docs/runbooks/azure-environment.md` section 4.1 steps 3 to 6: open the ops container (it signs in as the `ops` managed identity, the only identity that may write these secrets), write the value, delete the container in the same Cloud Shell session. Key Vault has no public endpoint, so the portal and a laptop cannot reach its secrets. **Never enable public network access on Key Vault or PostgreSQL to work around this.** Then restart the **worker** (a new revision). The API does not read it, and only the worker's identity may read the secret.
-4. Check the health page:
-   - `catalogue_sync`, `asset_state` and `live_poll` are `ok`;
-   - `api_call` shows 200s;
+4. Check the health page (`/admin/integrations`):
+   - the cards "Catalogue sync", "Asset state" and "Live poll" show a last run of `ok` or `partial` (after a new key, `partial` with `creation_capped` or `unknown_ids` is expected for the first runs, section 6);
+   - the budget panel counts calls, with errors and 429s at or near 0, and the share `budget.max_share` (1 in prod);
    - no `events_forbidden` or `sites_forbidden`.
 5. Ask DATOMS to revoke the old key. Write the rotation date (never the key) in the team log.
 6. **Locally:** the key is `DATOMS_TOKEN` in your git-ignored `.env`. Edit it yourself, never through an agent.
@@ -499,6 +501,39 @@ A new DATOMS category, for example "Elevator", **appears by itself**. No code ch
 - Since the 21 Oct 2026 reference, the **request limits and the events quota are per API key and organisation**. A dev worker or a CLI run on the **prod key** therefore spends prod's request limits, whatever its credit share.
 - Bulk **credits** are organisation-wide anyway, so `budget.max_share` and the 0.1 ceiling still matter.
 - **Ask DATOMS for a separate non-prod key** (Q77). Until there is one, keep dev on fixtures, and keep CLI runs on the prod key to a minimum.
+
+## 12a. Rotate the Autodesk keys
+
+The five `AUTODESK_*` values (`docs/04`, `docs/07b` section 8.2) are read once, when a process starts.
+
+**Run `pnpm keys:check autodesk` first**, on a laptop with the new values in your `.env` (section 12b). Go on only when it has no `FAIL`.
+
+1. **Azure is not wired yet:** no Key Vault item holds an `AUTODESK_*` value (P2-47, Q773). When it is, follow `docs/runbooks/activation-when-keys-arrive.md` section 1.8. Locally, change the value in your `.env`. Never write the value in a ticket, a chat or a log.
+2. **Restart the API and the worker.** Until then both keep the old key and the tokens made with it. Model access (`POST /v1/projects/{id}/models/{id}/access`) keeps answering 200 with the token it holds until that token is too old to hand out (at most about 45 minutes), and then answers 503 `model_host_unavailable`, because the next token is asked for with the old key. So it looks fine at first and fails later: that is why the restart is needed.
+3. Open a model in Nexus, then remove the old key at Autodesk.
+
+**The spike P2-41a, the day the keys arrive:** the commands, in order, are in `tools/model-bench/README.md`, section "Day one with the APS keys: the spike" (P2-41a-PREP). They read with the same application pair (`AUTODESK_CLIENT_ID`, `AUTODESK_CLIENT_SECRET`) and write nothing at Autodesk.
+
+## 12b. Check a key the minute it lands (`pnpm keys:check`)
+
+**Who:** whoever holds the key (Ahmed), on the laptop, before anything is started or installed (P2-KEYS-CHECK, Q775, Q810). The command and every check are in `docs/04` ("Checking the keys").
+
+1. Put the value into **your own** git-ignored root `.env` yourself, never through an agent. Write names only anywhere else.
+2. Run the check of that key. It prints one `PASS`, `FAIL` or `SKIP` line per check, names what is missing or wrong, and never prints a value. Exit 0: nothing failed; 1: a check failed; 2: misuse.
+3. Go on with the rest of the key's steps only when it has no `FAIL`.
+
+| The key that landed | Run first | Then |
+|---|---|---|
+| The APS application and its service account | **Run `pnpm keys:check autodesk` first.** At most 24 requests, token exchanges and GETs only. Before Forma access (Q357) the projects are 0 and the manifest is `SKIP`: expected. With `AUTODESK_OSS_BUCKETS` set it also counts the objects of those buckets (Q815) | Section 12a; `docs/runbooks/activation-when-keys-arrive.md` section 1 |
+| The DATOMS key (non-prod or contract) | **Run `pnpm keys:check datoms` first.** It asks you to type `DATOMS` (or give `--yes`), then sends four calls, one per permission of Q77. It cannot tell the non-prod key from the contract key outside `APP_ENV=prod` (Q811): a contract key on a laptop needs Ahmed's go (Q359), and its calls spend prod's per-key limits. Never run it in a loop | Section 12; `docs/runbooks/activation-when-keys-arrive.md` section 2 |
+| The ArcGIS browser key | **Run `pnpm keys:check arcgis` first.** One style read of the 2D basemap, with the Referer of the local web app (`http://localhost:5173`) or of the first `CORS_ALLOWED_ORIGINS` origin. A FAIL with code 403 usually means the referrer list or the Basemaps privilege | `docs/runbooks/arcgis-key.md` |
+| The Entra app registrations (tenant id, the two client ids, the audience) | **Run `pnpm keys:check entra` first.** The API's rules for the ids, then the tenant's discovery document and key set. No sign-in: whether the registrations exist shows only at the first sign-in | `docs/runbooks/entra-app-registration.md`; `docs/runbooks/activation-when-keys-arrive.md` section 7.5 |
+
+`pnpm keys:check` (or `all`) runs the four. A source with none of its variables set is `SKIP` there, so it can be run at any time.
+
+**In Git Bash (mintty) the `DATOMS` prompt cannot read what you type** (mintty is not a terminal to node, so the check answers no and sends nothing): run it from PowerShell or Windows Terminal, or give `--yes`.
+
+**Go back:** nothing to undo. The check writes nothing (no fixture, no database row, no file) and starts nothing at the source.
 
 ## 13. Add a new data source (later phase)
 
@@ -538,7 +573,7 @@ Phase 1 reads only DATOMS (`docs/13`). A new source is a new package `packages/c
 - [ ] The `X-Forwarded-For` audit check passes (Q46).
 - [ ] The web CSP and security headers pass a header scan, and sign-in and the map still work (S7-02).
 - [ ] ArcGIS: a prod key with minimal privileges, a referrer limited to the prod host, and a usage alert (`docs/runbooks/arcgis-key.md`). Q4 is decided.
-- [ ] The penetration test has no high or critical findings open (S8-05). `pnpm audit --prod` is clean or accepted.
+- [ ] The penetration test has no high or critical findings open (S8-05). `pnpm audit --audit-level high` is clean or accepted.
 - [ ] Network exposure is decided (Q20).
 
 **Operations**

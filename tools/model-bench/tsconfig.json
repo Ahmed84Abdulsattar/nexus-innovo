@@ -1,0 +1,10 @@
+{
+  "extends": "../../packages/config/tsconfig/library.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "paths": {
+      "@nexus/connectors-core": ["./src/spike/nexus-core.ts"]
+    }
+  },
+  "include": ["src", "vitest.config.ts", "vite.config.ts", "vite.spike.config.ts"]
+}

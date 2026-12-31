@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { deleteGrants } from '@nexus/config/hard-rules/roles-grants';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertMayRevert, isLocalHost } from '../src/admin/guards.js';
@@ -252,6 +254,23 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       }
     });
 
+    it('the SECURITY DEFINER functions are exactly the allow-list, in every schema that is not a system one', async () => {
+      // A definer function runs with its owner's rights, so it can get a service session around the column grants
+      // (and around a table with no guard trigger, such as core.project_module since P2-52). Trigger functions are
+      // counted too. A new one is added here on purpose, after a security review, or this test fails.
+      const r = await admin.query<{ f: string }>(`
+        SELECT p.oid::regprocedure::text AS f FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.prosecdef AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%'
+        ORDER BY 1`);
+      expect(r.rows.map((x) => x.f)).toEqual([
+        'core.analyze_event_parents()',
+        'core.asset_project_period_track()',
+        'core.create_range_partitions(text,text,date,integer)',
+        'core.drop_partitions_before(text,timestamp with time zone)',
+      ]);
+    });
+
     it('no function of the Nexus schemas is executable by PUBLIC, and the api has only the two lookups and the name key', async () => {
       const r = await admin.query<{ f: string; public_x: boolean; api_x: boolean; definer: boolean }>(`
         SELECT p.oid::regprocedure::text AS f,
@@ -350,7 +369,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       }
       await api.query(`UPDATE core.project_source SET feeds_fields = false, unlinked_at = now(), unlink_reason = 'r' WHERE id = $1`, [link.rows[0]!.id]);
       expect(await sqlState(api.query(`DELETE FROM core.project_source WHERE id = $1`, [link.rows[0]!.id]))).toBe('42501');
-      await api.query(`UPDATE core.building SET name = 'B2', bim_ref = '{}' WHERE id = $1`, [b.rows[0]!.id]);
+      // Buildings are synced from the model by the worker; the API only reads them (migration 0028, ADR 0026).
+      expect(await sqlState(api.query(`UPDATE core.building SET name = 'B2', bim_ref = '{}' WHERE id = $1`, [b.rows[0]!.id]))).toBe('42501');
       expect(await sqlState(api.query(`UPDATE core.building SET external_id = 'q' WHERE id = $1`, [b.rows[0]!.id]))).toBe('42501');
       expect(await sqlState(api.query(`UPDATE core.building SET project_id = project_id WHERE id = $1`, [b.rows[0]!.id]))).toBe('42501');
       // Admin-created rows can still be inserted.
@@ -436,6 +456,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       ['core.level', ['SELECT']], ['core.setting', ['SELECT']], ['core.source_system', ['SELECT']], ['core.zone', ['SELECT']],
       ['core.nameplate_field', ['SELECT']], // reference data (0017, Q85), read-only like every core table
       ['core.source_site', ['SELECT']], // INSERT and UPDATE are column-level, checked in source-sites.test.ts (0020)
+      ['core.project_module', ['SELECT']], // INSERT and UPDATE are column-level since 0036 (P2-50b), checked below and in project-module.test.ts; no DELETE
       ...telemetryTables.map((t): [string, string[]] => ['telemetry.' + t, t === 'parameter' ? ['SELECT'] : rw]), // parameter: INSERT and UPDATE are column-level, checked below (0017 review M1)
       ['telemetry.status_map', ['SELECT']],
       ['events.event', ['INSERT', 'SELECT']],        // UPDATE is column-level, checked below
@@ -475,6 +496,20 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
       SELECT attname AS a FROM pg_attribute WHERE attrelid = 'integration.link_todo'::regclass AND attnum > 0 AND NOT attisdropped
         AND has_column_privilege('nexus_worker', 'integration.link_todo', attname, 'UPDATE') ORDER BY 1`);
     expect(todoUpdate.rows.map((x) => x.a)).toEqual(['payload', 'resolved_at', 'resolved_by', 'status', 'suggested_project_id']);
+    // 0036 (P2-50b): the module rows, the columns the freshness step and the model sync write. Never connected_at,
+    // and never the key or feed_kind after the insert.
+    const moduleCols = async (priv: string) =>
+      (
+        await admin.query<{ a: string }>(
+          `SELECT attname AS a FROM pg_attribute WHERE attrelid = 'core.project_module'::regclass AND attnum > 0 AND NOT attisdropped
+             AND has_column_privilege('nexus_worker', 'core.project_module', attname, $1) ORDER BY 1`,
+          [priv],
+        )
+      ).rows.map((x) => x.a);
+    expect(await moduleCols('INSERT')).toEqual([
+      'feed_kind', 'last_checked_at', 'last_data_at', 'module_key', 'poll_interval_seconds', 'project_id', 'source_system',
+    ]);
+    expect(await moduleCols('UPDATE')).toEqual(['last_checked_at', 'last_data_at', 'poll_interval_seconds', 'retired_at']);
   });
 
   it('L4: unlinked assets are not in the equipment views', async () => {
@@ -500,5 +535,175 @@ describe.skipIf(testDatabaseAdminUrl === undefined && !IN_CI)('database hardenin
   it('the sign-in audit gap is a setting with a default of 60 minutes', async () => {
     const r = await admin.query(`SELECT value FROM core.setting WHERE key = 'audit.sign_in_gap_minutes'`);
     expect(r.rows[0].value).toBe(60);
+  });
+
+  /**
+   * P2-26: hard rules 8 and 9 on the whole migrated catalogue, so a table a later migration adds is covered the day it
+   * is added (review M2 and L4). One list of what may lose rows: the DELETE and TRUNCATE grants of `db/roles.sql`, read
+   * by `@nexus/config/hard-rules/roles-grants` (the source text guard of `packages/config` reads the same list). Every
+   * other table holds synced rows or history, and no service role can remove its rows (Q743). Apart from partition
+   * retention: `core.drop_partitions_before` drops whole old partitions as their owner (docs/06 section 14a).
+   */
+  describe('P2-26: hard rules 8 and 9 on the whole catalogue', () => {
+    const GRANTS = deleteGrants(readFileSync(new URL('../roles.sql', import.meta.url), 'utf8'));
+    const SERVICE_ROLES = ['nexus_api', 'nexus_worker'];
+    const key = (g: { role: string; privilege: string; table: string }): string => `${g.role} ${g.privilege} ${g.table}`;
+    /** Every schema but the catalogue's own. */
+    const USER_SCHEMAS = `n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'`;
+    /** SECURITY DEFINER functions that may remove rows of a table not on the list, and why (docs/06 section 14a). */
+    const DEFINER_EXCEPTIONS: Record<string, string> = {
+      'core.drop_partitions_before': 'partition retention: drops partitions older than the retention, never younger than 730 days for audit and events',
+    };
+
+    it('rule 8: the service roles can DELETE or TRUNCATE exactly what db/roles.sql grants, in every schema', async () => {
+      expect(GRANTS.length).toBeGreaterThan(0);
+      for (const g of GRANTS) expect(SERVICE_ROLES, key(g)).toContain(g.role);
+      const found = await admin.query<{ role: string; privilege: string; table: string }>(
+        `SELECT r AS role, p AS privilege, format('%I.%I', n.nspname, c.relname) AS "table"
+           FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          CROSS JOIN unnest($1::text[]) AS r
+          CROSS JOIN unnest(ARRAY['DELETE', 'TRUNCATE']) AS p
+          WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND ${USER_SCHEMAS} AND has_table_privilege(r, c.oid, p)`,
+        [SERVICE_ROLES],
+      );
+      expect(found.rows.map(key).sort()).toEqual(GRANTS.map(key).sort());
+    });
+
+    it('rule 8: no table a role may remove rows of carries a source key (source_system and external_id)', async () => {
+      const keyed = await admin.query<{ t: string }>(
+        `SELECT format('%I.%I', n.nspname, c.relname) AS t
+           FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+          WHERE c.relkind IN ('r', 'p') AND ${USER_SCHEMAS} AND a.attname IN ('source_system', 'external_id')
+          GROUP BY 1
+         HAVING count(*) = 2`,
+      );
+      const synced = keyed.rows.map((r) => r.t);
+      // The check is not empty: the synced tables of phase 1 and of phase 2 are found.
+      expect(synced).toEqual(
+        expect.arrayContaining(['core.asset', 'core.building', 'core.level', 'core.zone', 'bim.model', 'bim.source_project']),
+      );
+      expect(synced.filter((t) => GRANTS.some((g) => g.table === t))).toEqual([]);
+    });
+
+    it('rule 8: no SECURITY DEFINER function removes rows of a table off the list, but partition retention (L4)', async () => {
+      const definers = await admin.query<{ fn: string; src: string }>(
+        `SELECT format('%I.%I', n.nspname, p.proname) AS fn, p.prosrc AS src
+           FROM pg_proc p
+           JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE p.prosecdef AND ${USER_SCHEMAS}`,
+      );
+      expect(definers.rows.map((r) => r.fn)).toEqual(expect.arrayContaining(Object.keys(DEFINER_EXCEPTIONS)));
+      const allowed = new Set(GRANTS.map((g) => g.table));
+      const wrong: string[] = [];
+      for (const { fn, src } of definers.rows) {
+        const removes = [
+          ...src.matchAll(/\b(?:DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?)\s+(?:ONLY\s+)?([\w."]+|%[sIL])?/gi),
+          ...src.matchAll(/\bMERGE\s+INTO\s+(?:ONLY\s+)?([\w."]+|%[sIL])?[^;]*?\bTHEN\s+DELETE\b/gi),
+          ...src.matchAll(/\b(DROP\s+TABLE)\b/gi),
+        ];
+        for (const m of removes) {
+          const target = m[0].toUpperCase().startsWith('DROP') ? 'DROP TABLE' : (m[1] ?? '?').replace(/"/g, '');
+          if (target === 'DROP TABLE' || !allowed.has(target)) {
+            if (!(fn in DEFINER_EXCEPTIONS)) wrong.push(`${fn}: ${m[0].trim()}`);
+          }
+        }
+      }
+      expect(wrong).toEqual([]);
+      // The exception is what it says: the retention function drops partitions and deletes no rows.
+      const retention = definers.rows.find((r) => r.fn === 'core.drop_partitions_before')!.src;
+      expect(retention).toMatch(/DROP TABLE/);
+      expect(retention).not.toMatch(/\bDELETE\s+FROM\b|\bTRUNCATE\b/i);
+    });
+
+    it('P2-26 acceptance: no column of a phase 2 table can name a person, and none points at a user', async () => {
+      // The phase 2 tables, read from the migrations of phase 2 (0026, P2-02, and later; the Up part of each): every
+      // table, view or materialised view one creates, and every table one alters in any way. The whole of each is
+      // checked. A source sends who made or changed a file (`createUserName` …); Nexus keeps none of it (ADR 0026,
+      // docs/06). Read from the files because the catalogue does not record which migration made a table.
+      // The direction is broad on purpose: a phase 1 table a phase 2 migration touches is checked whole, its old
+      // columns too, so the list can only be too wide, never too narrow.
+      const migrations = new URL('../migrations/', import.meta.url);
+      const phase2 = new Set<string>();
+      const dynamic: string[] = [];
+      const PART = String.raw`(?:"[^"]+"|[a-z_][a-z0-9_]*)`;
+      const made = new RegExp(
+        String.raw`\b(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:MATERIALIZED\s+|UNLOGGED\s+)?(?:TABLE|VIEW)(?:\s+IF\s+NOT\s+EXISTS)?|ALTER\s+TABLE(?:\s+IF\s+EXISTS)?(?:\s+ONLY)?)\s+(${PART})\s*\.\s*(${PART})`,
+        'gi',
+      );
+      /** A part as the catalogue names it: a quoted part as written, any other in lower case. */
+      const part = (p: string): string => (p.startsWith('"') ? p.slice(1, -1) : p.toLowerCase());
+      for (const file of readdirSync(migrations).filter((f) => /^\d{4}_.*\.sql$/.test(f) && Number(f.slice(0, 4)) >= 26)) {
+        const up = readFileSync(new URL(file, migrations), 'utf8').split(/^-- Down Migration/m)[0]!.replace(/--[^\n]*/g, '');
+        for (const m of up.matchAll(made)) phase2.add(`${part(m[1]!)}.${part(m[2]!)}`);
+        // A table made or changed from a string (`EXECUTE format('CREATE TABLE …')`) cannot be read here: fail closed.
+        for (const m of up.matchAll(/\bEXECUTE\s+(?:format\s*\(\s*)?(?:'|\$\w*\$)[^;]*?\b(?:CREATE|ALTER)\b[^;]*?\b(?:TABLE|VIEW)\b/gi)) {
+          dynamic.push(`${file}: ${m[0].slice(0, 60)}`);
+        }
+      }
+      expect(dynamic, 'a phase 2 migration makes or changes a table from a string: name it here').toEqual([]);
+      // The derivation is not empty: the bim schema, the module rows and the spatial tables the model sync fills.
+      expect([...phase2]).toEqual(
+        expect.arrayContaining(['bim.model', 'bim.source_item', 'core.project_module', 'core.building', 'core.level', 'core.zone']),
+      );
+      expect(phase2.size).toBeGreaterThanOrEqual(12);
+      const PHASE2 = `n.nspname || '.' || c.relname = ANY ($1::text[])`;
+      const tables = [[...phase2]];
+      const personLike = await admin.query<{ c: string }>(
+        `SELECT format('%I.%I.%I', n.nspname, c.relname, a.attname) AS c
+           FROM pg_attribute a
+           JOIN pg_class c ON c.oid = a.attrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r', 'p', 'v', 'm') AND ${PHASE2}
+            AND a.attname ~* '(^|_)(user|person|author|owner|email|uploader|creator|modifier|by)(_|$)'
+          ORDER BY 1`,
+        tables,
+      );
+      expect(personLike.rows.map((r) => r.c)).toEqual([]);
+      const toUser = await admin.query<{ c: string }>(
+        `SELECT con.conname AS c
+           FROM pg_constraint con
+           JOIN pg_class c ON c.oid = con.conrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE con.contype = 'f' AND con.confrelid = 'access.app_user'::regclass AND ${PHASE2}`,
+        tables,
+      );
+      expect(toUser.rows.map((r) => r.c)).toEqual([]);
+      // The check reads real relations: every name the migrations gave is one the database has.
+      const count = await admin.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE c.relkind IN ('r', 'p', 'v', 'm') AND ${PHASE2}`,
+        tables,
+      );
+      expect(count.rows[0]!.n).toBe(phase2.size);
+    });
+
+    it('rule 9: no column of any schema is a timestamp without time zone, or an array of one', async () => {
+      const columns = await admin.query<{ c: string }>(
+        `SELECT format('%I.%I.%I', n.nspname, c.relname, a.attname) AS c
+           FROM pg_attribute a
+           JOIN pg_class c ON c.oid = a.attrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           JOIN pg_type t ON t.oid = a.atttypid
+          WHERE a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND ${USER_SCHEMAS}
+            AND t.typname IN ('timestamp', '_timestamp')
+            -- The migration tool's own table (node-pg-migrate's run log), not Nexus data: the one exception.
+            AND format('%I.%I.%I', n.nspname, c.relname, a.attname) <> 'public.pgmigrations.run_on'
+          ORDER BY 1`,
+      );
+      expect(columns.rows.map((r) => r.c)).toEqual([]);
+      // The check reads real columns: there are time columns, all of them with the time zone.
+      const tz = await admin.query<{ n: number }>(
+        `SELECT count(*)::int AS n
+           FROM pg_attribute a
+           JOIN pg_class c ON c.oid = a.attrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r', 'p') AND ${USER_SCHEMAS}
+            AND a.atttypid = 'timestamptz'::regtype`,
+      );
+      expect(tz.rows[0]!.n).toBeGreaterThan(20);
+    });
   });
 });

@@ -83,6 +83,16 @@ condition = "AND"
 paths = ['''^apps/worker/test/p2-04-job-runner\.test\.ts$''']
 regexes = ['''^abc123456789$''']
 
+# P2-SEC-b: one commit of that branch wrote a made-up _authToken value in a test of the ops checks; the file has
+# since built it at run time. That commit, that file and that value only.
+[[allowlists]]
+description = "A made-up _authToken value in one commit of infra/scripts/release-checks.test.mjs (P2-SEC-b), since built at run time"
+targetRules = ["generic-api-key"]
+condition = "AND"
+commits = ["4cfb053781f397948524f90027eacfe93783c78b"]
+paths = ['''^infra/scripts/release-checks\.test\.mjs$''']
+regexes = ['''^abc123def456$''']
+
 [[allowlists]]
 description = "A made-up Autodesk model id (base64 of urn:adsk.wipprod:fs.file:vf.abc?version=1) in one test of the model bench (P2-60); an id, not a key"
 targetRules = ["nexus-high-entropy-key"]
@@ -102,6 +112,14 @@ secretGroup = 1
 entropy = 3.0
 keywords = ["datoms"]
 
+  # P2-KEYS-CHECK: the key check hands the DATOMS client the token by its name, from the redacted view of the
+  # environment. The text `view.DATOMS_TOKEN` in that one file is allowed, and nothing else: a value there is a finding.
+  [[rules.allowlists]]
+  description = "The key check passes the token on by name (view.DATOMS_TOKEN); code, not a value"
+  condition = "AND"
+  paths = ['''^scripts/keys/datoms\.mjs$''']
+  regexes = ['''^view\.DATOMS_TOKEN$''']
+
 # The worker sends the DATOMS token, and the browser the Entra token, as "Authorization: Bearer <token>".
 [[rules]]
 id = "nexus-bearer-token"
@@ -111,9 +129,12 @@ secretGroup = 1
 entropy = 3.5
 keywords = ["bearer"]
 
+  # P2-SEC: the one made-up value (a JWT with no signature), not the whole file.
   [[rules.allowlists]]
   description = "A made-up token in one API test"
+  condition = "AND"
   paths = ['''^apps/api/test/qa-di-03-create\.test\.ts$''']
+  regexes = ['''^eyJhbGciOiJub25lIn0\.eyJzdWIiOiJ4In0\.$''']
 
 # Any long random text, whatever its name: an ArcGIS key, a storage key, a Web PubSub key, a JWT.
 # Hex text (commit ids, image digests) stays below this entropy and is left to the named rules.
@@ -124,12 +145,25 @@ regex = '''(?:^|[^A-Za-z0-9+/_-])([A-Za-z0-9+_-]{32,})={0,2}(?:$|[^A-Za-z0-9+/_-
 secretGroup = 1
 entropy = 4.5
 
+  # P2-SEC: the lockfiles by line, not whole. Only a line that is `resolution: {integrity: sha512-<88 characters>}`
+  # and nothing else is allowed, so another long text in a lockfile (a token in a tarball address) is a finding.
   [[rules.allowlists]]
-  description = "Package checksums of the lockfile, and a made-up id in one API test"
+  description = "Package checksums of the two lockfiles (the product and the model bench): the whole integrity line"
+  condition = "AND"
   paths = [
     '''^pnpm-lock\.yaml$''',
-    '''^apps/api/test/qa-di-02-data-issue-db\.test\.ts$''',
+    '''^tools/model-bench/pnpm-lock\.yaml$''',
   ]
+  regexTarget = "line"
+  regexes = ['''^\s+resolution: \{integrity: sha512-[A-Za-z0-9+/]{86}==\}\s*$''']
+
+  # The alphabet and the ten digits, one text the test uses to build made-up values; written with an empty group
+  # so that this file holds no long text.
+  [[rules.allowlists]]
+  description = "A made-up character set in one API test"
+  condition = "AND"
+  paths = ['''^apps/api/test/qa-di-02-data-issue-db\.test\.ts$''']
+  regexes = ['''^abcdefghijklmnopqrstuvwxyz(?:)0123456789$''']
 
 # A database address with the password in it. In Azure the address holds no password (Key Vault).
 [[rules]]
@@ -139,8 +173,11 @@ regex = '''(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?)://[^\s
 secretGroup = 1
 keywords = ["postgres", "mysql", "mongodb", "redis", "amqp"]
 
+  # P2-SEC: by value, not whole files. These are every password the files hold (now and in their history); another
+  # password written into one of them is a finding. `5432` is a port that one test puts before the @ on purpose.
   [[rules.allowlists]]
   description = "Made-up passwords in these test files, which check that a password is never logged"
+  condition = "AND"
   paths = [
     '''^apps/api/test/audit-db\.test\.ts$''',
     '''^apps/api/test/audit-sanitize\.test\.ts$''',
@@ -155,6 +192,14 @@ keywords = ["postgres", "mysql", "mongodb", "redis", "amqp"]
     '''^db/test/entra-auth\.test\.ts$''',
     '''^db/test/urls\.test\.ts$''',
     '''^infra/scripts/release\.test\.mjs$''',
+  ]
+  regexes = [
+    '''^hunter2$''',
+    '''^secret$''',
+    '''^made-up-value$''',
+    '''^pw2$''',
+    '''^plain-key$''',
+    '''^5432$''',
   ]
 
   # One commit, not a path. Commit 5d67cd8 added db/test/entra-url-cases.json with a made-up password written

@@ -44,7 +44,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       )[0]!.r;
 
     beforeAll(async () => {
-      rig = await createRig({ apiOptions: '-c lock_timeout=300' });
+      rig = await createRig({ apiOptions: '-c lock_timeout=300', perProjectAccess: true }); // scope rules (ADR 0024)
     }, 180_000);
     afterAll(() => rig?.close(), 180_000);
     /** OLD with its own project, one DG and one site_metric record, one event; due; the project manager is let in. */

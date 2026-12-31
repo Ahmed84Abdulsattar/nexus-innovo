@@ -60,6 +60,61 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm format:check
+      # P2-DOCS: every relative link and backticked repository path in docs/ exists (scripts/check-doc-links.mjs;
+      # paths a doc names on purpose are in scripts/check-doc-links.allow.json, each with its reason). Files only.
+      - name: Docs links and repository paths
+        run: pnpm docs:links:test
+      # P2-34: the phase 2 API proposal (docs/proposals/phase2/openapi-phase2.yaml) must stay a valid OpenAPI
+      # file that the frontend's mock can serve. The tools are pinned dev dependencies. These steps use no
+      # secret and no database.
+      # The safety rules of the mock (ports, developer machine only) take about a second, so they always run.
+      - name: Phase 2 mock API rules (unit tests)
+        run: pnpm mock:api:test
+      # P2-24: the safety rules of the laptop demo (the database name guard, the refusal of real secrets and of a
+      # live switch, the allow-list of .env.demo, the ports, the environment of each child). About a second.
+      - name: Laptop demo rules (unit tests)
+        run: pnpm demo:test
+      # The lint and the smoke take about a minute. They are skipped only when the very same inputs have
+      # already passed both: the proposal, the mock scripts, the dependencies, the Node version and this file.
+      # The proof is an empty marker in the Actions cache whose key is the hash of those inputs.
+      # Why a skip can never let a broken file through:
+      #   - The key is the content, not a commit or a push. Nothing is compared with "the run before", so a
+      #     red or cancelled earlier run, a force-push or a rebase cannot make a change look unchanged.
+      #   - The marker is saved by the last step below, which runs only when the lint and the smoke of this
+      #     run have both passed. A red run fails before it and a cancelled run never reaches it.
+      #   - Only an exact key match skips (no restore-keys). A changed input is another key. A cache that
+      #     was evicted or cannot be read is a miss, and a miss runs the checks.
+      #   - A cache saved by a pull request, also from a fork, is visible to that pull request only, never to
+      #     main or to another branch. A fork that weakens the scripts changes the key and gains nothing.
+      # The cache needs no permission beyond the workflow's contents: read.
+      - name: Have these mock API inputs already passed?
+        id: mock_api_checked
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/mock-api-checked
+          key: mock-api-checked-${{ runner.os }}-${{ hashFiles('docs/proposals/phase2/**', 'scripts/mock-api/**', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.nvmrc', '.github/workflows/ci.yml') }}
+          lookup-only: true
+      # Redocly CLI with scripts/mock-api/redocly.yaml. Anything but an exact hit runs it.
+      - name: Phase 2 API proposal is valid (lint)
+        if: steps.mock_api_checked.outputs.cache-hit != 'true'
+        run: pnpm mock:api:lint
+      # Starts Prism on a free loopback port of the runner, calls every operation, checks each answer against
+      # the file and stops Prism.
+      - name: Phase 2 mock API serves every path (smoke)
+        if: steps.mock_api_checked.outputs.cache-hit != 'true'
+        run: pnpm mock:api:smoke
+      # Reached only when the lint and the smoke above ran and passed (a failed step skips what follows).
+      - name: Write the passed marker
+        if: steps.mock_api_checked.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/mock-api-checked"
+          echo "lint and smoke passed" > "$RUNNER_TEMP/mock-api-checked/passed"
+      - name: Remember that these mock API inputs passed
+        if: steps.mock_api_checked.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/mock-api-checked
+          key: ${{ steps.mock_api_checked.outputs.cache-primary-key }}
       - run: pnpm typecheck
       # S1-01: migrations applied to an empty database must equal db/schema.sql (and db/src/types.ts).
       - name: Database schema check
@@ -70,6 +125,12 @@ jobs:
           pg_dump --version
           pnpm db:check
       - run: pnpm build
+      # P2-KEYS-CHECK (Q775, Q810): `pnpm keys:check` against a mocked fetch on every path (a key that works, a wrong
+      # key, a missing scope or variable, a network error, the call caps, no value in the output). It runs the code
+      # of the two source packages, so it comes after the build (its own build step is then a turbo cache hit).
+      # No secret, no network, no database. A few seconds.
+      - name: Key checks (unit tests)
+        run: pnpm keys:test
       # S1-03: the committed OpenAPI spec and the web client types must match the code.
       - name: OpenAPI and generated client are up to date
         run: |
@@ -80,7 +141,7 @@ jobs:
   # 25-minute limit. Measured on 2026-12-25, whole job: web, api, api-perf and rest about 3.5 min
   # each, db 1 min. db is short and still stays a part of its own. Each part builds what it needs
   # (turbo `^build`). fail-fast is off so one red part does not hide the others.
-  # api-perf (P1-FLAKE-FIX): the response time tests of the API (`apps/api/test/*-perf.test.ts`, seven files), one file
+  # api-perf (P1-FLAKE-FIX): the response time tests of the API (`apps/api/test/*-perf.test.ts`, nine files), one file
   # at a time on a runner and a PostgreSQL of their own. In the api part they shared both with a hundred other test
   # files, and their p95 figures doubled (docs/14). The api part leaves them out (apps/api/vitest.config.ts).
   test:
@@ -99,6 +160,7 @@ jobs:
               name: rest,
               task: test,
               filter: '--filter=!@nexus/web --filter=!@nexus/db --filter=!@nexus/api',
+              timing: true,
             }
     # The same throw-away PostgreSQL as the ci job (trust: it lives for one job only).
     services:
@@ -127,7 +189,7 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Tests (${{ matrix.part.name }})
+      - name: Tests (${{ matrix.part.name }}), the packages of this part at once
         env:
           TEST_TASK: ${{ matrix.part.task }}
           TEST_FILTER: ${{ matrix.part.filter }}
@@ -140,6 +202,301 @@ jobs:
         run: |
           read -r -a filters <<< "$TEST_FILTER"
           pnpm turbo run "$TEST_TASK" "${filters[@]}"
+      # P2-TIMING: the timing tests (`**/*.timing.test.ts`, today the 1 s bound of the geometry checks of @nexus/shared,
+      # min of 5 runs), after the parallel tests, alone on the runner: in the step above, with every package of the
+      # part at once, all 5 runs took 1.2 to 1.5 s. One package at a time (`--concurrency=1`), and each package's
+      # script runs vitest with --maxWorkers=1 --no-file-parallelism. `pnpm test` runs the same after `test`.
+      - name: Timing tests, alone, after the parallel tests
+        if: matrix.part.timing
+        run: pnpm turbo run test:timing --concurrency=1
+
+  # P2-36a: `pnpm perf:check`, the gate of the loading measurement (docs/14 "Loading performance"; `06` section 8.3,
+  # trimmed by ADR 0026, Q713). The first view of a made-up large site (20 buildings x 40 levels, 50 rooms a level,
+  # beside 499 small projects) through the real API: bytes, requests, headers and the 304; no time is gated. Its own
+  # job, so it does not slow the others. Measured on its first runs: see docs/14.
+  # It is skipped only when the very same inputs have already passed it, with the content-hash marker of the mock
+  # API checks above (the same reasons why a skip cannot let a change through): an exact key only, no restore-keys,
+  # and the marker is saved by the last step, which a red or a cancelled run never reaches. The inputs are what the
+  # answers and the gate are made of: the API's source, the gate and its helpers, every package and the database
+  # files, the dependencies, the Node version and this file.
+  perf-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The same throw-away PostgreSQL as the ci job (trust: it lives for one job only).
+    services:
+      postgres:
+        image: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    # No password in the address: the container trusts every connection, and the secret scan pins the three lines
+    # of this file that carry the throw-away login (infra/scripts/release-checks.test.mjs, M1).
+    env:
+      TEST_DATABASE_ADMIN_URL: postgres://postgres@localhost:5432/postgres
+      # The report names the commit measured: the pull request's head, not GitHub's merge commit (review N4).
+      PERF_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Have these perf:check inputs already passed?
+        id: perf_checked
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/perf-check-passed
+          key: perf-check-passed-${{ runner.os }}-${{ hashFiles('apps/api/src/**', 'apps/api/test/perf/**', 'apps/api/test/helpers/**', 'apps/api/vitest.perf-check.config.ts', 'apps/api/package.json', 'apps/api/tsconfig*.json', 'packages/**', 'db/**', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'turbo.json', 'tsconfig.base.json', '.nvmrc', '.github/workflows/ci.yml') }}
+          lookup-only: true
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        if: steps.perf_checked.outputs.cache-hit != 'true'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.perf_checked.outputs.cache-hit != 'true'
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - if: steps.perf_checked.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile
+      # Builds what the API imports (turbo `^build`), then runs apps/api/test/perf/site-layout.perf-check.ts alone.
+      - name: pnpm perf:check
+        if: steps.perf_checked.outputs.cache-hit != 'true'
+        run: pnpm perf:check
+      - name: Keep the report
+        if: always() && steps.perf_checked.outputs.cache-hit != 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: perf-check-report
+          path: apps/api/test/perf/out/
+          if-no-files-found: ignore
+          retention-days: 7
+      # Reached only when perf:check ran and passed (a failed step skips what follows).
+      - name: Write the passed marker
+        if: steps.perf_checked.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/perf-check-passed"
+          echo "perf:check passed" > "$RUNNER_TEMP/perf-check-passed/passed"
+      - name: Remember that these perf:check inputs passed
+        if: steps.perf_checked.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/perf-check-passed
+          key: ${{ steps.perf_checked.outputs.cache-primary-key }}
+
+  # P2-24: the laptop demo, end to end, as the runbook (docs/runbooks/laptop-demo.md) runs it on the demo laptop:
+  # `pnpm demo:start` builds the packages, creates nexus_demo on this throw-away PostgreSQL, migrates and seeds it,
+  # loads the synthetic phase 2 content through the worker's own steps (ADR 0026, Q750), and starts the API (dev
+  # sign-in), the worker (DATOMS fixtures) and the web app on the demo ports; `pnpm demo:check` asks them (health,
+  # sign-in, portfolio, a project, the site layout, integration health); `pnpm demo:stop` stops what start started.
+  # No secret: the job has none, and demo:start refuses to run with one. The logs are kept when a step fails.
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The same throw-away PostgreSQL as the other jobs, trusting every connection (it lives for one job only), so
+    # the demo's addresses hold no password, as on the laptop.
+    services:
+      postgres:
+        image: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # The administrator login of this container (on the laptop it is `nexus`, the default).
+      DEMO_PG_ADMIN_USER: postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: pnpm demo:start
+        run: pnpm demo:start
+      - name: pnpm demo:check
+        run: pnpm demo:check
+      # A second start must refuse while the demo runs (the state file), and leave the running demo alone.
+      - name: A second demo:start is refused
+        run: |
+          if pnpm demo:start --skip-build; then echo "a second start was not refused"; exit 1; fi
+          pnpm demo:check
+      - name: pnpm demo:stop
+        if: always()
+        run: pnpm demo:stop
+      - name: Nothing of the demo is left running
+        run: |
+          if [ -e .demo/state.json ]; then echo ".demo/state.json is still there"; exit 1; fi
+          if [ -e .demo/lock ]; then echo ".demo/lock is still there"; exit 1; fi
+          if pgrep -f 'nexus-demo-' > /dev/null; then pgrep -af 'nexus-demo-'; exit 1; fi
+      # A reset makes the demo database new; the demo then starts, checks and stops on it as on the first day.
+      - name: pnpm demo:reset, then start, check and stop again
+        run: |
+          pnpm demo:reset --yes --skip-build
+          pnpm demo:start --skip-build
+          pnpm demo:check
+          pnpm demo:stop
+      # Canaries: the development and preview databases exist here, and a reset that names either one is refused
+      # with exit 2 before it connects. Both are still there afterwards.
+      - name: A reset naming nexus or nexus_preview is refused, and both are left alone
+        run: |
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c 'CREATE DATABASE nexus' -c 'CREATE DATABASE nexus_preview'
+          for name in nexus nexus_preview; do
+            set +e
+            DEMO_DB_NAME="$name" pnpm demo:reset --yes
+            code=$?
+            set -e
+            if [ "$code" -ne 2 ]; then echo "demo:reset with DEMO_DB_NAME=$name exited $code, not 2"; exit 1; fi
+          done
+          count=$(psql -h localhost -U postgres -d postgres -tAc \
+            "SELECT count(*) FROM pg_database WHERE datname IN ('nexus', 'nexus_preview')")
+          if [ "$count" != "2" ]; then echo "a canary database is gone ($count of 2 left)"; exit 1; fi
+      # P2-25-PREP (Q830, Q833): the real-content mode and live DATOMS refuse cleanly here, where no key exists. Each
+      # refusal is exit 2, before anything starts; the messages name variables, never values.
+      - name: Real content and live DATOMS refuse without keys, and the default mode still refuses AUTODESK_*
+        run: |
+          expect_refusal() {
+            local want="$1"; shift
+            set +e
+            "$@" < /dev/null > refusal.log 2>&1
+            local code=$?
+            set -e
+            cat refusal.log
+            if [ "$code" -ne 2 ]; then echo "exit $code, not 2: $*"; exit 1; fi
+            if ! grep -q -- "$want" refusal.log; then echo "the refusal does not say: $want"; exit 1; fi
+          }
+          expect_refusal 'AUTODESK_CLIENT_ID: an Autodesk credential is set' env AUTODESK_CLIENT_ID=x pnpm demo:start --skip-build
+          expect_refusal '--real needs the Autodesk service account in .env.demo' pnpm demo:start --real --skip-build
+          printf 'AUTODESK_CLIENT_ID=x\n' > .env.demo
+          expect_refusal 'read only by pnpm demo:start --real' pnpm demo:start --skip-build
+          expect_refusal 'AUTODESK_CLIENT_ID: an Autodesk credential is set' env AUTODESK_CLIENT_ID=x pnpm demo:start --real --skip-build
+          printf 'DATOMS_LIVE=true\nDATOMS_TOKEN=%s\nDATOMS_ORG_ID=1\nDEMO_DATOMS_KEY_KIND=test\n' "$(openssl rand -hex 12)" > .env.demo
+          expect_refusal 'a live DATOMS setting, read only with --live-datoms' pnpm demo:start --skip-build
+          # Live DATOMS goes into the real-content database only (review M2).
+          expect_refusal '--live-datoms needs --real' pnpm demo:start --live-datoms --skip-build
+          # With --real and no keys the Autodesk refusal comes first; the scan and the confirmation order are unit tests.
+          expect_refusal '--real needs the Autodesk service account in .env.demo' pnpm demo:start --real --live-datoms --skip-build
+          rm -f .env.demo refusal.log
+      # The live-DATOMS scan itself (review M1, L1), with its real SQL and sessions, on this server: the running
+      # synthetic demo (a worker on fixtures, with api_call rows and fixture-mode runs) and a canary with fixture rows
+      # are NOT live; a run of the last 15 minutes with mode 'live' is.
+      - name: The live-DATOMS scan counts only runs with mode live
+        run: |
+          scan() {
+            node --input-type=module -e "
+              const m = await import('./scripts/demo/lib.mjs');
+              const config = m.loadDemoConfig({ real: true, requireKeys: false });
+              console.log(JSON.stringify(await m.livePollingDatabases(config)));
+            "
+          }
+          canary() { psql -h localhost -U postgres -d nexus_live_canary -v ON_ERROR_STOP=1 "$@"; }
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nexus_live_canary'
+          canary -c 'CREATE SCHEMA integration' \
+            -c 'CREATE TABLE integration.sync_run (job text, details jsonb, started_at timestamptz)' \
+            -c 'CREATE TABLE integration.api_call (source_system text, at timestamptz)' \
+            -c "INSERT INTO integration.api_call VALUES ('datoms', now())" \
+            -c "INSERT INTO integration.sync_run VALUES ('live_poll', '{\"mode\": \"fixtures\"}', now()), ('catalogue_sync', '{\"mode\": \"fixtures\"}', now()), ('events_sync', '{\"mode\": \"live\"}', now() - interval '20 minutes')"
+          psql -h localhost -U postgres -d nexus_demo -tAc "SELECT count(*) FROM integration.api_call WHERE source_system = 'datoms'"
+          fixtures="$(scan)"; echo "fixtures only: $fixtures"
+          if [ "$fixtures" != "[]" ]; then echo "a database on fixtures was counted as live"; exit 1; fi
+          canary -c "INSERT INTO integration.sync_run VALUES ('asset_state', '{\"mode\": \"live\"}', now() - interval '1 minute')"
+          live="$(scan)"; echo "one live: $live"
+          if [ "$live" != '[{"name":"nexus_live_canary","why":"polled DATOMS live in the last 15 minutes"}]' ]; then
+            echo "the live database was not counted"; exit 1
+          fi
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE nexus_live_canary'
+      # demo:reset --real without keys (Q830, Q831): the real-content database is made, marked real, migrated and
+      # seeded WITHOUT the sample projects; a database of that name marked synthetic is never dropped. Both reset --real
+      # and check --real run with the live DATOMS lines in .env.demo (made-up values), as right after a live start:
+      # they leave those lines unread and do not refuse because of them (P2-25-PREP re-check).
+      - name: demo:reset --real makes a marked database with no sample project, and keeps one marked synthetic
+        run: |
+          printf 'DATOMS_LIVE=true\nDATOMS_TOKEN=%s\nDATOMS_ORG_ID=1\nDEMO_DATOMS_KEY_KIND=test\n' "$(openssl rand -hex 12)" > .env.demo
+          pnpm demo:reset --real --yes --skip-build
+          set +e
+          pnpm demo:check --real > check.log 2>&1
+          code=$?
+          set -e
+          cat check.log
+          # Nothing runs here, so the check fails its checks (exit 1); it must not refuse (exit 2) over .env.demo.
+          if [ "$code" -eq 2 ] || grep -q '(in .env.demo)' check.log; then echo "demo:check --real refused (exit $code)"; exit 1; fi
+          rm -f check.log
+          real() { psql -h localhost -U postgres -d "$1" -tAc "$2"; }
+          mark="$(real postgres "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = 'nexus_demo_real'")"
+          if [ "$mark" != "nexus-demo:real" ]; then echo "nexus_demo_real is marked '$mark'"; exit 1; fi
+          samples="$(real nexus_demo_real "SELECT count(*) FROM core.project WHERE name LIKE 'Sample project%'")"
+          if [ "$samples" != "0" ]; then echo "$samples sample projects in the real-content database"; exit 1; fi
+          real postgres "COMMENT ON DATABASE nexus_demo_real IS 'nexus-demo:synthetic'"
+          set +e
+          pnpm demo:reset --real --yes --skip-build > refusal.log 2>&1
+          code=$?
+          set -e
+          cat refusal.log
+          if [ "$code" -ne 2 ] || ! grep -q 'does not drop it' refusal.log; then echo "exit $code: not refused"; exit 1; fi
+          if [ "$(real postgres "SELECT count(*) FROM pg_database WHERE datname = 'nexus_demo_real'")" != "1" ]; then
+            echo "the database marked synthetic was dropped"; exit 1
+          fi
+          real postgres 'DROP DATABASE nexus_demo_real'
+          rm -f .env.demo refusal.log
+      - name: Remove the demo test files
+        if: always()
+        run: |
+          psql -h localhost -U postgres -d postgres -c 'DROP DATABASE IF EXISTS nexus_live_canary' || true
+          psql -h localhost -U postgres -d postgres -c 'DROP DATABASE IF EXISTS nexus_demo_real' || true
+          rm -f .env.demo refusal.log check.log
+      - name: No demo process left by the refusals
+        run: |
+          if pgrep -f 'nexus-demo-' > /dev/null; then pgrep -af 'nexus-demo-'; exit 1; fi
+      - name: pnpm demo:stop (after the second start)
+        if: always()
+        run: pnpm demo:stop
+      - name: Nothing of the demo is left running (after the second start)
+        run: |
+          if [ -e .demo/state.json ] || [ -e .demo/lock ]; then echo "a state or lock file is still there"; exit 1; fi
+          if pgrep -f 'nexus-demo-' > /dev/null; then pgrep -af 'nexus-demo-'; exit 1; fi
+      - name: Keep the demo logs
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: demo-logs
+          path: .demo/logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # P2-24: the process control of the laptop demo on Windows, the demo laptop's own system (review M1). It runs
+  # `pnpm demo:test`: the rules of scripts/demo/lib.test.mjs, and scripts/demo/process.test.mjs on real processes, so
+  # the Windows paths of scripts/demo/lib.mjs run for real: pnpm through cmd.exe, Get-CimInstance Win32_Process for
+  # the command line and the child processes, and taskkill by pid. No database, no secret, no install: the tests use
+  # Node's own modules only.
+  demo-windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - name: pnpm demo:test (Windows)
+        run: pnpm demo:test
 
   # S0-02: compile and lint the Bicep templates (main, roles) and the dev parameter file. No Azure login, nothing is
   # deployed (deploys are S0-03 / S7-05). Linter levels: infra/bicepconfig.json. Build output goes to
@@ -182,12 +539,17 @@ jobs:
   # comment in a file allows nothing (--ignore-gitleaks-allow): only .gitleaks.toml does. The container has no
   # network and reads the repository read-only. `shell: bash` gives each step `-eo pipefail`. The whole job is
   # copied in infra/scripts/release-checks.test.mjs: a change here fails there until the copy says the same.
-  # Two steps:
+  # The steps:
   #  1. every commit in the history of the commit under test (`HEAD`: on a pull request the merge with its base,
   #     so the branch and main). Not every branch of the repository: a made-up test value on somebody else's
   #     branch would turn every pull request red. The job `secrets` of weekly-scan.yml reads every branch.
   #  2. the files of the checked-out tree. On a pull request that tree is the merge commit, and what a merge
   #     itself adds is in no commit's own change, so step 1 does not read it.
+  #  3, 4. the same two scans with .gitleaks-lockfiles.toml (P2-SEC-b, Q790): the four Nexus rules on every
+  #     pnpm-lock.yaml only, without gitleaks' default config, whose global allow-list skips every lockfile in
+  #     steps 1 and 2. Only the integrity lines of the two lockfiles are allowed.
+  #  5. the canary (P2-SEC, Q792): the same image and flags on a folder of made-up secrets, built at run time and
+  #     never written in the repository, at the paths the narrowed allow-lists name. See the step.
   secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -211,6 +573,122 @@ jobs:
           docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo
           zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
           dir --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1 .
+      # P2-SEC-b: the lockfiles, which the two scans above never read (Q790). Same image and flags, another config.
+      - name: Lockfile secret scan of the whole history (gitleaks)
+        shell: bash
+        run: >-
+          docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo
+          --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/repo
+          zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git --config /repo/.gitleaks-lockfiles.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1
+          --log-opts "--full-history --text HEAD" /repo
+      - name: Lockfile secret scan of the checked-out files (gitleaks)
+        shell: bash
+        run: >-
+          docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo
+          zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          dir --config /repo/.gitleaks-lockfiles.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1 .
+      # The canary runs the pinned image three times, with the flags of the scans above, on folders of made-up
+      # secrets in RUNNER_TEMP. It fails the job unless:
+      #  - .gitleaks.toml on the first folder ends with 1 (leaks found) and names the database password
+      #    (apps/api/test/config.test.ts), the second Bearer token (apps/api/test/qa-di-03-create.test.ts) and a
+      #    random key next to the character set of apps/api/test/qa-di-02-data-issue-db.test.ts. So an allow-list
+      #    that opens its whole file again, or a scan that ends with an error, is caught. It must NOT name the
+      #    lockfile: gitleaks' own default config skips every pnpm-lock.yaml; if a gitleaks version reads lockfiles,
+      #    this fails and both lockfile allow-lists are checked again (Q792).
+      #  - .gitleaks-lockfiles.toml on the same folder ends with 1 and names nothing outside pnpm-lock.yaml (its rules
+      #    read lockfiles only). That lockfile holds five blocks of seven lines: a package line and an integrity line,
+      #    which must NOT be named, then one line each for a token in a tarball address, an npm token, an AWS access
+      #    key id, an AWS signature and an _authToken setting. Each of the five kinds must be named by its rule on
+      #    all five of its lines, by line number: so the scan cannot pass on a checksum alone.
+      #  - .gitleaks-lockfiles.toml on a folder whose pnpm-lock.yaml holds only integrity lines ends with 0 and names
+      #    nothing: the Q790 allow-list works in gitleaks itself. Each checksum is written without `/`, so without
+      #    the allow-list it would be one long random text, a finding.
+      # Five of each, so a stop word of gitleaks inside one random value cannot hide them all.
+      - name: Secret scan canary (gitleaks)
+        shell: bash
+        run: |
+          canary="$RUNNER_TEMP/gitleaks-canary"
+          sums="$RUNNER_TEMP/gitleaks-canary-checksums"
+          log="$RUNNER_TEMP/gitleaks-canary.log"
+          locklog="$RUNNER_TEMP/gitleaks-canary-lockfiles.log"
+          sumlog="$RUNNER_TEMP/gitleaks-canary-checksums.log"
+          mkdir -p "$canary/apps/api/test" "$sums"
+          made_up() { head -c 48 /dev/urandom | base64 -w 0 | tr -d '+/='; }
+          checksum() { head -c 64 /dev/urandom | base64 -w 0 | tr '/' 'A'; }
+          pick() { local x; x=$(head -c 2000 /dev/urandom | tr -dc "$1"); printf '%s' "${x:0:$2}"; }
+          for n in 1 2 3 4 5; do
+            printf '  /canary-%s@1.0.0:\n    resolution: {integrity: sha512-%s}\n' "$n" "$(checksum)"
+            printf '    resolution: {tarball: https://registry.example/canary-%s.tgz?token=%s}\n' "$n" "$(made_up)"
+            printf '    npmToken: npm_%s\n    awsKey: AKIA%s\n' "$(pick 'A-Za-z0-9' 36)" "$(pick 'A-Z0-9' 16)"
+            printf '    tarball: https://bucket.example/canary.tgz?X-Amz-Signature=%s\n' "$(pick '0-9a-f' 64)"
+            printf '    //registry.example/:_authToken=%s\n' "$(made_up)"
+          done > "$canary/pnpm-lock.yaml"
+          for n in 1 2 3 4 5; do
+            printf '  /canary-%s@1.0.0:\n    resolution: {integrity: sha512-%s}\n' "$n" "$(checksum)"
+          done > "$sums/pnpm-lock.yaml"
+          for n in 1 2 3 4 5; do
+            printf "const url%s = 'postgres://canary:%s@db.example:5432/nexus';\n" "$n" "$(made_up)"
+          done > "$canary/apps/api/test/config.test.ts"
+          for n in 1 2 3 4 5; do
+            printf "const header%s = 'Bearer %s';\n" "$n" "$(made_up)"
+          done > "$canary/apps/api/test/qa-di-03-create.test.ts"
+          for n in 1 2 3 4 5; do
+            printf "const key%s = '%s';\n" "$n" "$(made_up)"
+          done > "$canary/apps/api/test/qa-di-02-data-issue-db.test.ts"
+          status=0
+          docker run --rm --network none --volume "$PWD:/repo:ro" --volume "$canary:/scan:ro" --workdir /scan \
+            zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            dir --config /repo/.gitleaks.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1 . \
+            > "$log" 2>&1 || status=$?
+          lockstatus=0
+          docker run --rm --network none --volume "$PWD:/repo:ro" --volume "$canary:/scan:ro" --workdir /scan \
+            zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            dir --config /repo/.gitleaks-lockfiles.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1 . \
+            > "$locklog" 2>&1 || lockstatus=$?
+          sumstatus=0
+          docker run --rm --network none --volume "$PWD:/repo:ro" --volume "$sums:/scan:ro" --workdir /scan \
+            zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            dir --config /repo/.gitleaks-lockfiles.toml --verbose --redact --ignore-gitleaks-allow --no-banner --exit-code 1 . \
+            > "$sumlog" 2>&1 || sumstatus=$?
+          for file in "$log" "$locklog" "$sumlog"; do echo "== $file"; cat "$file"; done
+          found() { grep -Eq "Fingerprint:[[:space:]]+(\./)?$2:$3:[0-9]+" "$1"; }
+          failed=0
+          if [ "$status" -ne 1 ]; then echo "::error::the canary scan ended with $status, not 1 (leaks found)"; failed=1; fi
+          if ! found "$log" 'apps/api/test/config\.test\.ts' nexus-database-url-password; then
+            echo "::error::the canary database password in apps/api/test/config.test.ts was not found"; failed=1
+          fi
+          if ! found "$log" 'apps/api/test/qa-di-03-create\.test\.ts' nexus-bearer-token; then
+            echo "::error::the canary Bearer token in apps/api/test/qa-di-03-create.test.ts was not found"; failed=1
+          fi
+          if ! found "$log" 'apps/api/test/qa-di-02-data-issue-db\.test\.ts' nexus-high-entropy-key; then
+            echo "::error::the canary key in apps/api/test/qa-di-02-data-issue-db.test.ts was not found"; failed=1
+          fi
+          if grep -Eq 'Fingerprint:[[:space:]]+(\./)?pnpm-lock\.yaml:' "$log"; then
+            echo "::error::gitleaks now reads pnpm-lock.yaml with .gitleaks.toml: check both lockfile allow-lists (Q792)"; failed=1
+          fi
+          if [ "$lockstatus" -ne 1 ]; then echo "::error::the canary lockfile scan ended with $lockstatus, not 1 (leaks found)"; failed=1; fi
+          count() { { grep -E "Fingerprint:[[:space:]]+(\./)?pnpm-lock\.yaml:$2:($3)([^0-9]|$)" "$1" || true; } | sort -u | wc -l; }
+          planted() {
+            if [ "$(count "$locklog" "$1" "$2")" -ne 5 ]; then
+              echo "::error::the lockfile scan did not find all five canary $3 (rule $1, Q790)"; failed=1
+            fi
+          }
+          planted nexus-high-entropy-key '3|10|17|24|31' 'tokens in a tarball address'
+          planted nexus-lockfile-npm-token '4|11|18|25|32' 'npm tokens'
+          planted nexus-lockfile-aws-access-key '5|12|19|26|33' 'AWS access key ids'
+          planted nexus-lockfile-aws-signature '6|13|20|27|34' 'AWS signatures'
+          planted nexus-lockfile-auth-token '7|14|21|28|35' '_authToken settings'
+          if [ "$(count "$locklog" '[^:]+' '1|2|8|9|15|16|22|23|29|30')" -ne 0 ]; then
+            echo "::error::the lockfile scan found a package or integrity line of the canary lockfile: check its allow-list (Q790)"; failed=1
+          fi
+          if grep -E 'Fingerprint:' "$locklog" | grep -Ev 'Fingerprint:[[:space:]]+(\./)?pnpm-lock\.yaml:' > /dev/null; then
+            echo "::error::the lockfile scan found something outside pnpm-lock.yaml: check the path of its rules (Q790)"; failed=1
+          fi
+          if [ "$sumstatus" -ne 0 ] || grep -q 'Fingerprint:' "$sumlog"; then
+            echo "::error::the lockfile scan of the integrity lines ended with $sumstatus or found one: check its allow-list (Q790)"; failed=1
+          fi
+          exit "$failed"
 
   # Security review L11: known problems in the packages of pnpm-lock.yaml, the web bundle included (Trivy
   # sees only the images). High and critical fail. weekly-scan.yml repeats it without a commit.
@@ -226,6 +704,13 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: pnpm audit --audit-level high
+      # The ignore list of pnpm-workspace.yaml hides an advisory everywhere. This reads the audit without the
+      # list and fails when an accepted advisory is reached by any other path than the accepted one. pnpm ends
+      # with 1 when it reports anything, hence "|| true": the check fails by itself on an output it cannot read.
+      - name: Accepted advisories are reached only as accepted
+        run: |
+          pnpm audit --json --ignore-workspace > "$RUNNER_TEMP/audit.json" || true
+          node infra/scripts/audit-accepted.mjs "$RUNNER_TEMP/audit.json"
 
   # actionlint (with shellcheck) on every workflow: syntax, expressions, unknown inputs and outputs, shell
   # quoting, and text of an event used inside a script. The container has no network.

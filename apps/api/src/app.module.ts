@@ -11,15 +11,19 @@ import { AdminIntegrationsModule } from './modules/admin-integrations/admin-inte
 import { AdminLinkTodosModule } from './modules/admin-link-todos/admin-link-todos.module.js';
 import { AdminProjectsModule } from './modules/admin-projects/admin-projects.module.js';
 import { AuditModule } from './modules/audit/audit.module.js';
+import { BimModule } from './modules/bim/bim.module.js';
+import { ClientTimingsModule } from './modules/client-timings/client-timings.module.js';
 import { AccessModule } from './modules/access/access.module.js';
 import { DataIssuesModule } from './modules/data-issues/data-issues.module.js';
 import { DeviceCardModule } from './modules/device-card/device-card.module.js';
 import { EquipmentModule } from './modules/equipment/equipment.module.js';
 import { EventsModule } from './modules/events/events.module.js';
 import { ClientConfigModule } from './modules/config/client-config.module.js';
+import { ModulesModule } from './modules/modules/modules.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { ProjectSummaryModule } from './modules/project-summary/project-summary.module.js';
 import { ProjectsModule } from './modules/projects/projects.module.js';
+import { SpatialModule } from './modules/spatial/spatial.module.js';
 import { ExplorerModule } from './modules/explorer/explorer.module.js';
 import { TrendsModule } from './modules/trends/trends.module.js';
 
@@ -34,6 +38,7 @@ import { TrendsModule } from './modules/trends/trends.module.js';
     ClientConfigModule,
     ProjectsModule,
     ProjectSummaryModule,
+    ModulesModule,
     EquipmentModule,
     DeviceCardModule,
     AuditModule,
@@ -45,6 +50,9 @@ import { TrendsModule } from './modules/trends/trends.module.js';
     ExplorerModule,
     EventsModule,
     DataIssuesModule,
+    SpatialModule,
+    BimModule,
+    ClientTimingsModule,
   ],
   providers: [
     // Every body, query and param typed with a zod DTO from @nexus/shared is validated (422).

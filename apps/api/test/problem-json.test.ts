@@ -10,6 +10,8 @@ const OTHER_PROJECT = 'cccccccc-0000-4000-8000-00000000000b';
 let t: TestApp;
 beforeAll(async () => {
   t = await createTestApp({ withTestRoutes: true });
+  // Roles limited to their projects: the 404 of the scope guard, which ADR 0024 keeps.
+  t.directory.usePerProjectAccess();
   t.directory.assignUserRole(SITE_USER, 'site_user');
 });
 afterAll(async () => {
@@ -98,6 +100,7 @@ describe('error details do not leak', () => {
       const reply = {
         status: () => reply,
         header: () => reply,
+        hasHeader: () => false,
         send: (b: unknown) => (sent.push(b), reply),
       };
       const host = {
@@ -124,6 +127,7 @@ describe('error details do not leak', () => {
     const reply = {
       status: () => reply,
       header: () => reply,
+      hasHeader: () => false,
       send: (b: Record<string, unknown>) => (sent.push(b), reply),
     };
     const host = {

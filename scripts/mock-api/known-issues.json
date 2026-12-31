@@ -1,0 +1,4 @@
+{
+  "about": "Checks of smoke.mjs that fail because of a problem in docs/proposals/phase2/openapi-phase2.yaml that is already reported to the architect. An entry is { \"check\", \"problem\", \"expect\" }. \"check\" is the line the smoke script prints: \"METHOD path status\", for example \"GET /v1/projects/{projectId}/modules 200\", or \"METHOD path status example=<name>\" for a named example, for example \"POST /v1/projects/{projectId}/models/{modelId}/access 200 example=autodeskViewer\". \"problem\" says what is wrong, for the reader. \"expect\" is a list with a piece of the text of each problem line the check prints. A problem line that no \"expect\" text covers fails the run. So does an entry or a text that matches nothing any more. Remove an entry in the change that fixes the file.",
+  "issues": []
+}

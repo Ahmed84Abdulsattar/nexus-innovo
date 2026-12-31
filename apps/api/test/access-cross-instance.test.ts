@@ -12,6 +12,7 @@ import {
 } from '../src/common/auth/access-context.js';
 import { PostgresAccessDirectory } from '../src/common/auth/postgres-access-directory.js';
 import type { AppConfig } from '../src/config/env.js';
+import { usePerProjectAccess } from './helpers/per-project-access.js';
 
 /** QA S1-01 step 6: two API instances on one database; a change made anywhere is seen by the other. */
 const TENANT = '11111111-2222-4333-8444-555555555555';
@@ -40,6 +41,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('two directory instances (QA
 
   beforeAll(async () => {
     testDb = await createTestDatabase();
+    // Per-project access, by data: the scope rules ADR 0024 keeps (helpers/per-project-access.ts).
+    await usePerProjectAccess(testDb.adminUrl);
     admin = new pg.Client({ connectionString: testDb.adminUrl });
     await admin.connect();
     db = createDatabase({

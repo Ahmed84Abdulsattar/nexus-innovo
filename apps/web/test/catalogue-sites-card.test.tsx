@@ -102,10 +102,12 @@ function show(lastRun: IntegrationRun | null, codes24h: string[] = []) {
       job === 'catalogue_sync'
         ? codes24h.map((code) => ({ code, runs: 2, lastSeenAt: STARTED }))
         : [],
+    notShownRun: null,
   }));
   const health: IntegrationHealth = {
     generatedAt: NOW,
     sourceSystem: 'datoms',
+    enabled: true,
     jobs,
     budget: { windows: [], configuredShare: null, lastCallAt: null, latestRateLimit: null },
     linkTodos: [],

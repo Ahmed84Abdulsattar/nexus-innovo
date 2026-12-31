@@ -11,8 +11,10 @@ import { DB, STATEMENT_TIMEOUT_MS } from '../../src/common/db/database.module.js
 import { configureApp } from '../../src/common/http/configure-app.js';
 import { applySecurity, createHttpAdapter } from '../../src/common/http/security.js';
 import { APP_CONFIG, loadConfig } from '../../src/config/env.js';
+import { MODEL_HOST } from '../../src/modules/bim/autodesk/model-host.js';
 import { mountDocs } from '../../src/openapi/setup.js';
 import { makeKeys, signToken, TEST_ENV, type TestKeys } from './auth.js';
+import { stubModelHost } from './fake-model-host.js';
 
 /**
  * Test users for every role, signed in through the real Entra path (S7-04).
@@ -34,6 +36,8 @@ import { makeKeys, signToken, TEST_ENV, type TestKeys } from './auth.js';
 export interface SeededRole {
   code: string;
   allProjects: boolean;
+  /** access.role.is_default: the role of a user who has no other role (ADR 0024). */
+  isDefault: boolean;
   permissions: ReadonlySet<PermissionKey>;
 }
 
@@ -49,7 +53,7 @@ export interface Principal {
   key: string;
   /** The roles the user holds (through groups or directly). */
   roleCodes: string[];
-  /** Union of those roles; null when the user holds none. */
+  /** Union of those roles; null when the user holds none (no role and no default role). */
   access: EffectiveAccess | null;
   /** False for the deactivated users (every route but the public ones is 403). */
   active: boolean;
@@ -95,13 +99,18 @@ export const testGroupId = (n: number): string =>
   `bbbbbbbb-7704-4000-8000-${String(n).padStart(12, '0')}`;
 
 export async function readSeededRoles(admin: pg.Client): Promise<SeededRole[]> {
-  const { rows } = await admin.query<{ code: string; all_projects: boolean; keys: string[] }>(
-    `SELECT r.code, r.all_projects,
+  const { rows } = await admin.query<{
+    code: string;
+    all_projects: boolean;
+    is_default: boolean;
+    keys: string[];
+  }>(
+    `SELECT r.code, r.all_projects, r.is_default,
             coalesce(array_agg(rp.permission_key ORDER BY rp.permission_key)
                      FILTER (WHERE rp.permission_key IS NOT NULL), '{}') AS keys
        FROM access.role r
        LEFT JOIN access.role_permission rp ON rp.role_code = r.code
-      GROUP BY r.code, r.all_projects
+      GROUP BY r.code, r.all_projects, r.is_default
       ORDER BY r.code`,
   );
   return rows.map((r) => {
@@ -112,6 +121,7 @@ export async function readSeededRoles(admin: pg.Client): Promise<SeededRole[]> {
     return {
       code: r.code,
       allProjects: r.all_projects,
+      isDefault: r.is_default,
       permissions: new Set(r.keys as PermissionKey[]),
     };
   });
@@ -159,6 +169,9 @@ export async function createRoleUsersApp(
     .useValue(apiDb)
     .overrideProvider(JWT_KEY_RESOLVER)
     .useValue(createLocalJWKSet({ keys: [keys.publicJwk] }))
+    // Model access (P2-38) asks the model host for a token: a stub, so the matrix never calls outside.
+    .overrideProvider(MODEL_HOST)
+    .useValue(stubModelHost)
     .compile();
   const app = moduleRef.createNestApplication<NestFastifyApplication>(createHttpAdapter(config));
   const fastifyRoutes: { method: string; url: string }[] = [];
@@ -220,10 +233,13 @@ export async function createRoleUsersApp(
     inactive.push(await make(testOid(100 + n), `(inactive) ${role.code}`, false));
   }
 
+  // A user without a role gets the default role, when the database has one (access.user_roles(), ADR 0024).
+  const defaultRoles = roles.filter((r) => r.isDefault);
+  const defaultCodes = defaultRoles.map((r) => r.code);
   const noRole: Principal = {
     key: '(no role)',
-    roleCodes: [],
-    access: null,
+    roleCodes: defaultCodes,
+    access: unionOf(defaultRoles),
     active: true,
     oid: testOid(90),
     groupIds: [testGroupId(90)],
@@ -233,14 +249,25 @@ export async function createRoleUsersApp(
   };
   const noGroups: Principal = {
     key: '(no groups claim)',
-    roleCodes: [],
-    access: null,
+    roleCodes: defaultCodes,
+    access: unionOf(defaultRoles),
     active: true,
     oid: testOid(91),
     groupIds: [],
     directGrant: false,
     token: await sign(testOid(91), undefined, 'S7-04 no groups claim'),
   };
+  // Deactivated and without a role: the default role must not let a deactivated account in (ADR 0024).
+  inactive.push({
+    key: '(inactive) (no role)',
+    roleCodes: defaultCodes,
+    access: unionOf(defaultRoles),
+    active: false,
+    oid: testOid(190),
+    groupIds: [testGroupId(90)],
+    directGrant: false,
+    token: await sign(testOid(190), [testGroupId(90)], 'S7-04 inactive no role'),
+  });
   const directRole = byCode(options.directRole(roles));
   const direct: Principal = {
     key: `(direct ${directRole.code})`,

@@ -40,7 +40,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('QA 1215: the unread window'
   let reporter: string;
 
   beforeAll(async () => {
-    f = await createFixture();
+    f = await createFixture({ perProjectAccess: true }); // the scope rules, ADR 0024 keeps them
     reporter = await f.addUser('QA reporter');
   }, 180_000);
   afterAll(async () => {

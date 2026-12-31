@@ -1,0 +1,224 @@
+:root {
+  --slate: #122023;
+  --slate2: #1b2e32;
+  --slate3: #24393e;
+  --aqua: #9ef3ee;
+  --text: #e8f1f1;
+  --muted: #9db2b4;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--slate);
+  color: var(--text);
+  font:
+    14px/1.45 Poppins,
+    system-ui,
+    'Segoe UI',
+    sans-serif;
+}
+#app {
+  display: grid;
+  grid-template-columns: 260px 1fr 300px;
+  grid-template-rows: 52px 1fr;
+  height: 100%;
+}
+header {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--slate3);
+  white-space: nowrap;
+}
+.logo {
+  font-weight: 600;
+  letter-spacing: 0.4px;
+}
+.logo b {
+  color: var(--aqua);
+}
+header label {
+  color: var(--muted);
+  font-size: 12px;
+}
+select {
+  margin-left: 6px;
+  background: var(--slate3);
+  color: var(--text);
+  border: 1px solid var(--slate3);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font: inherit;
+}
+nav a {
+  display: inline-block;
+  padding: 5px 12px;
+  border: 1px solid var(--slate3);
+  border-radius: 20px;
+  color: var(--text);
+  text-decoration: none;
+  font-size: 12px;
+}
+nav a.on {
+  border-color: var(--aqua);
+  color: var(--aqua);
+}
+nav a.off {
+  opacity: 0.4;
+  pointer-events: none;
+}
+#times {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+aside {
+  padding: 14px;
+  overflow: auto;
+  background: var(--slate2);
+}
+h2 {
+  margin: 0 0 10px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.floor,
+.btn {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--slate3);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.btn {
+  justify-content: center;
+  background: transparent;
+  border-color: var(--slate3);
+}
+.floor:hover,
+.btn:hover {
+  border-color: #3c5a60;
+}
+.floor.on {
+  border-color: var(--aqua);
+  background: #16363a;
+}
+.floor:disabled,
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.floor small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.note {
+  color: var(--muted);
+  font-size: 12px;
+}
+.note.error {
+  color: #ffb4a8;
+}
+#view {
+  /* The measurement reads the screen: an empty viewer area is this colour, and so is each viewer's background. */
+  background: var(--slate);
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+#view canvas {
+  display: block;
+}
+/* The Autodesk viewer's own loading mark is not the model: the pixel check must not take it for geometry. */
+#view .forge-spinner,
+#view .loading-spinner {
+  display: none !important;
+}
+#props h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 500;
+}
+#props h4 {
+  margin: 14px 0 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--aqua);
+}
+#props dl {
+  display: grid;
+  grid-template-columns: minmax(90px, 40%) 1fr;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+#props dt {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+#props dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 800px) {
+  #app {
+    grid-template-columns: 1fr;
+    grid-template-rows: 52px auto 1fr auto;
+  }
+  header {
+    overflow-x: auto;
+  }
+  #left,
+  #right {
+    max-height: 26vh;
+  }
+  /*
+   * A MEASURED RUN (`&beat=1`, main.ts): the floor list and the properties get a fixed height. Otherwise the floor
+   * list grows when it is filled in after the load, the viewer area below it shrinks and moves, the canvas is
+   * drawn again, and the runner's pixel check reads a stale part of the frames (review H1: the mid-phone "drawn"
+   * came 64 to 486 ms after "floors-ready" only because of that). The runner also checks it (`viewRects`).
+   */
+  .measured #app {
+    grid-template-rows: 52px 26vh 1fr 26vh;
+  }
+}
+
+/*
+ * THE HEARTBEAT OF A MEASUREMENT RUN (`&beat=1`, set by the runner, never for a person). The runner reads the
+ * browser's frames, and the browser only makes a new frame when something on the page changed. A viewer that
+ * draws once and then rests can leave the runner without a frame of the final picture. Two pixels in the corner
+ * of the header, outside the viewer area, change 20 times a second (main.ts), so there is always a next frame
+ * within 50 ms. Tried and dropped: a smooth CSS animation (the browser then composes 60 frames a second, which
+ * in software drawing took time from the viewer) and a stepped one (it gave the recorder no frames).
+ */
+#beat {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 2px;
+  height: 2px;
+  background: var(--aqua);
+  pointer-events: none;
+}

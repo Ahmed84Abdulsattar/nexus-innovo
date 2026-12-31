@@ -1,7 +1,7 @@
 # Nexus handover: your first day
 
 - **For:** a new team member: developer, QA, DevOps, UX or data (backlog S9-01).
-- **State:** written 2026-12-04, checked against the code on 2026-12-16. Check `git log` for newer work.
+- **State:** written 2026-12-04, checked against the code on 2026-12-16; counts and the repo map brought up to date on 2026-12-30 (P2-DOCS). It does not cover phase 2: read the phase 2 path of `docs/00-README.md` ("A new hire's first day") too. Check `git log` for newer work.
 - **Goal:** by the end of the day you can run Nexus, find any file, follow the rules, and know what is decided, what is open and what is left.
 
 ## 1. Your first day
@@ -21,19 +21,20 @@ README.md                how to run locally, checks, commits
 docs/                    the source of truth
   00-README.md … 14-…    product, requirements, architecture, stack, files, database,
                          DATOMS, auth, map, API, frontend, scale, roadmap, testing
-  adr/                   decision records 0001–0017 (and 0000-template.md)
-  open-questions.md      questions and their answers (Q1–Q223, with gaps in the numbers)
+  adr/                   decision records 0001–0026 (and 0000-template.md)
+  open-questions.md      questions and their answers (Q1–Q800, with gaps in the numbers)
   scope/                 what the DATOMS API can supply, per requirement (ADR 0014);
                          gap analysis of the 21 Oct 2026 DATOMS reference
-  sprints/               task plans (S0–S2, D21-events, D21-06-sites, Q64-data-issue) and
-                         an early progress log
+  sprints/               task plans (S0–S2, D21-events, D21-06-sites, Q64-data-issue), an early
+                         progress log, and P2.md (the phase 2 build plan)
   source/                client inputs, read-only: brief, structure sheet, DATOMS reference,
                          DATOMS parameter list, backlog.md (copy of the sprint spreadsheet)
   proposals/             proposals with or without a decision (energy parameters, live push,
-                         web sign-in for the frontend)
+                         web sign-in for the frontend); phase2/ (the phase 2 research and design)
   runbooks/              runbook.md (operations), handover.md (this file), arcgis-key.md,
                          azure-environment.md, release.md, alerts.md,
-                         entra-app-registration.md (sign-in setup for Innovo IT)
+                         entra-app-registration.md (sign-in setup for Innovo IT),
+                         database-entra-auth.md, activation-when-keys-arrive.md
   guide/                 user-guide.md (for Innovo staff)
 apps/
   web/                   React 19 + Vite SPA. features/ per screen, components/map/ wraps ArcGIS
@@ -41,27 +42,35 @@ apps/
   api/                   NestJS 11 (Fastify), REST /v1 + OpenAPI. modules/ per area; every route
                          has a permission decorator and project scope
   worker/                NestJS standalone. The only process that calls DATOMS. jobs/, poll/,
-                         state/, events/, linking/, rollup/, maintenance/, leader/, scheduler/, budget/
+                         state/, events/, linking/, catalogue/, rollup/, maintenance/, leader/,
+                         scheduler/, budget/, common/, config/, db/, observability/
 packages/
-  shared/                types, zod schemas, permission keys, settings classification,
-                         location and event redaction rules
-  datoms-client/         ALL DATOMS knowledge: URLs, limits, budget, errors; every field name in
-                         src/mapping.ts; fixtures/ (recorded responses); scripts/ (the CLI)
-  connectors/core, datoms  the source-neutral SourceConnector interface and the DATOMS connector
-  testing/               fake connector and fixture generators
+  shared/                zod schemas (the types come from them), permission keys, settings
+                         classification, location and event redaction rules, secret-safe env
+  datoms-client/         ALL DATOMS knowledge: api.ts (budget, retries, page walks), http, config;
+                         every field name in src/mapping.ts; fixtures/ (recorded responses);
+                         scripts/ (live CLI, fixture recorder and redactor, fleet analysis)
+  connectors/core, datoms, autodesk-forma  the source-neutral interfaces and the catalogue sync
+                         (core/src/catalogue/), the DATOMS connector, and the Autodesk Forma model
+                         source with its shape reader (phase 2, P2-48c)
+  testing/               the fake connector only (a scripted SourceConnector for worker tests)
   config/                shared tsconfig, ESLint and Vitest presets; import-boundary rules
 db/
   schema.sql             the target schema (kept equal to the migrations by pnpm db:check)
-  migrations/            0001_init.sql (frozen) … 0025_packet_late_index (Q57); one new file per change
+  migrations/            0001_init.sql (frozen) … 0040_building_no_project_point (0026 on: phase 2); one new file per change
   roles.sql              database roles and grants
   seeds/                 dev seeds (local/dev only) and the DATOMS parameter seed (every env)
   src/, scripts/, test/, bench/   the @nexus/db package, its tools, tests and benchmarks
 scripts/                 dev-local.mjs (pnpm dev:local), pg-local.ps1 (Windows PostgreSQL),
-                         gen-backlog.py, check-api-dist.mjs
+                         gen-backlog.py, check-api-dist.mjs, check-doc-links.mjs (+ its test and
+                         allow file), mock-api/ (the phase 2 mock API, a developer tool), demo/ (the laptop
+                         demo, P2-24: `pnpm demo:*`, `runbooks/laptop-demo.md`)
 tests/                   load tests (k6)
+tools/model-bench/       the model route bake-off bench (P2-60): a project of its own, outside the workspace
 infra/                   Bicep for Azure dev and prod (runbooks/azure-environment.md); not deployed yet
 .github/workflows/ci.yml lint, format, typecheck, db:check, build, OpenAPI drift; the tests run in
-                         four parallel jobs (web, db, api, rest)
+                         five parallel parts (web, db, api, api-perf, rest), with the jobs perf-check,
+                         bicep, secrets, audit and workflows; e2e.yml runs the browser tests
 .claude/agents/          the agent roles: architect, backend-api, database, datoms-integration,
                          devops, frontend, qa, security-reviewer
 ```
@@ -73,7 +82,7 @@ infra/                   Bicep for Azure dev and prod (runbooks/azure-environmen
 ## 3. How agents and humans work
 
 - **Agents propose and build. Humans review and merge.** Agents run in their own git worktrees (`.claude/worktrees/`), one backlog task per branch. The branch name and the first line of the commit start with the backlog ID, for example `S2-03 portfolio map`.
-- **Local git only (since 2026-11-18).** Work is merged into the local `main` and is **not pushed**, and no pull requests are opened. A branch is merged (`git merge --no-ff`, never a rebase or squash) only when all of these pass:
+- **Pushed to GitHub (local git only from 2026-11-18 until the repository got its GitHub home).** Branches are pushed to `origin` and opened as pull requests; `ci.yml` and `e2e.yml` run on each. A branch is merged (`git merge --no-ff`, never a rebase or squash) only when all of these pass:
   - lint and `format:check`;
   - the full forced suite (`turbo run typecheck test build --force`, with the database tests);
   - the browser tests when `apps/web` changed;
@@ -132,10 +141,14 @@ Also: equipment queries filter `kind = 'physical'` (ADR 0009). Only prod polls t
   | 0015 | Notifications from DATOMS Customer Events, as reported |
   | 0016 | "Report a data issue": in-app reports, stored apart from DATOMS events |
   | 0017 | Live updates are a 60 s refresh in phase 1; Web PubSub push is deferred |
+  | 0018 to 0023 | Phase 2: BIM from Autodesk Forma, CCTV gateway, daily facts and connector interfaces, materials upload (paused), two roles, model delivery budgets (0023 accepted; the rest proposed) |
+  | 0024 | Open visibility: every signed-in user sees every project |
+  | 0025 | Models and plans streamed from Autodesk in the Autodesk viewer |
+  | 0026 | Automation first: no manual data entry in phase 2; wins over older phase 2 text |
 
 - **Open questions** (`docs/open-questions.md`): the table of questions, who must answer, what each blocks, and the answers with dates. Ahmed's answers are recorded there and in the docs they change.
 - **Scope:** `docs/scope/api-availability.md` says, for each requirement and task, whether DATOMS supplies the data (Build, Build partly, Do not build, Ask).
-- **Sprint plans:** `docs/sprints/` (S0–S2, D21-events, D21-06-sites, Q64-data-issue). **Backlog:** `docs/source/backlog.md`, a copy of the sprint spreadsheet.
+- **Sprint plans:** `docs/sprints/` (S0–S2, D21-events, D21-06-sites, Q64-data-issue, and P2.md for phase 2). **Backlog:** `docs/source/backlog.md`, a copy of the sprint spreadsheet.
 
 ## 6. Open questions waiting on others
 
@@ -182,7 +195,7 @@ These are the main ones on 2026-12-16. The full list and details are in `docs/op
 **Waiting inside the team:**
 
 - App questions, decided by the orchestrator: Q56.
-- Hosting and cost, decided by Ahmed: Q103, Q106.
+- Hosting and cost, decided by Ahmed: Q106, Q293 (Q103 is answered).
 
 ## 7. What is left in phase 1
 

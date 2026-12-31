@@ -180,6 +180,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/projects/{projectId}/modules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The modules connected to a project, with source name and freshness. */
+        get: operations["listProjectModules"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{projectId}/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One request for the panel under the map and the Overview tab. */
+        get: operations["getProjectOverview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/projects/{projectId}/equipment": {
         parameters: {
             query?: never;
@@ -364,6 +398,23 @@ export interface paths {
             cookie?: never;
         };
         get: operations["AdminIntegrationsController_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/integrations/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The source systems Nexus knows, for the health screen (admin). */
+        get: operations["listIntegrationSources"];
         put?: never;
         post?: never;
         delete?: never;
@@ -832,6 +883,91 @@ export interface paths {
         patch: operations["DataIssuesController_update"];
         trace?: never;
     };
+    "/v1/projects/{projectId}/buildings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Buildings of a project with their levels, their shape and their floor slices. */
+        get: operations["listBuildings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{projectId}/zones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Zones of a project with their boundaries. */
+        get: operations["listZones"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{projectId}/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The models of a project that have a current version. */
+        get: operations["listModels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{projectId}/models/{modelId}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Short-lived access to a model's current version, for the Autodesk viewer. */
+        post: operations["createModelAccess"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/client-timings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Timing marks of the model and sheet viewer (no user data). */
+        post: operations["sendClientTimings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -875,6 +1011,10 @@ export interface components {
                     longitude: number;
                     zoom: number;
                 };
+                buildingShapes: {
+                    portfolioMinScale: number;
+                    portfolioMaxProjects: number;
+                };
             };
             enums: {
                 projectStates: {
@@ -904,6 +1044,9 @@ export interface components {
                 latitude: number | null;
                 longitude: number | null;
                 equipmentCount: number;
+                live: boolean;
+                lastDataAt: string | null;
+                liveSources: string[];
             }[];
             nextCursor: string | null;
         };
@@ -957,6 +1100,9 @@ export interface components {
                 siteTypeName: string | null;
                 sourceName?: string | null;
             }[];
+            live: boolean;
+            lastDataAt: string | null;
+            liveSources: string[];
         };
         EquipmentSummaryDto_Output: {
             /** Format: uuid */
@@ -1143,6 +1289,77 @@ export interface components {
                 locationAt: string | null;
             }[];
             nextCursor: string | null;
+        };
+        ProjectModulesDto_Output: {
+            /** Format: uuid */
+            projectId: string;
+            /** Format: date-time */
+            generatedAt: string;
+            live: boolean;
+            lastDataAt: string | null;
+            modules: {
+                /** @enum {string} */
+                key: "site_layout" | "equipment" | "energy" | "manpower" | "trips" | "materials" | "cctv";
+                name: string;
+                sourceSystem: string;
+                sourceName: string;
+                /** @enum {string} */
+                feedKind: "live" | "catalogue" | "static";
+                lastDataAt: string | null;
+                stale: boolean;
+                countsForLive: boolean;
+            }[];
+        };
+        ProjectOverviewDto_Output: {
+            project: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                code: string | null;
+                state: string;
+                district: string | null;
+                emirate: string | null;
+                clientName: string | null;
+                consultantName: string | null;
+                managerName: string | null;
+                type?: string | null;
+                districtId?: string | null;
+                latitude?: number | null;
+                longitude?: number | null;
+                equipmentCount?: number;
+                live: boolean;
+                lastDataAt: string | null;
+                liveSources: string[];
+            };
+            modules: {
+                /** @enum {string} */
+                key: "site_layout" | "equipment" | "energy" | "manpower" | "trips" | "materials" | "cctv";
+                name: string;
+                sourceSystem: string;
+                sourceName: string;
+                /** @enum {string} */
+                feedKind: "live" | "catalogue" | "static";
+                lastDataAt: string | null;
+                stale: boolean;
+                countsForLive: boolean;
+            }[];
+            summaries: {
+                [key: string]: {
+                    /** @enum {string} */
+                    state: "ok" | "no_data" | "error";
+                    headline?: {
+                        value: number | null;
+                        label: string;
+                    };
+                    /** @enum {string} */
+                    valueOrigin?: "source" | "counted";
+                    asOf?: string | null;
+                    lines?: {
+                        label: string;
+                        value: number | null;
+                    }[];
+                };
+            };
         };
         EquipmentPageDto_Output: {
             items: {
@@ -1461,13 +1678,14 @@ export interface components {
             /** Format: date-time */
             generatedAt: string;
             sourceSystem: string;
+            enabled: boolean;
             jobs: {
                 /** @enum {string} */
-                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync";
+                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync";
                 lastRun: {
                     id: string;
                     /** @enum {string} */
-                    job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync";
+                    job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync";
                     /** @enum {string} */
                     status: "running" | "ok" | "partial" | "failed" | "skipped";
                     /** Format: date-time */
@@ -1484,9 +1702,26 @@ export interface components {
                     } | null;
                     /** @enum {string} */
                     detailsState: "ok" | "none" | "unreadable" | "too_large";
-                    details: {
+                    details: ({
+                        warnings?: ({
+                            code: string;
+                        } & {
+                            [key: string]: unknown;
+                        })[];
+                        notShown?: {
+                            /** @enum {string} */
+                            kind: "source_hub" | "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
+                            projectId: string | null;
+                            name: string | null;
+                            /** @enum {string} */
+                            reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point";
+                            count?: number;
+                        }[];
+                        notShownCount?: number;
+                        notShownTruncated?: boolean;
+                    } & {
                         [key: string]: unknown;
-                    } | null;
+                    }) | null;
                 } | null;
                 lastSuccessAt: string | null;
                 lastCompletedAt: string | null;
@@ -1517,6 +1752,22 @@ export interface components {
                     /** Format: date-time */
                     lastSeenAt: string;
                 }[];
+                notShownRun: {
+                    id: string;
+                    /** Format: date-time */
+                    startedAt: string;
+                    notShown?: {
+                        /** @enum {string} */
+                        kind: "source_hub" | "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
+                        projectId: string | null;
+                        name: string | null;
+                        /** @enum {string} */
+                        reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point";
+                        count?: number;
+                    }[];
+                    notShownCount: number;
+                    notShownTruncated: boolean;
+                } | null;
             }[];
             budget: {
                 windows: {
@@ -1542,18 +1793,34 @@ export interface components {
                     remaining: number | null;
                     reset: number | null;
                 } | null;
-            };
+            } | null;
             linkTodos: {
                 /** @enum {string} */
                 entityType: "site" | "asset" | "asset_type" | "status_value";
                 open: number;
             }[];
         };
+        IntegrationSourceListDto_Output: {
+            items: {
+                sourceSystem: string;
+                sourceName: string;
+                enabled: boolean;
+                jobs: ("catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync")[];
+                lastRun: {
+                    /** @enum {string} */
+                    job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync";
+                    /** @enum {string} */
+                    status: "running" | "ok" | "partial" | "failed" | "skipped";
+                    /** Format: date-time */
+                    startedAt: string;
+                } | null;
+            }[];
+        };
         IntegrationRunPageDto_Output: {
             items: {
                 id: string;
                 /** @enum {string} */
-                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync";
+                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync";
                 /** @enum {string} */
                 status: "running" | "ok" | "partial" | "failed" | "skipped";
                 /** Format: date-time */
@@ -1570,9 +1837,26 @@ export interface components {
                 } | null;
                 /** @enum {string} */
                 detailsState: "ok" | "none" | "unreadable" | "too_large";
-                details: {
+                details: ({
+                    warnings?: ({
+                        code: string;
+                    } & {
+                        [key: string]: unknown;
+                    })[];
+                    notShown?: {
+                        /** @enum {string} */
+                        kind: "source_hub" | "source_project" | "model_file" | "model_version" | "building_shape" | "zone" | "floor_plan";
+                        projectId: string | null;
+                        name: string | null;
+                        /** @enum {string} */
+                        reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point";
+                        count?: number;
+                    }[];
+                    notShownCount?: number;
+                    notShownTruncated?: boolean;
+                } & {
                     [key: string]: unknown;
-                } | null;
+                }) | null;
             }[];
             nextCursor: string | null;
         };
@@ -2393,6 +2677,163 @@ export interface components {
             } | null;
             read: boolean;
         };
+        BuildingListDto_Output: {
+            items: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                modelId?: string | null;
+                shape: {
+                    footprint: ({
+                        /** @constant */
+                        type: "Polygon";
+                        coordinates: [
+                            number,
+                            number
+                        ][][];
+                    } | {
+                        /** @constant */
+                        type: "MultiPolygon";
+                        coordinates: [
+                            number,
+                            number
+                        ][][][];
+                    }) | null;
+                    footprintSource: "model" | null;
+                    footprintKind: ("outline" | "bounding_box") | null;
+                    footprintMissingReason: ("not_read_yet" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_project_point") | null;
+                    sourceVersionId: string | null;
+                    baseElevationM: number | null;
+                    heightM: number | null;
+                    groundLevelElevationM: number | null;
+                    drawOffsetM: number;
+                    /** @enum {string} */
+                    display: "none" | "outline" | "block" | "slices";
+                    missing: ("footprint" | "georeference" | "base_elevation" | "height" | "level_elevation" | "top_level_height")[];
+                    updatedAt: string | null;
+                };
+                levels: {
+                    /** Format: uuid */
+                    id: string;
+                    name: string;
+                    elevationM: number | null;
+                    elevationSource: ("model" | "legacy") | null;
+                    heightM: number | null;
+                    sortOrder: number;
+                    modelLevelGuid: string | null;
+                    plan: {
+                        /** Format: uuid */
+                        modelId: string;
+                        /** Format: uuid */
+                        versionId: string;
+                        viewableGuid: string;
+                        name: string;
+                        /** @constant */
+                        role: "2d";
+                        /** @enum {string} */
+                        kind: "sheet" | "view";
+                    } | null;
+                    planMissing: ("no_model" | "no_2d_view_for_level" | "not_read_yet") | null;
+                    arcgisLevelValue?: number | null;
+                    slice: {
+                        bottomM: number;
+                        topM: number;
+                    } | null;
+                    sliceMissing: ("elevation" | "below_ground_unknown_base" | "next_level_unknown" | "same_elevation" | "height") | null;
+                }[];
+            }[];
+        };
+        ZoneListDto_Output: {
+            items: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                kind: string | null;
+                levelId: string | null;
+                buildingId: string | null;
+                boundary: ({
+                    /** @enum {string} */
+                    type: "Polygon" | "MultiPolygon";
+                } & {
+                    [key: string]: unknown;
+                }) | null;
+            }[];
+        };
+        ModelListDto_Output: {
+            items: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                /** @enum {string} */
+                kind: "building" | "site";
+                buildingId?: string | null;
+                buildingCount?: number;
+                levelCount?: number;
+                currentVersion: {
+                    /** Format: uuid */
+                    id: string;
+                    versionNo: number;
+                    /** @enum {string} */
+                    delivery: "aps_viewable" | "arcgis_scene_layer";
+                    /** Format: date-time */
+                    currentSince: string;
+                    georeference: {
+                        anchor: {
+                            latitude: number;
+                            longitude: number;
+                            heightM: number;
+                        };
+                        headingDeg: number;
+                        scale: number;
+                    } | null;
+                };
+            }[];
+        };
+        ModelAccessDto_Output: {
+            /** @constant */
+            delivery: "aps_viewable";
+            /** Format: uuid */
+            versionId: string;
+            urn: string;
+            region: string;
+            token: string;
+            /** Format: date-time */
+            expiresAt: string;
+            expiresInSeconds: number;
+        } | {
+            /** @constant */
+            delivery: "arcgis_scene_layer";
+            /** Format: uuid */
+            versionId: string;
+            /** Format: uri */
+            serviceUrl: string;
+            token: string;
+            /** Format: date-time */
+            expiresAt: string;
+        };
+        ClientTimingsBodyDto: {
+            marks: {
+                /** @enum {string} */
+                mark: "model.open" | "model.access" | "model.first_visible" | "model.full_detail" | "model.level" | "plan.open" | "plan.first_view" | "plan.zoom";
+                ms: number;
+                /** @enum {string} */
+                delivery: "aps_viewable" | "arcgis_scene_layer";
+                /** @enum {string} */
+                cache: "cold" | "warm" | "first_3d_use";
+                /** @enum {string} */
+                network: "slow-2g" | "2g" | "3g" | "4g" | "unknown";
+                /** @enum {string} */
+                device: "phone" | "tablet" | "desktop";
+                bytes?: number;
+                fps?: number;
+                usedMemoryMb?: number;
+                quality?: number;
+                /** Format: uuid */
+                resourceId?: string;
+                resourceVersion?: number;
+                app: string;
+            }[];
+        };
         ProblemFieldError: {
             path: string;
             message: string;
@@ -2909,6 +3350,104 @@ export interface operations {
             };
             /** @description Validation failed; see `errors`. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listProjectModules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The modules, in tab order. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectModulesDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getProjectOverview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Header, modules and summaries. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectOverviewDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3806,7 +4345,9 @@ export interface operations {
     };
     AdminIntegrationsController_health: {
         parameters: {
-            query?: never;
+            query?: {
+                sourceSystem?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3840,12 +4381,59 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listIntegrationSources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The source systems, by code. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationSourceListDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     AdminIntegrationsController_runs: {
         parameters: {
             query: {
-                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync";
+                job: "catalogue_sync" | "asset_state" | "live_poll" | "rollup" | "maintenance" | "events_sync" | "bim_source_sync";
                 status?: "running" | "ok" | "partial" | "failed" | "skipped";
                 from?: string;
                 to?: string;
@@ -4271,7 +4859,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Unknown or disabled source system. A request that fails validation has no `code` and lists `errors`. */
+            /** @description Unknown or disabled source system, or a source of models that has no sites. A request that fails validation has no `code` and lists `errors`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -4282,7 +4870,7 @@ export interface operations {
                          * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
                          * @enum {string}
                          */
-                        code?: "source_system_unavailable";
+                        code?: "source_system_unavailable" | "source_system_not_linkable";
                     };
                 };
             };
@@ -4812,7 +5400,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Not a site item, or a disabled source system. A request that fails validation has no `code` and lists `errors`. */
+            /** @description Not a site item, a disabled source system, or a source of models that has no sites. A request that fails validation has no `code` and lists `errors`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -4823,7 +5411,7 @@ export interface operations {
                          * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
                          * @enum {string}
                          */
-                        code?: "link_todo_not_site" | "source_system_unavailable";
+                        code?: "link_todo_not_site" | "source_system_unavailable" | "source_system_not_linkable";
                     };
                 };
             };
@@ -6034,6 +6622,355 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listBuildings: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The `ETag` of the answer the caller holds. A match answers 304 with no body. */
+                "If-None-Match"?: string;
+            };
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Buildings with levels. */
+            200: {
+                headers: {
+                    /** @description A strong tag of the bytes of this answer. Send it back in `If-None-Match` to get 304 while it is unchanged. */
+                    ETag?: string;
+                    /** @description `private, no-cache`: keep the answer for this user only, and ask before every use. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuildingListDto_Output"];
+                };
+            };
+            /** @description Not changed since the answer the `If-None-Match` tag names. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listZones: {
+        parameters: {
+            query?: {
+                levelId?: string;
+                scope?: "all" | "site" | "level";
+            };
+            header?: {
+                /** @description The `ETag` of the answer the caller holds. A match answers 304 with no body. */
+                "If-None-Match"?: string;
+            };
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Zones. */
+            200: {
+                headers: {
+                    /** @description A strong tag of the bytes of this answer. Send it back in `If-None-Match` to get 304 while it is unchanged. */
+                    ETag?: string;
+                    /** @description `private, no-cache`: keep the answer for this user only, and ask before every use. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ZoneListDto_Output"];
+                };
+            };
+            /** @description Not changed since the answer the `If-None-Match` tag names. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listModels: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The `ETag` of the answer the caller holds. A match answers 304 with no body. */
+                "If-None-Match"?: string;
+            };
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Models with their current version. */
+            200: {
+                headers: {
+                    /** @description A strong tag of the bytes of this answer. Send it back in `If-None-Match` to get 304 while it is unchanged. */
+                    ETag?: string;
+                    /** @description `private, no-cache`: keep the answer for this user only, and ask before every use. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelListDto_Output"];
+                };
+            };
+            /** @description Not changed since the answer the `If-None-Match` tag names. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    createModelAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+                modelId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Access for the wrapper. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelAccessDto_Output"];
+                };
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Not found, or out of the caller's project scope. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description This user asked more than 30 times in a minute; nothing was asked of the model host. Always carries `Retry-After` (seconds). The flood guards (per address, per user) answer 429 without `code`. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before trying again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code?: "model_access_rate_limited";
+                    };
+                };
+            };
+            /** @description The model host is not set up, did not answer in time or refused. Try again later. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code: "model_host_unavailable";
+                    };
+                };
+            };
+        };
+    };
+    sendClientTimings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientTimingsBodyDto"];
+            };
+        };
+        responses: {
+            /** @description The marks were written as metrics. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing, expired or invalid token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Valid token, but missing the access_as_user scope or the required permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Validation failed; see `errors`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description This user sent more than 10 calls in a minute; the marks of this call were not written. Always carries `Retry-After` (seconds). The flood guards (per address, per user) answer 429 without `code`. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before trying again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"] & {
+                        /**
+                         * @description Stable machine-readable case (docs/10 "Errors"). Tell the cases apart by `code`, never by parsing `detail`.
+                         * @enum {string}
+                         */
+                        code?: "client_timings_rate_limited";
+                    };
                 };
             };
         };

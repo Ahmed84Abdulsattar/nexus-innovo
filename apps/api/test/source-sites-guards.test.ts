@@ -104,6 +104,7 @@ const pollRun = (): IntegrationRun => ({
 const health = (): IntegrationHealth => ({
   generatedAt: '2026-12-14T08:02:00.000Z',
   sourceSystem: 'datoms',
+  enabled: true,
   jobs: [
     {
       job: 'catalogue_sync',
@@ -122,6 +123,7 @@ const health = (): IntegrationHealth => ({
         { code: 'projects_retired', runs: 1, lastSeenAt: '2026-12-14T08:00:00.000Z' },
         { code: 'duplicate_ids', runs: 1, lastSeenAt: '2026-12-14T08:00:00.000Z' },
       ],
+      notShownRun: null,
     },
     {
       job: 'live_poll',
@@ -135,6 +137,7 @@ const health = (): IntegrationHealth => ({
       lag: null,
       rollup: null,
       warnings24h: [],
+      notShownRun: null,
     },
   ],
   budget: { windows: [], configuredShare: null, lastCallAt: null, latestRateLimit: null },
@@ -221,13 +224,14 @@ describe('integration health without all projects: no site or link details (defe
     const repo: AdminIntegrationsRepository = {
       health: vi.fn().mockResolvedValue(shared),
       runs: vi.fn().mockResolvedValue({ items: [frozenRun], next: null }),
+      sources: vi.fn().mockResolvedValue([]),
     };
     const controller = new AdminIntegrationsController(repo);
     const query = { job: 'catalogue_sync', limit: 25 } as IntegrationRunsQuery;
 
-    const scopedHealth = await controller.health(principal(false));
+    const scopedHealth = await controller.health(principal(false), { sourceSystem: 'datoms' });
     expect(scopedHealth.jobs[0]!.lastRun?.details).not.toHaveProperty('sites');
-    const fullHealth = await controller.health(principal(true));
+    const fullHealth = await controller.health(principal(true), { sourceSystem: 'datoms' });
     expect(fullHealth.jobs[0]!.lastRun?.details).toHaveProperty('sites');
     expect(fullHealth.jobs[0]!.lastRun?.details).toHaveProperty('linking');
 

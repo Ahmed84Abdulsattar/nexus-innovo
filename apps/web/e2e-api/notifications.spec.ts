@@ -2,7 +2,11 @@ import { mkdirSync } from 'node:fs';
 import process from 'node:process';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { withPerProjectAccess } from './access-mode';
 import { type Query, withDb } from './db';
+
+// These tests are about project scope: they run with per-project access, the way back of ADR 0024 (access-mode.ts).
+withPerProjectAccess();
 
 // Notifications (D21-04c to D21-04e) against the REAL local API (AUTH_MODE=dev) and this run's own database
 // (`nexus_e2e_api_<suffix>`, see db.ts). The spec seeds DATOMS events straight into events.event (migrations 0015 and
@@ -189,10 +193,16 @@ async function checkPage(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
+  // Every button, link and select in the main area is at least 44 px high. Only the elements still in the page are
+  // measured: one React took away after the locator found it is 0 px high and no longer shown (P2-26, Q741). A
+  // failure names the element by its HTML.
   const small = await page
     .locator('main button:visible, main a:visible, main select:visible')
     .evaluateAll((elements) =>
-      elements.filter((el) => el.getBoundingClientRect().height < 44).map((el) => el.outerHTML),
+      elements
+        .filter((el) => el.isConnected)
+        .map((el) => ({ html: el.outerHTML.slice(0, 200), h: el.getBoundingClientRect().height }))
+        .filter((e) => e.h < 44),
     );
   expect(small).toEqual([]);
   const axe = await new AxeBuilder({ page }).include('main').analyze();
@@ -230,8 +240,19 @@ for (const viewport of [
       // A click, then the URL: the box is controlled by the URL, so it changes only after the navigation.
       await page.getByRole('checkbox', { name: 'Unread only' }).click();
       await expect(page).toHaveURL(/\/notifications\?range=30d$/);
+      // 30 days is not the default, so there is a filter to clear: the wait for it to go below means something.
+      await expect(
+        page.getByRole('main').getByRole('button', { name: 'Clear filters' }),
+      ).toBeVisible();
       await page.getByRole('combobox', { name: 'Time' }).selectOption('7d');
       await expect(page).toHaveURL(/\/notifications$/);
+      // The URL changes first; the page renders the default view a moment later (P2-26, Q741: the 44 px check of
+      // a 390 px run once measured "Clear filters" and the 30-day "Load more" while React took them away). Wait
+      // for that view: the box shows 7 days and, with every filter at its default, there is nothing to clear.
+      await expect(page.getByRole('combobox', { name: 'Time' })).toHaveValue('7d');
+      await expect(
+        page.getByRole('main').getByRole('button', { name: 'Clear filters' }),
+      ).toHaveCount(0);
       await expect(page.getByText('E2E nobody sees this')).toHaveCount(0);
       // A table row at 1440 px, a card at 390 px (the Category filter also lists the value, hidden in its menu).
       const item = (text: string) =>

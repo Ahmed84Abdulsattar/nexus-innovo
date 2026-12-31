@@ -9,6 +9,7 @@ import {
   NotFoundException,
   Param,
   Post,
+  Res,
   StreamableFile,
 } from '@nestjs/common';
 import { ApiProduces, ApiResponse, ApiTags } from '@nestjs/swagger';
@@ -28,6 +29,7 @@ import { CurrentAuth, type CurrentAuthValue } from '../access/current-auth.js';
 import { UUID } from '../trends/trends.controller.js';
 import { ExplorerService } from './explorer.service.js';
 import { ExportLimiter } from './export-limiter.js';
+import { ExportSendLimit, type SendingResponse } from './export-send-limit.js';
 
 class ExplorerQueryDto extends createZodDto(explorerQuerySchema) {}
 class ExplorerResponseDto extends createDto(explorerResponseSchema) {}
@@ -50,6 +52,7 @@ export class ExplorerController {
   constructor(
     @Inject(ExplorerService) private readonly service: ExplorerService,
     @Inject(ExportLimiter) private readonly limiter: ExportLimiter,
+    @Inject(ExportSendLimit) private readonly sendLimit: ExportSendLimit,
   ) {}
 
   /** The parameters one asset reports, for the explorer's pickers. */
@@ -97,24 +100,35 @@ export class ExplorerController {
     @CurrentAuth() auth: CurrentAuthValue,
     @CurrentAudit() context: AuditContext,
     @Body() body: ExplorerQueryDto,
+    @Res({ passthrough: true }) reply: { raw: SendingResponse },
   ): Promise<StreamableFile> {
+    // The whole request, read and send, fits in EXPORT_MAX_SEND_SECONDS: the timer starts now, and the read is
+    // told when it runs out (export-send-limit.ts). A client that does not take the file is cut at that time; the
+    // close below frees the slot. An answer that ends early (403, 429, 503) closes the response and clears it.
+    const watch = this.sendLimit.watch(reply.raw, auth.access.userId);
     if (!(await this.service.exportEnabled())) {
       throw new ForbiddenException('CSV export is turned off.');
     }
     // 429 + Retry-After when this user or this instance already runs its share of exports (A-M2b).
     const release = this.limiter.acquire(auth.access.userId);
     try {
-      const { lines } = await this.service.exportCsv(auth.access, body, context);
+      const { lines } = await this.service.exportCsv(auth.access, body, context, () => watch.cutAt);
       const day = new Date().toISOString().slice(0, 10);
       const stream = Readable.from(lines, { objectMode: false });
-      // The rows stay in memory until the response has been sent.
-      stream.once('close', release);
+      // The rows stay in memory until the response has been sent, so the slot is held until the response is closed
+      // (sent whole, or the client left), not until the rows have been read: with compression the compressor reads
+      // them all long before the last byte is on the wire (P2-COMPRESS). A client that has left already gives no
+      // further 'close'; the stream is then closed as soon as it is handed over, and that frees the slot.
+      if (reply.raw.destroyed) stream.once('close', release);
+      else reply.raw.once('close', release);
       return new StreamableFile(stream, {
         type: 'text/csv; charset=utf-8',
         disposition: `attachment; filename="nexus-explorer-${day}.csv"`,
       });
     } catch (error) {
       release();
+      // A read that ran out of the request's time is a cut like any other (one csv_export_cut line), not a 503.
+      this.sendLimit.cutIfDue(watch);
       throw error;
     }
   }
