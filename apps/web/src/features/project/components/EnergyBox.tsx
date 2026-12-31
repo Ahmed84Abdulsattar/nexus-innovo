@@ -9,6 +9,7 @@ import {
   LoadingState,
   RefreshFailedNote,
   showsErrorState,
+  Skeleton,
 } from '../../../components/feedback';
 import { formatDubai } from '../format';
 import { useAssetAccess } from '../useAssetAccess';
@@ -79,7 +80,7 @@ function Box({
   const access = useAssetAccess();
   if (!summary) {
     return (
-      <LiveBox title="Energy" headline="—" footer="Loading">
+      <LiveBox title="Energy" headline={<Skeleton className="h-8 w-16" />} footer="Loading">
         <LoadingState label="Loading energy" />
       </LiveBox>
     );

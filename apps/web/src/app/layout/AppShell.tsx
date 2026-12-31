@@ -6,6 +6,8 @@ import {
   useAdminProjectsGuard,
 } from '../../api/queries';
 import { AccessProvider, accessOf, hasPermission, useAccess, useCurrentUser } from '../../auth';
+import { SigningInScreen, ToastProvider } from '../../components/feedback';
+import { PageTransition } from '../../components/motion';
 import { DataIssueProvider } from '../../features/data-issues';
 import { Header } from './Header';
 import { MainNav } from './MainNav';
@@ -30,11 +32,20 @@ export function AppShell() {
     <AccessProvider access={accessOf(session)}>
       <AdminCacheGuard />
       <DataIssueProvider>
-        <div className="flex min-h-dvh flex-col">
-          <Header session={session} />
-          <MainNav />
-          <Outlet />
-        </div>
+        <ToastProvider>
+          <div className="flex min-h-dvh flex-col">
+            {/* Named for the View Transitions API, so a page change never fades the header and nav. */}
+            <div className="[view-transition-name:nexus-chrome]">
+              <Header session={session} />
+              <MainNav />
+            </div>
+            {/* The page enters with motion (docs/11 "Motion"); the header and nav keep still. */}
+            <PageTransition>
+              <Outlet />
+            </PageTransition>
+          </div>
+          <SigningInScreen active={session.signingIn === true} />
+        </ToastProvider>
       </DataIssueProvider>
     </AccessProvider>
   );

@@ -7,6 +7,7 @@ import {
   REFRESH_FOCUS_TARGET,
   RefreshFailedNote,
   showsErrorState,
+  Skeleton,
 } from '../../../components/feedback';
 import { StateTag } from './StateTag';
 
@@ -18,7 +19,7 @@ function Tile({
   className = '',
 }: {
   title: string;
-  /** `undefined` while unknown: shown as "—", never 0. */
+  /** `undefined` while the summary loads: a skeleton, never 0 and never "—" (which means missing data). */
   value?: number | undefined;
   note?: string | undefined;
   children?: ReactNode;
@@ -34,8 +35,8 @@ function Tile({
         <p className="mt-1 text-2xl font-semibold tracking-tight">
           {value === undefined ? (
             <>
-              <span aria-hidden="true">—</span>
-              <span className="sr-only">No data yet</span>
+              <Skeleton inline className="h-7 w-12" />
+              <span className="sr-only">Loading</span>
             </>
           ) : (
             value
@@ -63,7 +64,16 @@ export function SummaryTiles({
   const data = summary.data;
   // Phones: one compact row that expands on tap, so the Map/List tabs and the map stay near the top.
   const [expanded, setExpanded] = useState(false);
-  const dash = (value: number | undefined) => (value === undefined ? '—' : String(value));
+  // While the summary loads: a skeleton in place of the number (audit item 8: "—" means missing data only).
+  const count = (value: number | undefined) =>
+    value === undefined ? (
+      <>
+        <Skeleton inline className="w-6" />
+        <span className="sr-only">Loading</span>
+      </>
+    ) : (
+      String(value)
+    );
 
   // A failed first load or a 403/404 shows the error; a failed refresh keeps the tiles with a note.
   if (showsErrorState(summary)) {
@@ -86,11 +96,11 @@ export function SummaryTiles({
         className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg border border-border border-t-4 border-t-accent bg-surface-raised px-3 py-2 text-left text-sm shadow-card md:hidden"
       >
         <span>
-          <span className="font-semibold">{dash(data?.total)}</span> projects
+          <span className="font-semibold">{count(data?.total)}</span> projects
           <span aria-hidden="true"> · </span>
-          <span className="font-semibold">{dash(data?.byDistrict.length)}</span> districts
+          <span className="font-semibold">{count(data?.byDistrict.length)}</span> districts
           <span aria-hidden="true"> · </span>
-          <span className="font-semibold">{dash(data?.byType.length)}</span> types
+          <span className="font-semibold">{count(data?.byType.length)}</span> types
         </span>
         <span className="shrink-0 text-xs font-medium text-fg-muted">
           {expanded ? 'Hide details' : 'Details'}
@@ -129,10 +139,11 @@ export function SummaryTiles({
               </ul>
             )
           ) : (
-            <p className="mt-1 text-2xl font-semibold">
-              <span aria-hidden="true">—</span>
-              <span className="sr-only">No data yet</span>
-            </p>
+            <div className="mt-2 space-y-2">
+              <Skeleton className="h-5 w-3/4" />
+              <Skeleton className="h-5 w-1/2" />
+              <span className="sr-only">Loading</span>
+            </div>
           )}
         </Tile>
       </div>

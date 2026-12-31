@@ -6,6 +6,7 @@ import {
   LoadingState,
   RefreshFailedNote,
   showsErrorState,
+  Skeleton,
 } from '../../../components/feedback';
 import { useEquipmentSummary } from '../../../api/queries';
 import { FRESHNESS_LABELS, freshnessCountParts } from '../../../components/data/labels';
@@ -47,7 +48,7 @@ function Box({
 }) {
   if (!summary) {
     return (
-      <LiveBox title="Equipment" headline="—" footer="Loading">
+      <LiveBox title="Equipment" headline={<Skeleton className="h-8 w-16" />} footer="Loading">
         <LoadingState label="Loading equipment" />
       </LiveBox>
     );
