@@ -1,0 +1,294 @@
+name: ui-screenshots
+
+# UI-AUDIT: full-page screenshots of every current screen of apps/web, for the UI redesign. A CI vehicle only: it
+# changes no app code and is not meant to be merged. It starts the laptop demo as the `demo` job of ci.yml does
+# (synthetic data, recorded DATOMS answers, dev sign-in, ports 3710 and 5710; docs/runbooks/laptop-demo.md), signs
+# in as the demo admin as apps/web/e2e-api/polish.spec.ts does, and screenshots every route at 390, 768 and 1440 px
+# in the light theme and at 1440 px in the dark theme. The pictures are the `ui-screenshots` artifact (7 days).
+on:
+  workflow_dispatch:
+  push:
+    branches: [UI-AUDIT]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # The same throw-away PostgreSQL as the `demo` job of ci.yml, trusting every connection (it lives for one job).
+    services:
+      postgres:
+        image: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DEMO_PG_ADMIN_USER: postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      # Chromium for Playwright, as e2e.yml installs it.
+      - name: Playwright version
+        id: playwright
+        run: echo "version=$(pnpm --filter @nexus/web exec playwright --version | tr -dc '0-9.')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: browsers
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-chromium
+      - name: Install Chromium
+        if: steps.browsers.outputs.cache-hit != 'true'
+        run: pnpm --filter @nexus/web exec playwright install chromium
+      - name: Chromium starts (its system libraries are installed only if it does not)
+        run: |
+          start='import("@playwright/test").then(async ({ chromium }) => (await chromium.launch()).close())'
+          if pnpm --filter @nexus/web exec node -e "$start"; then
+            echo "Chromium starts with the libraries of the runner image."
+          else
+            pnpm --filter @nexus/web exec playwright install chromium
+            pnpm --filter @nexus/web exec playwright install-deps chromium
+            pnpm --filter @nexus/web exec node -e "$start"
+          fi
+
+      - name: pnpm demo:start
+        run: pnpm demo:start
+      - name: pnpm demo:check
+        run: pnpm demo:check
+      # The worker polls every 60 s: give it two polls so the latest values and statuses are on the screens.
+      - name: Let the worker's first polls land
+        run: sleep 120
+
+      # The script is written here, not committed, so this branch adds one file only. It sits in apps/web so that
+      # `@playwright/test` resolves from the web app's own dependencies.
+      - name: Write the screenshot script
+        run: |
+          cat > apps/web/ui-audit-shoot.mjs <<'EOF'
+          import { mkdirSync, writeFileSync } from 'node:fs';
+          import process from 'node:process';
+          import { chromium } from '@playwright/test';
+
+          const WEB = 'http://localhost:5710';
+          const API = 'http://localhost:3710';
+          const OUT = process.env.SHOTS_DIR;
+          if (!OUT) throw new Error('SHOTS_DIR is not set');
+          mkdirSync(OUT, { recursive: true });
+          const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+          const firstLine = (e) => String(e?.message ?? e).split('\n')[0].slice(0, 300);
+
+          // The ids of a project and an asset come from the demo's own answers: none is named here.
+          const signIn = await fetch(`${API}/v1/dev/token`, {
+            method: 'POST',
+            headers: { accept: 'application/json', 'content-type': 'application/json' },
+            body: JSON.stringify({ user: 'admin' }),
+          });
+          if (!signIn.ok) throw new Error(`dev sign-in: HTTP ${signIn.status}`);
+          const token = (await signIn.json()).accessToken;
+          async function get(path) {
+            const res = await fetch(`${API}${path}`, {
+              headers: { accept: 'application/json', authorization: `Bearer ${token}` },
+            });
+            return res.ok ? res.json() : undefined;
+          }
+          const projects = (await get('/v1/projects?limit=100'))?.items ?? [];
+          if (projects.length === 0) throw new Error('the portfolio lists no project');
+          let project = projects[0];
+          let asset;
+          for (const p of projects) {
+            const items = (await get(`/v1/projects/${p.id}/assets`))?.items ?? [];
+            if (items.length === 0) continue;
+            project = p;
+            asset = items.find((a) => a.latitude != null && a.longitude != null) ?? items[0];
+            break;
+          }
+          console.log(`project: ${project.name} (${project.id}); asset: ${asset ? `${asset.name} (${asset.id})` : 'none'}`);
+          const P = project.id;
+          const A = asset?.id;
+
+          const routes = [
+            { slug: 'portfolio', path: '/' },
+            { slug: 'portfolio-project-selected', path: `/?project=${P}` },
+            { slug: 'portfolio-empty-search', path: '/?q=zzzz-no-such-project' },
+            { slug: 'project', path: `/projects/${P}` },
+            ...(A ? [{ slug: 'project-asset-selected', path: `/projects/${P}?asset=${A}` }] : []),
+            { slug: 'equipment', path: `/projects/${P}/equipment` },
+            { slug: 'energy', path: `/projects/${P}/energy` },
+            ...(A ? [{ slug: 'device-card', path: `/assets/${A}` }] : []),
+            { slug: 'explorer-empty', path: '/explorer' },
+            { slug: 'explorer', path: A ? `/explorer?project=${P}&asset=${A}` : `/explorer?project=${P}` },
+            { slug: 'notifications', path: '/notifications' },
+            { slug: 'notifications-data-issues', path: '/notifications/data-issues' },
+            { slug: 'data-issues-mine', path: '/data-issues/mine' },
+            { slug: 'admin', path: '/admin' },
+            { slug: 'admin-users', path: '/admin/users' },
+            { slug: 'admin-projects', path: '/admin/projects' },
+            { slug: 'admin-projects-new', path: '/admin/projects/new' },
+            { slug: 'admin-project-detail', path: `/admin/projects/${P}` },
+            { slug: 'admin-linking', path: '/admin/linking' },
+            { slug: 'admin-integrations', path: '/admin/integrations' },
+            { slug: 'dev-components', path: '/dev/components' },
+            { slug: 'dev-states', path: '/dev/states' },
+            { slug: 'not-found', path: '/no-such-page', notFound: true },
+            // Loading states: the data answers are held back, the screen is taken while it waits for them.
+            { slug: 'loading-portfolio', path: '/', hold: (u) => u.pathname.startsWith('/v1/projects') },
+            {
+              slug: 'loading-equipment',
+              path: `/projects/${P}/equipment`,
+              hold: (u) => /^\/v1\/projects\/[^/]+\/equipment/.test(u.pathname),
+            },
+            { slug: 'signed-out', path: '/', signedOut: true },
+          ];
+
+          async function waitNoLoading(page) {
+            const loading = page.getByRole('status').filter({ hasText: /^Loading/ });
+            const until = Date.now() + 45_000;
+            while (Date.now() < until) {
+              if ((await loading.count()) === 0) return true;
+              await sleep(500);
+            }
+            return false;
+          }
+
+          async function capture(context, route, width, theme) {
+            const page = await context.newPage();
+            const file = `${route.slug}__${width}__${theme}.png`;
+            const entry = { file, path: route.path, ok: true, notes: [], pageErrors: [] };
+            page.on('pageerror', (e) => entry.pageErrors.push(firstLine(e)));
+            try {
+              if (route.hold) {
+                await page.route(
+                  (url) => url.origin === API && route.hold(url),
+                  async (r) => {
+                    await sleep(60_000);
+                    await r.continue().catch(() => {});
+                  },
+                );
+              }
+              await page.goto(`${WEB}${route.path}`, { waitUntil: 'domcontentloaded', timeout: 120_000 });
+              if (route.signedOut) {
+                await page.locator('h1').first().waitFor({ state: 'visible', timeout: 60_000 }).catch(() => {});
+                await sleep(2500);
+              } else {
+                await page
+                  .getByRole('banner')
+                  .getByText('Demo Admin')
+                  .first()
+                  .waitFor({ state: 'attached', timeout: 90_000 })
+                  .catch(() => entry.notes.push('the banner never showed "Demo Admin"'));
+                if (route.hold) {
+                  await sleep(2500);
+                } else {
+                  await page.locator('h1').first().waitFor({ state: 'visible', timeout: 60_000 });
+                  if (!(await waitNoLoading(page))) entry.notes.push('still "Loading" after 45 s');
+                  await sleep(1500);
+                }
+              }
+            } catch (e) {
+              entry.ok = false;
+              entry.notes.push(firstLine(e));
+            }
+            entry.url = page.url();
+            entry.h1 = (await page.locator('h1').first().textContent({ timeout: 2000 }).catch(() => null))?.trim() ?? null;
+            if (!route.notFound && entry.h1 && /not found/i.test(entry.h1)) {
+              entry.ok = false;
+              entry.notes.push('rendered the not-found page');
+            }
+            if (await page.getByText(/something went wrong/i).first().isVisible().catch(() => false)) {
+              entry.ok = false;
+              entry.notes.push('shows "Something went wrong"');
+            }
+            try {
+              await page.screenshot({ path: `${OUT}/${file}`, fullPage: true, animations: 'disabled', timeout: 60_000 });
+            } catch (e) {
+              entry.ok = false;
+              entry.notes.push(`screenshot: ${firstLine(e)}`);
+            }
+            await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
+            await page.close().catch(() => {});
+            console.log(`${entry.ok ? 'OK  ' : 'FAIL'} ${file}  h1=${JSON.stringify(entry.h1)}  ${entry.notes.join('; ')}`);
+            return entry;
+          }
+
+          // 1440 light first: it also warms the Vite dev server, so the later passes are quicker.
+          const runs = [
+            { width: 1440, height: 900, theme: 'light' },
+            { width: 768, height: 1024, theme: 'light' },
+            { width: 390, height: 844, theme: 'light' },
+            { width: 1440, height: 900, theme: 'dark' },
+          ];
+          const browser = await chromium.launch();
+          const results = [];
+          for (const run of runs) {
+            for (const signedOut of [false, true]) {
+              const context = await browser.newContext({
+                viewport: { width: run.width, height: run.height },
+                colorScheme: run.theme,
+                deviceScaleFactor: 1,
+              });
+              await context.addInitScript(
+                ([theme, signedIn]) => {
+                  localStorage.setItem('nexus.theme', theme);
+                  if (signedIn) sessionStorage.setItem('nexus.devAuth.user', 'admin');
+                },
+                [run.theme, !signedOut],
+              );
+              for (const route of routes.filter((r) => Boolean(r.signedOut) === signedOut)) {
+                results.push(await capture(context, route, run.width, run.theme));
+              }
+              await context.close();
+            }
+          }
+          await browser.close();
+
+          writeFileSync(`${OUT}/index.json`, `${JSON.stringify({ project: { id: P, name: project.name }, asset: asset ? { id: A, name: asset.name } : null, results }, null, 2)}\n`);
+          const failed = results.filter((r) => !r.ok || r.notes.length > 0 || r.pageErrors.length > 0);
+          writeFileSync(
+            `${OUT}/problems.txt`,
+            failed.map((r) => `${r.file}\t${r.ok ? 'ok' : 'FAILED'}\t${r.notes.join('; ')}\t${r.pageErrors.join(' | ')}`).join('\n') + '\n',
+          );
+          console.log(`${results.length} screens, ${results.filter((r) => !r.ok).length} failed, ${failed.length} with notes`);
+          if (!results.some((r) => r.ok)) process.exit(1);
+          EOF
+      - name: Take the screenshots
+        env:
+          SHOTS_DIR: ${{ runner.temp }}/ui-screenshots
+        run: node apps/web/ui-audit-shoot.mjs
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ui-screenshots
+          path: ${{ runner.temp }}/ui-screenshots/
+          if-no-files-found: error
+          retention-days: 7
+      - name: pnpm demo:stop
+        if: always()
+        run: pnpm demo:stop
+      - name: Keep the demo logs
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: demo-logs
+          path: .demo/logs/
+          if-no-files-found: ignore
+          retention-days: 7
