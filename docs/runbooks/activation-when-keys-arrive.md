@@ -222,7 +222,7 @@ The references have no version, and a reference without a version reads the late
 
 ### 1.9 Models uploaded to Forge buckets (P2-OSS, ADR 0027; Ahmed, then whoever uploads)
 
-**What it is.** A second model source beside Forma: Revit models uploaded to Autodesk Platform Services buckets, which Nexus finds, converts once for the viewer and shows, with no step in Nexus (`docs/07b-other-sources.md` section 1.6). It uses **the same APS application** as section 1 (the five `AUTODESK_*`); the bucket reads use that application's two-legged token, so the buckets must belong to it.
+**What it is.** A second model source beside Forma: models (Revit `.rvt` or `.ifc`, one per building) uploaded to Autodesk Platform Services buckets, which Nexus finds, converts once for the viewer and shows, with no step in Nexus (`docs/07b-other-sources.md` section 1.6). It uses **the same APS application** as section 1 (the five `AUTODESK_*`); the bucket reads use that application's two-legged token, so the buckets must belong to it.
 
 **Config names (no values), worker only, not secrets:**
 
@@ -233,10 +233,14 @@ The references have no version, and a reference without a version reads the late
 
 **On the day:**
 
-1. Create the bucket(s) with the APS application of section 1 (any APS tool or the portal; Nexus never creates, writes or deletes a bucket or an object).
-2. Upload the models under keys `<job number>/<building name>/<file>.rvt` or `<job number>/<file>.rvt`, the job number exactly as the Nexus project's code: `docs/runbooks/how-to-name-uploads.md`.
+1. **Create the bucket(s)** (Ahmed, once), with the client id and secret of the SAME APS application as section 1, outside Nexus. Nexus never creates, writes or deletes a bucket or an object, and its keys cannot.
+   - **Tool:** the "Autodesk Platform Services" extension of VS Code (sign in with the application's client id and secret, then "Create bucket"), or Autodesk's own `POST https://developer.api.autodesk.com/oss/v2/buckets` with a two-legged token of scope `bucket:create`.
+   - **Body:** `bucketKey` (lower case, digits, `-` `_` `.`, 3 to 128 characters, unique across all of APS; a made-up example: `innovo-models-prod`) and `policyKey` **`persistent`** (kept until deleted; never `transient` or `temporary`, which Autodesk deletes after 24 hours or 30 days).
+   - **Region:** the header `x-ads-region`, `US` or `EMEA` (the bucket's storage region; `EMEA` is the nearest to the UAE, so prefer it). A bucket's region cannot be changed later.
+   - **`AUTODESK_OSS_REGION`** (step 3) is the region of the converted copies (Model Derivative): set it to the same region as the bucket (`EMEA` for an `EMEA` bucket, blank for `US`), so the file and its copy stay in one region.
+2. **Upload the models** (whoever uploads, e.g. the BIM team), with the same application's credentials and a token of scope `data:write` or `data:create`: the same VS Code extension ("Upload object"), or Autodesk's signed upload (`GET` then `POST .../objects/{objectKey}/signeds3upload`, a PUT of the bytes to the address it gives between them). Keys `<job number>/<building name>/<file>.rvt` (or `.ifc`) or `<job number>/<file>.rvt`, the job number exactly as the Nexus project's code, letters, digits, `-`, `_`, `.` only, no spaces: `docs/runbooks/how-to-name-uploads.md`. Nexus's own keys are never used to upload.
 3. Set `AUTODESK_OSS_BUCKETS` (and `AUTODESK_OSS_REGION` when the buckets' copies are not in the US) in **your own** git-ignored `.env`, beside the five `AUTODESK_*`, and restart the worker (`pnpm dev:local`). Each name the worker reads for this source: `AUTODESK_OSS_BUCKETS`, `AUTODESK_OSS_REGION` (and the five of section 1).
-4. Check the keys with `pnpm keys:check autodesk`: its line `autodesk.oss` reads one page of each of the first 3 buckets with the application's two-legged token and prints counts only (never a bucket name). It reads the variable with the worker's own parser (Q815), so a value it accepts is one the worker accepts. `FAIL` with `HTTP 403`: the bucket is not this application's. Then step 5.
+4. Check the keys with `pnpm keys:check autodesk`: its line `autodesk.oss` reads one page of each of the first 3 buckets with the application's two-legged token and prints counts only (never a bucket name), and its line `autodesk.oss.order_token` asks for the two-legged `data:read data:write` token the conversion order needs, without sending any order (review L5). It reads the variable with the worker's own parser (Q815), so a value it accepts is one the worker accepts. `FAIL` with `HTTP 403`: the bucket is not this application's. Then step 5.
 5. **Check:**
    - the worker log says `bim source sync ok` (or `partial`) for `bim-source-sync-oss`, and no longer `bim-source-sync-oss is not registered`;
    - `GET /v1/admin/integrations/health?sourceSystem=autodesk_oss` shows the runs; its `notShown[]` names each key that does not fit, each bucket not readable and each conversion that failed, with a fixed reason;

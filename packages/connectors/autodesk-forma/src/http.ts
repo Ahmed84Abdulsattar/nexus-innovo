@@ -292,7 +292,12 @@ export class AutodeskHttp {
         ...(signal ? { signal } : {}),
         maxWaitMs: this.maxBudgetWaitMs,
       });
-      const headers: Record<string, string> = { accept: 'application/json' };
+      // A POST's own headers first (review nit): what the transport sets below always wins over them, so an extra
+      // header can never replace the token, the region or the type.
+      const headers: Record<string, string> = {
+        ...(post?.headers ?? {}),
+        accept: 'application/json',
+      };
       if (withToken) {
         const token = await this.signIn.getToken({
           scopes: post ? post.scopes : [SCOPE_DATA_READ],
@@ -304,8 +309,7 @@ export class AutodeskHttp {
         sentToken = token.accessToken;
         headers.authorization = `Bearer ${token.accessToken}`;
         Object.assign(headers, region);
-        if (post)
-          Object.assign(headers, post.headers ?? {}, { 'content-type': 'application/json' });
+        if (post) headers['content-type'] = 'application/json';
       } else {
         headers.accept = '*/*';
         if (cookies && cookies.length > 0) headers.cookie = cookies.join('; ');

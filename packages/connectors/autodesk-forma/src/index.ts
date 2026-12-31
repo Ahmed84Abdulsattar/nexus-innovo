@@ -30,6 +30,7 @@ export * from './oss/connector.js';
 export * from './oss/factory.js';
 export {
   OSS_KEY_MAX,
+  OSS_MODEL_FILE_TYPES,
   OSS_OBJECT_ID_PREFIX,
   ossBuildingNameOf,
   ossObjectIdOfVersion,

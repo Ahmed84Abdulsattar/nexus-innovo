@@ -156,7 +156,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
     });
 
     it('an upload is linked by its job number, converted once, and shown with its building from the key', async () => {
-      const key = 'JOB-A/Tower North/Tower North.rvt';
+      const key = 'JOB-A/Tower-North/Tower-North.rvt';
       fake.put(BUCKET, key, 'tower v1');
       const first = await run();
       expect(syncRunDetailsSchema.safeParse(first.details).success).toBe(true);
@@ -172,11 +172,11 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(translateStep(first)).toMatchObject({ status: 'ok' });
       expect(first.details.calls).toBeGreaterThan(0);
       expect(await versionsOf(key)).toEqual([
-        { result: 'requested', state: null, retired: false, requested: true },
+        { result: 'ordered', state: null, retired: false, requested: true },
       ]);
       // The model is known, but nothing is shown yet: no version is converted, so no building (model-sync waits).
       expect(await modelOf(key)).toEqual([
-        { name: 'Tower North.rvt', building: null, current: 0, retired: false },
+        { name: 'Tower-North.rvt', building: null, current: 0, retired: false },
       ]);
 
       // The next run sees the conversion finished: ready, read, shown. No second order.
@@ -185,7 +185,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       expect(jobsFor(key)).toHaveLength(1);
       expect((await versionsOf(key))[0]!.result).toBe('ready');
       expect(await modelOf(key)).toEqual([
-        { name: 'Tower North.rvt', building: 'Tower North', current: 1, retired: false },
+        { name: 'Tower-North.rvt', building: 'Tower-North', current: 1, retired: false },
       ]);
 
       // A run later: nothing is ordered again, and the manifest of a ready version is not read again.
@@ -219,7 +219,7 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       const after = await versionsOf(key);
       expect(after).toHaveLength(2);
       expect(after[0]).toMatchObject({ result: 'ready', retired: true });
-      expect(after[1]).toMatchObject({ result: 'requested', retired: false });
+      expect(after[1]).toMatchObject({ result: 'ordered', retired: false });
       tick();
       await run();
       expect((await versionsOf(key))[1]!.result).toBe('ready');
@@ -286,6 +286,171 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       clock += DAY;
       await run();
       expect(fake.calls.filter((c) => c.url === OSS_FAKE_JOB_URL)).toHaveLength(2);
+    });
+
+    /** v1 converted and ready; then the same key changes to v2. */
+    const changedObject = async (key: string): Promise<void> => {
+      fake.put(BUCKET, key, 'villa v1');
+      await run();
+      tick();
+      await run();
+      expect((await versionsOf(key))[0]!.result).toBe('ready');
+      fake.put(BUCKET, key, 'villa v2, changed');
+      tick();
+    };
+    const manifestReads = (from: number): number =>
+      fake.calls.slice(from).filter((c) => c.path.endsWith('/manifest')).length;
+    const jobCalls = () => fake.calls.filter((c) => c.url === OSS_FAKE_JOB_URL).length;
+
+    it('review H1: a changed object whose order is refused (403) is never marked ready from the old manifest', async () => {
+      const key = 'JOB-A/Villa.rvt';
+      await changedObject(key);
+      const from = fake.calls.length;
+      fake.respondOnce(
+        (c) => c.url === OSS_FAKE_JOB_URL,
+        () => new Response('{}', { status: 403 }),
+      );
+      await run();
+      expect((await versionsOf(key))[1]).toMatchObject({ result: 'refused', state: 'http_403' });
+      // Every run of the next 24 h: no manifest read (it is v1's), no order, still not ready.
+      for (let i = 0; i < 4; i += 1) {
+        tick();
+        await run();
+      }
+      clock += DAY - 5 * 15 * MINUTE;
+      await run();
+      expect(manifestReads(from)).toBe(0);
+      expect((await versionsOf(key))[1]).toMatchObject({ result: 'refused', retired: false });
+      expect(await modelOf(key)).toMatchObject([{ current: 1 }]);
+      // A day after the refusal: the forced order is sent again; this time the source takes it.
+      clock += 5 * 15 * MINUTE;
+      await run();
+      expect(jobsFor(key).map((j) => j.force)).toEqual([false, true]);
+      expect((await versionsOf(key))[1]).toMatchObject({ result: 'ordered' });
+      expect(manifestReads(from)).toBe(0);
+      tick();
+      await run();
+      expect((await versionsOf(key))[1]!.result).toBe('ready');
+    });
+
+    it('review H1: a changed object whose order has no known answer (5xx) is not ready on the next run', async () => {
+      const key = 'JOB-A/Villa.rvt';
+      await changedObject(key);
+      const from = fake.calls.length;
+      const ordersBefore = jobCalls();
+      fake.respondOnce(
+        (c) => c.url === OSS_FAKE_JOB_URL,
+        () => new Response('{}', { status: 503 }),
+      );
+      await run();
+      // A POST is sent once: no retry of an order whose arrival is unknown.
+      expect(jobCalls()).toBe(ordersBefore + 1);
+      expect((await versionsOf(key))[1]).toMatchObject({ result: 'unconfirmed', state: null });
+      tick();
+      const next = await run();
+      expect(manifestReads(from)).toBe(0);
+      expect((await versionsOf(key))[1]!.result).toBe('unconfirmed');
+      expect(translateStep(next)).toMatchObject({ status: 'ok' });
+      // Not a line yet: it is still being tried.
+      expect(
+        (next.details.notShown ?? []).filter((l) => l.reason === 'translation_failed'),
+      ).toEqual([]);
+    });
+
+    it('review M1: a conversion that keeps failing is ordered 4 times (waits of 1, 2, 4 days), then never again', async () => {
+      const key = 'JOB-A/Podium.rvt';
+      fake.jobEnd = 'failed';
+      fake.put(BUCKET, key, 'podium');
+      // Three weeks of runs, every 6 hours.
+      let last: BimSourceSyncOutcome | undefined;
+      for (let i = 0; i < 4 * 21; i += 1) {
+        last = await run();
+        clock += 6 * 60 * MINUTE;
+      }
+      expect(jobsFor(key)).toHaveLength(4);
+      const times = await rows<{ tries: number; result: string }>(
+        `SELECT translate_tries AS tries, translate_result AS result FROM bim.source_version`,
+      );
+      expect(times).toEqual([{ tries: 4, result: 'failed' }]);
+      expect(last!.details.notShown).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: 'Podium.rvt', reason: 'translation_failed' }),
+        ]),
+      );
+      // Given up: not read again either.
+      const from = fake.calls.length;
+      clock += 10 * DAY;
+      await run();
+      expect(manifestReads(from)).toBe(0);
+      // Only a new upload starts again.
+      fake.jobEnd = 'success';
+      fake.put(BUCKET, key, 'podium v2, fixed');
+      await run();
+      expect(jobsFor(key)).toHaveLength(5);
+    });
+
+    it('review L1: a version that comes back starts its conversion afresh', async () => {
+      const key = 'JOB-A/Podium.rvt';
+      fake.jobEnd = 'failed';
+      fake.put(BUCKET, key, 'podium');
+      for (let i = 0; i < 4 * 21; i += 1) {
+        await run();
+        clock += 6 * 60 * MINUTE;
+      }
+      expect(jobsFor(key)).toHaveLength(4);
+      fake.remove(BUCKET, key);
+      await run();
+      tick();
+      fake.jobEnd = 'success';
+      fake.put(BUCKET, key, 'podium');
+      await run();
+      // The same bytes, so the same version, revived: its tries are reset, and it is ordered again.
+      expect(jobsFor(key)).toHaveLength(5);
+      expect(
+        await rows(
+          `SELECT translate_tries AS tries, translate_result AS result, retired_at IS NULL AS live
+             FROM bim.source_version`,
+        ),
+      ).toEqual([{ tries: 1, result: 'ordered', live: true }]);
+    });
+
+    it('review L7: an IFC is a model too, converted and shown with its building', async () => {
+      const key = 'JOB-A/Annex.ifc';
+      fake.put(BUCKET, key, 'an ifc');
+      await run();
+      expect(jobsFor(key).map((j) => j.force)).toEqual([false]);
+      tick();
+      await run();
+      expect(await modelOf(key)).toEqual([
+        { name: 'Annex.ifc', building: 'Annex', current: 1, retired: false },
+      ]);
+    });
+
+    it('review L7: a Revit and an IFC in one building folder are several models: neither is shown', async () => {
+      fake.put(BUCKET, 'JOB-A/Podium/Podium.rvt', 'rvt');
+      fake.put(BUCKET, 'JOB-A/Podium/Podium.ifc', 'ifc');
+      const outcome = await run();
+      expect(outcome.details.notShown).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ reason: 'several_models_for_building' }),
+        ]),
+      );
+      expect(fake.jobs).toEqual([]);
+    });
+
+    it('review M3: a key with a space is said as not scopable and never ordered', async () => {
+      fake.put(BUCKET, 'JOB-A/Tower North.rvt', 'a space');
+      const outcome = await run();
+      expect(outcome.details.notShown).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'model_file',
+            name: 'JOB-A/Tower North.rvt',
+            reason: 'object_key_not_scopable',
+          }),
+        ]),
+      );
+      expect(fake.jobs).toEqual([]);
     });
 
     it('says why a key is not shown, and an unknown job number is not linked', async () => {

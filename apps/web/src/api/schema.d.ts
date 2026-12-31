@@ -1714,7 +1714,7 @@ export interface components {
                             projectId: string | null;
                             name: string | null;
                             /** @enum {string} */
-                            reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point" | "object_key_no_job_number" | "object_key_not_in_layout" | "several_models_for_building" | "bucket_not_readable" | "translation_failed";
+                            reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point" | "object_key_no_job_number" | "object_key_not_in_layout" | "object_key_not_scopable" | "several_models_for_building" | "bucket_not_readable" | "translation_failed";
                             count?: number;
                             sourceState?: string;
                         }[];
@@ -1763,7 +1763,7 @@ export interface components {
                         projectId: string | null;
                         name: string | null;
                         /** @enum {string} */
-                        reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point" | "object_key_no_job_number" | "object_key_not_in_layout" | "several_models_for_building" | "bucket_not_readable" | "translation_failed";
+                        reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point" | "object_key_no_job_number" | "object_key_not_in_layout" | "object_key_not_scopable" | "several_models_for_building" | "bucket_not_readable" | "translation_failed";
                         count?: number;
                         sourceState?: string;
                     }[];
@@ -1851,7 +1851,7 @@ export interface components {
                         projectId: string | null;
                         name: string | null;
                         /** @enum {string} */
-                        reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point" | "object_key_no_job_number" | "object_key_not_in_layout" | "several_models_for_building" | "bucket_not_readable" | "translation_failed";
+                        reason: "hub_region_unknown" | "no_project_code_match" | "several_project_code_matches" | "viewable_not_finished" | "viewable_unknown_region" | "duplicate_version_number" | "model_in_other_project" | "levels_pending_newer_version" | "level_unit_unknown" | "no_georeference" | "outline_not_readable" | "geometry_invalid" | "too_far_from_project" | "no_boundary" | "no_view_for_level" | "several_views_for_level" | "unknown_level" | "no_project_point" | "object_key_no_job_number" | "object_key_not_in_layout" | "object_key_not_scopable" | "several_models_for_building" | "bucket_not_readable" | "translation_failed";
                         count?: number;
                         sourceState?: string;
                     }[];

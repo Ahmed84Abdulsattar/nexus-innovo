@@ -79,6 +79,7 @@ export interface SourceModelListingNotShown {
   reason:
     | 'object_key_no_job_number'
     | 'object_key_not_in_layout'
+    | 'object_key_not_scopable'
     | 'several_models_for_building'
     | 'bucket_not_readable';
 }

@@ -26,6 +26,8 @@ export interface ModelLinkTrackOptions {
   onSummary?: (
     summary: Omit<ProjectLinkResult, 'ambiguous'> & { tracked: number; ambiguous: number },
   ) => void;
+  /** The file types that are models of this source (`markModelFiles`). Default `MODEL_FILE_TYPES`. */
+  modelFileTypes?: readonly string[];
 }
 
 /**
@@ -49,7 +51,7 @@ export function createModelLinkTrackStep(options: ModelLinkTrackOptions = {}): B
       const { db, run, sourceSystem } = context;
       const result = await shortTx(db, run.signal, async (trx) => {
         const links = await linkSourceProjects(trx, sourceSystem);
-        const tracked = await markModelFiles(trx, sourceSystem);
+        const tracked = await markModelFiles(trx, sourceSystem, options.modelFileTypes);
         return { ...links, tracked };
       });
       options.onSummary?.({ ...result, ambiguous: result.ambiguous.length });
@@ -69,12 +71,16 @@ export function createModelLinkTrackStep(options: ModelLinkTrackOptions = {}): B
  * and marks, by the rule of Q491, the files the walks of this run found (`markModelFiles`; the links are those the
  * `link` step made earlier in the run). Catalogue only, no request; a row that already says the same is not written.
  */
-export function createModelTrackStep(): BimSourceSyncStep {
+export function createModelTrackStep(
+  options: { modelFileTypes?: readonly string[] } = {},
+): BimSourceSyncStep {
   return {
     name: MODEL_TRACK_STEP_NAME,
     async run(context: BimSourceStepContext): Promise<BimSourceStepResult> {
       const { db, run, sourceSystem } = context;
-      const tracked = await shortTx(db, run.signal, (trx) => markModelFiles(trx, sourceSystem));
+      const tracked = await shortTx(db, run.signal, (trx) =>
+        markModelFiles(trx, sourceSystem, options.modelFileTypes),
+      );
       return { read: 0, written: tracked };
     },
   };

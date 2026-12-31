@@ -68,7 +68,7 @@ import { AutodeskHttp, isKnownRegion } from '../http.js';
 import type { AutodeskManifest } from '../mapping.js';
 import type { AutodeskSignInClient } from '../sign-in.js';
 import {
-  OSS_MODEL_FILE_TYPE,
+  OSS_MODEL_FILE_TYPES,
   isSha1,
   ossObjectIdOfVersion,
   ossTimeMs,
@@ -103,6 +103,12 @@ export interface AutodeskOssConnectorOptions {
   fetch?: typeof fetch;
   /** The part of every Autodesk limit Nexus may use: more than 0, at most 1. Default 0.5. */
   budgetShare?: number;
+  /**
+   * Review M2: the request budget to share instead of one of its own. The worker gives the Forma connector and this
+   * one the SAME budget (`createAutodeskRequestBudget`), so the two sources together keep to Nexus's share of each
+   * Autodesk limit (Q430, docs/07b section 4). Its share is then set by whoever made it.
+   */
+  budget?: RequestBudget<AutodeskEndpointClass>;
   timeoutMs?: number;
   maxBudgetWaitMs?: number;
   maxAttempts?: number;
@@ -138,6 +144,8 @@ export class AutodeskOssConnector
   readonly translator: AutodeskOssTranslator;
   readonly buckets: readonly string[];
   readonly region: string;
+  /** The client this connector signs in with (the worker shares one with the Forma connector). */
+  readonly signIn: AutodeskSignInClient;
   private readonly http: AutodeskHttp;
   /** The Forma connector's reads of what Autodesk made of a file: the manifest, the level data, the outline. */
   private readonly reader: AutodeskFormaConnector;
@@ -154,11 +162,14 @@ export class AutodeskOssConnector
     if (!isKnownRegion(region)) throw new RangeError('autodesk: not a region Autodesk lists');
     this.buckets = buckets;
     this.region = region;
-    this.budget = new RequestBudget<AutodeskEndpointClass>({
-      classes: AUTODESK_LIMITS,
-      share: options.budgetShare ?? 0.5,
-      now: this.now,
-    });
+    this.signIn = options.signIn;
+    this.budget =
+      options.budget ??
+      new RequestBudget<AutodeskEndpointClass>({
+        classes: AUTODESK_LIMITS,
+        share: options.budgetShare ?? 0.5,
+        now: this.now,
+      });
     const transport = {
       signIn: options.signIn,
       budget: this.budget,
@@ -486,8 +497,12 @@ export class AutodeskOssConnector
       attempts += answer.attempts;
       const rows = Array.isArray(answer.body?.items) ? (answer.body.items as unknown[]) : undefined;
       if (rows === undefined) throw new AutodeskRequestError('oss_objects', 'invalid_answer');
-      let fresh = 0;
+      const startedAt = startAt;
       for (const row of rows) {
+        // The next page starts after the last row of this one, valid or not (review L6): a row that cannot be read
+        // is counted once, never again on the next page.
+        const rowKey = keyOfRow(row);
+        if (rowKey !== undefined && (startAt === undefined || rowKey > startAt)) startAt = rowKey;
         const object = bucketObjectOf(row, bucket);
         if (!object) {
           invalid += 1;
@@ -497,14 +512,12 @@ export class AutodeskOssConnector
         if (seen.has(object.objectKey)) continue;
         seen.add(object.objectKey);
         objects.push(object);
-        fresh += 1;
-        startAt = object.objectKey;
       }
       // Only whether a next page exists is read: the address it gives is never followed.
       const more = typeof answer.body?.next === 'string' && answer.body.next !== '';
       if (!more) return { objects, invalid, attempts, cut: false };
       // A next page that would start where this one did: not a real answer, and never a loop.
-      if (fresh === 0) return { objects, invalid, attempts, cut: true };
+      if (startAt === startedAt) return { objects, invalid, attempts, cut: true };
     }
   }
 
@@ -516,7 +529,19 @@ export class AutodeskOssConnector
   }
 }
 
-/** One row of a bucket list, as the reference names its fields. The object's id must be the one of its key. */
+/** The key of a list row, when it has one: where the next page starts. */
+function keyOfRow(row: unknown): string | undefined {
+  if (typeof row !== 'object' || row === null) return undefined;
+  const { objectKey } = row as Record<string, unknown>;
+  return typeof objectKey === 'string' && objectKey !== '' ? objectKey : undefined;
+}
+
+/**
+ * One row of a bucket list, as the reference names its fields. The object's id must be the one of its key, raw or
+ * URL-encoded (review L6; which one Autodesk gives is checked on the first real run, Q843). The id is kept as
+ * Autodesk gave it: it is the viewer's urn. A key too long or of other characters is NOT dropped here: the listing
+ * says why it is not shown (`object_key_not_scopable`).
+ */
 function bucketObjectOf(row: unknown, bucket: string): BucketObject | undefined {
   if (typeof row !== 'object' || row === null) return undefined;
   const { objectKey, objectId, bucketKey } = row as Record<string, unknown>;
@@ -524,7 +549,6 @@ function bucketObjectOf(row: unknown, bucket: string): BucketObject | undefined 
   if (bucketKey !== undefined && bucketKey !== bucket) return undefined;
   const split = splitOssObjectId(objectId);
   if (!split || split.bucketKey !== bucket || split.objectKey !== objectKey) return undefined;
-  if (objectId.length > 500) return undefined;
   return { objectKey, objectId };
 }
 
@@ -533,7 +557,14 @@ function severalModels(objects: readonly BucketObject[]): SourceModelListingNotS
   const byFolder = new Map<string, string[]>();
   for (const object of objects) {
     const key = parseOssKey(object.objectKey);
-    if (!key.ok || key.folder === undefined || key.fileType !== OSS_MODEL_FILE_TYPE) continue;
+    if (
+      !key.ok ||
+      key.folder === undefined ||
+      key.fileType === undefined ||
+      !OSS_MODEL_FILE_TYPES.includes(key.fileType)
+    ) {
+      continue;
+    }
     const folder = `${key.jobNumber}/${key.folder}`;
     byFolder.set(folder, [...(byFolder.get(folder) ?? []), object.objectKey]);
   }

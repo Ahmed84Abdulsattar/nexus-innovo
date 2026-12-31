@@ -61,6 +61,11 @@ export interface BimSourceSyncStepsOptions {
    * it found ready (`onlyTranslated`). Not given (Forma): neither.
    */
   translate?: ModelTranslateStepOptions;
+  /**
+   * P2-OSS review L7: the file types that are models of this source (`markTracked`). Default `MODEL_FILE_TYPES`
+   * (Revit, Q491); the Forge bucket source gives Revit and IFC.
+   */
+  modelFileTypes?: readonly string[];
 }
 
 /**
@@ -100,8 +105,13 @@ export function createBimSourceSyncSteps(
     ...afterModelSync,
   ];
   return {
-    link: createModelLinkTrackStep(options.linkTrack),
-    markTracked: createModelTrackStep(),
+    link: createModelLinkTrackStep({
+      ...options.linkTrack,
+      ...(options.modelFileTypes ? { modelFileTypes: options.modelFileTypes } : {}),
+    }),
+    markTracked: createModelTrackStep(
+      options.modelFileTypes ? { modelFileTypes: options.modelFileTypes } : {},
+    ),
     afterVersions: options.zoneReader
       ? withZoneStep(
           afterVersions,

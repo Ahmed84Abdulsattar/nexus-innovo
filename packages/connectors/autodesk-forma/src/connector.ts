@@ -205,6 +205,8 @@ export class AutodeskFormaConnector
    * `integration.cursor` and gives it back with `budget.restore()` after a restart (docs/07b section 4).
    */
   readonly budget: RequestBudget<AutodeskEndpointClass>;
+  /** The client this connector signs in with (the worker shares one between its two Autodesk sources). */
+  readonly signIn: AutodeskSignInClient;
   private readonly http: AutodeskHttp;
   private readonly pageLimit: number;
   private readonly maxLevelDataBytes: number;
@@ -214,6 +216,7 @@ export class AutodeskFormaConnector
 
   constructor(options: AutodeskFormaConnectorOptions) {
     this.now = options.now ?? Date.now;
+    this.signIn = options.signIn;
     this.budget =
       options.budget ??
       new RequestBudget<AutodeskEndpointClass>({

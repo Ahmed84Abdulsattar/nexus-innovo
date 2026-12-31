@@ -108,9 +108,9 @@ export type BimSourceVersionWorkerUpdate = Pick<
  */
 export type BimSourceVersionTranslateUpdate = Pick<
   Updateable<BimSourceVersion>,
-  'translate_requested_at' | 'translate_checked_at' | 'translate_source_state'
+  'translate_requested_at' | 'translate_checked_at' | 'translate_source_state' | 'translate_tries'
 > & {
-  translate_result?: 'requested' | 'waiting' | 'ready' | 'failed' | 'refused' | null;
+  translate_result?: 'ordered' | 'unconfirmed' | 'refused' | 'waiting' | 'ready' | 'failed' | null;
 };
 
 /** A sheet or a view. `kind` is null when the source does not say which: it is never guessed from a name. */

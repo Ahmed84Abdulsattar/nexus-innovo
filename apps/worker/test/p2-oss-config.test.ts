@@ -12,8 +12,9 @@ import {
 import { describe, expect, it } from 'vitest';
 import { loadWorkerConfig, type WorkerConfig } from '../src/config/env.js';
 import {
+  autodeskModelSource,
   createWorkerAutodeskConnector,
-  createWorkerAutodeskSignIn,
+  createWorkerAutodeskShared,
   createWorkerOssConnector,
   ossModelSource,
 } from '../src/jobs/bim-source-sync/autodesk-model-source.js';
@@ -47,9 +48,9 @@ const autodeskEnv = (): Record<string, string> => {
 };
 
 const ossSteps = (config: WorkerConfig): string[] | null => {
-  const signIn = createWorkerAutodeskSignIn(config.autodesk, config.autodeskOss !== undefined);
+  const shared = createWorkerAutodeskShared(config.autodesk, config.autodeskOss !== undefined);
   const steps = workerOssBimSourceSyncSteps(
-    createWorkerOssConnector(signIn, config.autodeskOss),
+    createWorkerOssConnector(shared, config.autodeskOss),
     config,
   );
   return steps ? steps.afterVersions!.map((step) => step.name) : null;
@@ -102,7 +103,7 @@ describe('the Forge bucket source of the worker (P2-OSS)', () => {
       'shape-fill',
     ]);
     const connector = createWorkerOssConnector(
-      createWorkerAutodeskSignIn(config.autodesk, true),
+      createWorkerAutodeskShared(config.autodesk, true),
       config.autodeskOss,
     )!;
     expect(connector.region).toBe('EMEA');
@@ -126,17 +127,24 @@ describe('the Forge bucket source of the worker (P2-OSS)', () => {
     );
   });
 
-  it('the Forma connector and the bucket connector share one sign-in client', () => {
+  it('the Forma connector and the bucket connector share ONE sign-in client and ONE request budget (review M2)', () => {
     const config = loadWorkerConfig({
       ...base,
       ...autodeskEnv(),
       AUTODESK_OSS_BUCKETS: 'synthetic-a',
     });
-    const signIn = createWorkerAutodeskSignIn(config.autodesk, true);
-    expect(signIn).not.toBeNull();
-    expect(createWorkerAutodeskConnector(config.autodesk, signIn)).not.toBeNull();
-    expect(createWorkerOssConnector(signIn, config.autodeskOss)).not.toBeNull();
+    const shared = createWorkerAutodeskShared(config.autodesk, true)!;
+    expect(shared).not.toBeNull();
+    const forma = createWorkerAutodeskConnector(config.autodesk, shared)!;
+    const oss = createWorkerOssConnector(shared, config.autodeskOss)!;
+    // The same objects, not equal copies: one exchange limit and one share of every Autodesk limit for both.
+    expect(forma.signIn).toBe(shared.signIn);
+    expect(oss.signIn).toBe(shared.signIn);
+    expect(forma.budget).toBe(shared.budget);
+    expect(oss.budget).toBe(shared.budget);
+    expect(autodeskModelSource(forma).budget).toBe(ossModelSource(oss).budget);
     expect(createWorkerOssConnector(null, config.autodeskOss)).toBeNull();
-    expect(createWorkerOssConnector(signIn, undefined)).toBeNull();
+    expect(createWorkerOssConnector(shared, undefined)).toBeNull();
+    expect(createWorkerAutodeskShared(undefined, true)).toBeNull();
   });
 });

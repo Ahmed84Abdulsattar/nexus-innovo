@@ -692,6 +692,22 @@ export class BimSourceStore {
       for (const { id, set } of updates) {
         await trx.updateTable('bim.source_version').set(set).where('id', '=', id).execute();
       }
+      // P2-OSS review L1: a version that comes back (revived) or is numbered anew is a new upload of that content.
+      // What its conversion bookkeeping says is of before: its converted copy may since be another content's (a
+      // bucket object keeps its id). So it starts again: never ordered, never looked at, no tries. NULL and 0 on
+      // every Forma version already, so this changes no Forma row.
+      const restart = updates
+        .filter(({ set }) => set.retired_at === null || set.version_no !== undefined)
+        .map(({ id }) => id);
+      if (restart.length > 0) {
+        await sql`UPDATE bim.source_version
+                     SET translate_requested_at = NULL, translate_checked_at = NULL, translate_result = NULL,
+                         translate_source_state = NULL, translate_tries = 0
+                   WHERE id = ANY(${restart}::uuid[])
+                     AND (translate_requested_at IS NOT NULL OR translate_checked_at IS NOT NULL
+                          OR translate_result IS NOT NULL OR translate_source_state IS NOT NULL
+                          OR translate_tries <> 0)`.execute(trx);
+      }
       let retired = 0;
       if (miss) {
         const result = await sql<{ retired: boolean }>`

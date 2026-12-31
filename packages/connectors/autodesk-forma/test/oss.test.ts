@@ -17,12 +17,16 @@ import { describe, expect, it } from 'vitest';
 import { AutodeskOssConnector } from '../src/oss/connector.js';
 import { parseOssBuckets } from '../src/oss/factory.js';
 import {
+  OSS_KEY_MAX,
+  OSS_MODEL_FILE_TYPES,
+  OSS_OBJECT_ID_PREFIX,
   ossBuildingNameOf,
   ossObjectIdOfVersion,
   ossTimeMs,
   ossVersionId,
   ossVersionNo,
   parseOssKey,
+  splitOssObjectId,
 } from '../src/oss/keys.js';
 import { TRANSLATE_JOB_SCOPES } from '../src/oss/translate-job.js';
 import { AutodeskSignInClient, viewerTokenRequest } from '../src/sign-in.js';
@@ -62,8 +66,8 @@ function setUp(options: { withJobScopes?: boolean; buckets?: string[] } = {}): {
 /** A bucket with two job numbers: one with two building folders, one with a model at its top. */
 function seeded(): { fake: OssShapedBuckets; connector: AutodeskOssConnector } {
   const kit = setUp();
-  kit.fake.put(BUCKET, 'JOB-A/Tower North/Tower North.rvt', 'tower north v1');
-  kit.fake.put(BUCKET, 'JOB-A/Tower North/Tower North plans.pdf', 'plans');
+  kit.fake.put(BUCKET, 'JOB-A/Tower-North/Tower-North.rvt', 'tower north v1');
+  kit.fake.put(BUCKET, 'JOB-A/Tower-North/Tower-North-plans.pdf', 'plans');
   kit.fake.put(BUCKET, 'JOB-A/Podium/Podium.rvt', 'podium v1');
   kit.fake.put(BUCKET, 'JOB-B/Villa.rvt', 'villa v1');
   return kit;
@@ -71,11 +75,11 @@ function seeded(): { fake: OssShapedBuckets; connector: AutodeskOssConnector } {
 
 describe('the key layout (the linker of P2-OSS, keys.ts)', () => {
   it('reads the two forms, and the building name of each', () => {
-    expect(parseOssKey('JOB-1/Tower A/Tower A.rvt')).toEqual({
+    expect(parseOssKey('JOB-1/Tower-A/Tower-A.rvt')).toEqual({
       ok: true,
       jobNumber: 'JOB-1',
-      folder: 'Tower A',
-      fileName: 'Tower A.rvt',
+      folder: 'Tower-A',
+      fileName: 'Tower-A.rvt',
       fileType: 'rvt',
     });
     expect(parseOssKey('JOB-1/Villa.RVT')).toEqual({
@@ -84,7 +88,7 @@ describe('the key layout (the linker of P2-OSS, keys.ts)', () => {
       fileName: 'Villa.RVT',
       fileType: 'rvt',
     });
-    expect(ossBuildingNameOf('JOB-1/Tower A/Tower A.rvt')).toBe('Tower A');
+    expect(ossBuildingNameOf('JOB-1/Tower-A/Tower-A.rvt')).toBe('Tower-A');
     expect(ossBuildingNameOf('JOB-1/Villa.rvt')).toBe('Villa');
     expect(ossBuildingNameOf('JOB-1/no-extension')).toBe('no-extension');
   });
@@ -98,9 +102,6 @@ describe('the key layout (the linker of P2-OSS, keys.ts)', () => {
       'JOB-1/Tower/',
       'JOB-1/../Tower.rvt',
       'JOB-1/./Tower.rvt',
-      'JOB-1/Tow\u0000er.rvt',
-      `JOB-1/${'x'.repeat(400)}.rvt`,
-      '',
     ]) {
       expect(parseOssKey(bad), JSON.stringify(bad)).toEqual({
         ok: false,
@@ -108,11 +109,48 @@ describe('the key layout (the linker of P2-OSS, keys.ts)', () => {
       });
       expect(ossBuildingNameOf(bad)).toBeUndefined();
     }
+    // Review M3: a key the one-file viewer token cannot name, or too long for the catalogue, is said as such.
+    for (const bad of [
+      'JOB-1/Tower A/Tower A.rvt',
+      ' JOB-1 /Tower.rvt',
+      'JOB-1/Tow\u0000er.rvt',
+      'JOB-1/Tower%20A.rvt',
+      'JOB-1/Tour é.rvt',
+      'JOB-1/Tower;A.rvt',
+      `JOB-1/${'x'.repeat(OSS_KEY_MAX)}.rvt`,
+      '',
+    ]) {
+      expect(parseOssKey(bad), JSON.stringify(bad)).toEqual({
+        ok: false,
+        reason: 'object_key_not_scopable',
+      });
+      expect(ossBuildingNameOf(bad)).toBeUndefined();
+    }
+    // The longest key read keeps the version id within the catalogue's 500 with the longest bucket key.
+    const longest = `JOB-1/${'x'.repeat(OSS_KEY_MAX - 10)}.rvt`;
+    expect(parseOssKey(longest).ok).toBe(true);
+    expect(
+      ossVersionId(ossFakeObjectId('b'.repeat(128), longest), 'a'.repeat(40)).length,
+    ).toBeLessThanOrEqual(500);
   });
 
-  it('keeps the job number exactly as written: the worker trims and matches it (Q490)', () => {
-    expect(parseOssKey(' JOB-1 /Tower.rvt')).toMatchObject({ ok: true, jobNumber: ' JOB-1 ' });
+  it('keeps the job number exactly as written: the worker matches it exactly (Q490)', () => {
+    expect(parseOssKey('JOB-1/Tower.rvt')).toMatchObject({ ok: true, jobNumber: 'JOB-1' });
     expect(parseOssKey('job-1/Tower.rvt')).toMatchObject({ ok: true, jobNumber: 'job-1' });
+  });
+
+  it('takes IFC as a model too (review L7), and splits an id whose key is URL-encoded (review L6)', () => {
+    expect(OSS_MODEL_FILE_TYPES).toEqual(['rvt', 'ifc']);
+    expect(parseOssKey('JOB-1/Tower-A/Tower-A.ifc')).toMatchObject({ ok: true, fileType: 'ifc' });
+    expect(splitOssObjectId(`${OSS_OBJECT_ID_PREFIX}${BUCKET}/JOB-1%2FVilla.rvt`)).toEqual({
+      bucketKey: BUCKET,
+      objectKey: 'JOB-1/Villa.rvt',
+    });
+    expect(splitOssObjectId(`${OSS_OBJECT_ID_PREFIX}${BUCKET}/JOB-1/Villa.rvt`)).toEqual({
+      bucketKey: BUCKET,
+      objectKey: 'JOB-1/Villa.rvt',
+    });
+    expect(splitOssObjectId(`${OSS_OBJECT_ID_PREFIX}${BUCKET}/bad%E0%A4%A`)).toBeUndefined();
   });
 
   it('a version id is the object and its sha1; only that form gives an object back', () => {
@@ -194,17 +232,28 @@ describe('the project list: one project per job number of each bucket', () => {
     const { fake, connector } = seeded();
     fake.put(BUCKET, 'Loose.rvt', 'no job number');
     fake.put(BUCKET, 'JOB-C/a/b/Deep.rvt', 'too deep');
-    fake.put(BUCKET, 'JOB-A/Podium/Podium second.rvt', 'two models in one building');
+    fake.put(BUCKET, 'JOB-A/Podium/Podium-second.rvt', 'two models in one building');
     const pages = await drain(connector.listProjects());
     expect(pages.flatMap((p) => p.projects).map((p) => p.jobNumber)).toEqual(['JOB-A', 'JOB-B']);
     expect([...connector.listingNotShown()].sort((a, b) => a.name.localeCompare(b.name))).toEqual([
-      { name: 'JOB-A/Podium/Podium second.rvt', reason: 'several_models_for_building' },
+      { name: 'JOB-A/Podium/Podium-second.rvt', reason: 'several_models_for_building' },
       { name: 'JOB-A/Podium/Podium.rvt', reason: 'several_models_for_building' },
       { name: 'JOB-C/a/b/Deep.rvt', reason: 'object_key_not_in_layout' },
       { name: 'Loose.rvt', reason: 'object_key_no_job_number' },
     ]);
     // A key that does not fit is not a row the list dropped: the list is still complete.
     expect(pages.at(-1)?.complete).toBe(true);
+  });
+
+  it('a Revit and an IFC in one building folder are several models too (review L7)', async () => {
+    const { fake, connector } = seeded();
+    fake.put(BUCKET, 'JOB-A/Podium/Podium.ifc', 'the same building as IFC');
+    fake.put(BUCKET, 'JOB-B/Annex.ifc', 'one IFC at the top: its own building');
+    await drain(connector.listProjects());
+    expect([...connector.listingNotShown()].sort((a, b) => a.name.localeCompare(b.name))).toEqual([
+      { name: 'JOB-A/Podium/Podium.ifc', reason: 'several_models_for_building' },
+      { name: 'JOB-A/Podium/Podium.rvt', reason: 'several_models_for_building' },
+    ]);
   });
 
   it('reads every page of a large bucket, and a bucket it cannot read is said, not dropped', async () => {
@@ -241,10 +290,10 @@ describe('the walk of one job number', () => {
     expect(pages.flatMap((p) => p.items).map((i) => [i.kind, i.path])).toEqual([
       ['folder', 'JOB-A'],
       ['folder', 'JOB-A/Podium'],
-      ['folder', 'JOB-A/Tower North'],
+      ['folder', 'JOB-A/Tower-North'],
       ['file', 'JOB-A/Podium/Podium.rvt'],
-      ['file', 'JOB-A/Tower North/Tower North plans.pdf'],
-      ['file', 'JOB-A/Tower North/Tower North.rvt'],
+      ['file', 'JOB-A/Tower-North/Tower-North-plans.pdf'],
+      ['file', 'JOB-A/Tower-North/Tower-North.rvt'],
     ]);
     const file = pages.flatMap((p) => p.items).find((i) => i.path === 'JOB-A/Podium/Podium.rvt')!;
     expect(file.externalId).toBe(ossFakeObjectId(BUCKET, 'JOB-A/Podium/Podium.rvt'));
@@ -253,14 +302,14 @@ describe('the walk of one job number', () => {
 
   it('leaves out the models of a building folder that holds several', async () => {
     const { fake, connector } = seeded();
-    fake.put(BUCKET, 'JOB-A/Podium/Podium second.rvt', 'two');
+    fake.put(BUCKET, 'JOB-A/Podium/Podium-second.rvt', 'two');
     const project = { externalId: `${BUCKET}/JOB-A`, hubExternalId: BUCKET };
     const paths = (await drain(connector.walkFolders(project)))
       .flatMap((p) => p.items)
       .map((i) => i.path);
     expect(paths).not.toContain('JOB-A/Podium/Podium.rvt');
-    expect(paths).not.toContain('JOB-A/Podium/Podium second.rvt');
-    expect(paths).toContain('JOB-A/Tower North/Tower North.rvt');
+    expect(paths).not.toContain('JOB-A/Podium/Podium-second.rvt');
+    expect(paths).toContain('JOB-A/Tower-North/Tower-North.rvt');
   });
 });
 
@@ -437,22 +486,37 @@ describe('the order of a conversion: the one write-like call (ADR 0027)', () => 
     await expect(worker.getToken({ scopes: ['data:write'], grant: 'two_legged' })).rejects.toThrow(
       AutodeskScopeError,
     );
+    // Review L4: the job scopes are pinned: a client cannot be built with any other set.
+    for (const jobScopes of [
+      ['data:read', 'data:write', 'data:create'],
+      ['data:read', 'bucket:create'],
+      ['data:read'],
+      ['data:write'],
+    ]) {
+      expect(
+        () => new AutodeskSignInClient({ serviceAccount: syntheticAccount(), jobScopes }),
+        jobScopes.join(' '),
+      ).toThrow(AutodeskScopeError);
+    }
     expect(fake.calls.filter((c) => c.url === OSS_FAKE_TOKEN_URL)).toEqual([]);
   });
 });
 
 describe('viewer tokens of a bucket version (ADR 0025 decision 7)', () => {
-  it('the one-file scope names the raw object urn, not the version id', () => {
+  it('a bucket version always gets the two-legged one-file token of the raw object urn, whatever the choice', () => {
     const objectId = ossFakeObjectId(BUCKET, 'JOB-B/Villa.rvt');
     const version = ossVersionId(objectId, 'c'.repeat(40));
-    expect(viewerTokenRequest('two_legged_one_file', version)).toEqual({
-      grant: 'two_legged',
-      scopes: [`data:read:${objectId}`],
-    });
-    expect(viewerTokenRequest('service_account_viewables', version)).toEqual({
-      grant: 'service_account',
-      scopes: ['viewables:read'],
-    });
+    // Review M3 (Q847): the bucket is the application's; the service account's tokens are not used on it.
+    for (const choice of [
+      'two_legged_one_file',
+      'service_account_one_file',
+      'service_account_viewables',
+    ] as const) {
+      expect(viewerTokenRequest(choice, version), choice).toEqual({
+        grant: 'two_legged',
+        scopes: [`data:read:${objectId}`],
+      });
+    }
     // A Forma version id is unchanged.
     expect(
       viewerTokenRequest('service_account_one_file', 'urn:adsk.wipprod:fs.file:vf.x?version=2'),

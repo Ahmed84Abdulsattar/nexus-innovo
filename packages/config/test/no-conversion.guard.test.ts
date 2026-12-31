@@ -474,4 +474,19 @@ describe('the excepted tooling (tools/model-bench) never ships', { timeout: 60_0
       /\.(ifc|ifczip|ifcxml|frag|rvt|nwd|nwc|dwg|glb|gltf|svf2?|fbx|obj|skp|3dm)$/i;
     expect(all.filter((name) => isExcepted(name) && MODEL_FILE.test(name))).toEqual([]);
   });
+
+  it('review L4: the API and the web never name the order client, its scopes or its translator', () => {
+    // The order's token is the worker's alone (ADR 0027 decision 6): the API's sign-in client is never built with
+    // job scopes, and nothing of the browser could ask for one.
+    const ORDER_NAMES =
+      /createAutodeskWorkerSignInClient|TRANSLATE_JOB_SCOPES|AutodeskOssTranslator|jobScopes/;
+    expect(ORDER_NAMES.test('signIn = new AutodeskSignInClient({ jobScopes })')).toBe(true);
+    expect(ORDER_NAMES.test('createAutodeskSignInClient(env)')).toBe(false);
+    // Every file of the two apps, tests included: a test that built such a client would hide the rule.
+    const apps = all.filter(
+      (name) => /^apps\/(api|web)\//.test(name) && CODE.test(name) && !GENERATED.has(name),
+    );
+    expect(apps.length).toBeGreaterThan(100);
+    expect(apps.filter((name) => ORDER_NAMES.test(read(name)))).toEqual([]);
+  });
 });

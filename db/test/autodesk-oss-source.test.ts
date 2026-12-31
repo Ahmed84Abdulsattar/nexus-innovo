@@ -90,13 +90,16 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0041_autodesk_oss_source (P
       expect(
         await set(
           worker,
-          `translate_requested_at = now(), translate_checked_at = now(), translate_result = 'requested'`,
+          `translate_requested_at = now(), translate_checked_at = now(), translate_result = 'ordered', translate_tries = 1`,
         ),
       ).toBeUndefined();
-      for (const word of ['waiting', 'ready', 'failed', 'refused']) {
+      for (const word of ['unconfirmed', 'refused', 'waiting', 'ready', 'failed']) {
         expect(await set(worker, `translate_result = '${word}'`), word).toBeUndefined();
       }
       expect(await set(worker, `translate_result = 'done'`)).toBe('23514');
+      expect(await set(worker, `translate_result = 'requested'`)).toBe('23514');
+      expect(await set(worker, `translate_tries = -1`)).toBe('23514');
+      expect(await set(worker, `translate_tries = NULL`)).toBe('23502');
       expect(await set(worker, `translate_source_state = 'timeout'`)).toBeUndefined();
       expect(await set(worker, `translate_source_state = 'http_403'`)).toBeUndefined();
       expect(await set(worker, `translate_source_state = 'two words'`)).toBe('23514');
@@ -140,6 +143,12 @@ describe.skipIf(testDatabaseAdminUrl === undefined)('0041_autodesk_oss_source (P
         const e = new pg.Client({ connectionString: empty.adminUrl });
         await e.connect();
         try {
+          // A cursor row of the source (a saved budget) also stops the down, with the same friendly refusal.
+          await e.query(
+            `INSERT INTO integration.cursor (source_system, job, value) VALUES ('autodesk_oss', 'bim-source-sync-oss', '{}')`,
+          );
+          await expect(downEmpty()).rejects.toMatchObject({ code: '55000' });
+          await e.query(`DELETE FROM integration.cursor WHERE source_system = 'autodesk_oss'`);
           expect((await downEmpty()).applied).toEqual(FROM_0041);
           expect((await e.query(`SELECT 1 FROM core.source_system WHERE code = 'autodesk_oss'`)).rows).toEqual([]);
           expect(

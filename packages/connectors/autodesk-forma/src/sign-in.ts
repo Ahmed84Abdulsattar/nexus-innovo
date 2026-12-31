@@ -35,6 +35,7 @@ import {
 import { AutodeskConfigError, AutodeskRequestError, AutodeskScopeError } from './errors.js';
 import { readCapped } from './body.js';
 import { ossObjectIdOfVersion } from './oss/keys.js';
+import { TRANSLATE_JOB_SCOPES } from './oss/translate-job.js';
 
 /** The environment variables of the service account, by name. Values come from `.env` or Key Vault (hard rule 10). */
 export const AUTODESK_ENV = {
@@ -107,14 +108,17 @@ export function viewerTokenRequest(
   /** The file version's id as Autodesk lists it (not base64). */
   versionUrn: string,
 ): { grant: 'service_account' | 'two_legged'; scopes: string[] } {
-  // A Forge bucket version (P2-OSS) is the object and its sha1: the one-file scope names the object itself, the
-  // raw object URN (the scopes page: "a raw URN and not a Base64 encoded URN").
-  const resource = ossObjectIdOfVersion(versionUrn) ?? versionUrn;
+  // A Forge bucket version (P2-OSS) is the object and its sha1. Its token is ALWAYS the application's two-legged
+  // token for that one object, whatever the choice (review M3, Q847): the bucket is the application's, and the
+  // service account's tokens (choices 1 and 3) are not verified on it. The one-file scope names the object itself,
+  // the raw object URN (the scopes page: "a raw URN and not a Base64 encoded URN"). A Forma version keeps the choice.
+  const ossObject = ossObjectIdOfVersion(versionUrn);
+  if (ossObject !== undefined) return { grant: 'two_legged', scopes: [oneFileScope(ossObject)] };
   switch (choice) {
     case 'service_account_one_file':
-      return { grant: 'service_account', scopes: [oneFileScope(resource)] };
+      return { grant: 'service_account', scopes: [oneFileScope(versionUrn)] };
     case 'two_legged_one_file':
-      return { grant: 'two_legged', scopes: [oneFileScope(resource)] };
+      return { grant: 'two_legged', scopes: [oneFileScope(versionUrn)] };
     case 'service_account_viewables':
       return { grant: 'service_account', scopes: [SCOPE_VIEWABLES_READ] };
   }
@@ -124,6 +128,13 @@ export function viewerTokenRequest(
  * The only scopes this package asks for. The one-file form takes a version id: letters, digits and the marks an
  * Autodesk id has, never a space (a space would start a second scope).
  */
+/**
+ * The ONE scope set beyond reading a client may be built with (P2-OSS, ADR 0027, review L4): the order of a
+ * conversion's, exactly, from the one file that may name it (`oss/translate-job.ts`). Only a set; this file sends
+ * no order (the import brings no request with it: `AutodeskOssTranslator` needs a transport this file never makes).
+ */
+const JOB_SCOPES: readonly string[] = [...TRANSLATE_JOB_SCOPES].sort();
+
 const READ_SCOPE = /^(data:read|viewables:read|data:read:urn:[A-Za-z0-9._:\-/?=%+]{1,512})$/;
 
 export interface AutodeskToken {
@@ -264,11 +275,10 @@ export class AutodeskSignInClient {
     this.#maxCachedTokens = Math.max(1, options.maxCachedTokens ?? 500);
     if (options.jobScopes !== undefined) {
       const scopes = [...new Set(options.jobScopes)].sort();
-      // Plain scope words only, and the read scope among them: never a one-file form, never a space.
+      // Review L4: EXACTLY the order's two scopes, nothing else: never another write scope, never a one-file form.
       if (
-        scopes.length < 2 ||
-        !scopes.includes(SCOPE_DATA_READ) ||
-        scopes.some((scope) => !/^[a-z]+:[a-z]+$/.test(scope))
+        scopes.length !== JOB_SCOPES.length ||
+        scopes.some((scope, i) => scope !== JOB_SCOPES[i])
       ) {
         throw new AutodeskScopeError();
       }

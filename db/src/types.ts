@@ -236,6 +236,7 @@ export interface BimSourceVersion {
   translate_requested_at: Timestamp | null;
   translate_result: string | null;
   translate_source_state: string | null;
+  translate_tries: Generated<number>;
   updated_at: Generated<Timestamp>;
   version_no: number;
 }

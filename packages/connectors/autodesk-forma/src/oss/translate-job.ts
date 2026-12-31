@@ -46,8 +46,8 @@ const FORCE_HEADER = 'x-ads-force';
 
 /** The manifest states of a job that ended without a copy (the manifest page: `failed`, `timeout`). */
 const FAILED_STATES = new Set(['failed', 'timeout']);
-/** The viewer's format (ADR 0025 decision 4). */
-const VIEWER_FORMAT = 'svf2';
+/** The formats the viewer opens (ADR 0025 decision 4): the one ordered (`svf2`), and the older `svf`. */
+const VIEWER_FORMATS: readonly string[] = ['svf2', 'svf'];
 
 /** A read of a version's manifest: the bucket connector's `readManifest` (a GET). */
 export type OssManifestRead = (
@@ -64,7 +64,10 @@ export function translationStateOf(
   const said = sourceState !== undefined ? { sourceState } : {};
   if (sourceState === MANIFEST_STATE_DONE) {
     return {
-      state: manifest.outputTypes.includes(VIEWER_FORMAT) ? 'ready' : 'missing_format',
+      // Ready only when a viewer derivative is itself finished (its own status), not only the manifest (review nit).
+      state: (manifest.readyOutputTypes ?? []).some((type) => VIEWER_FORMATS.includes(type))
+        ? 'ready'
+        : 'missing_format',
       ...said,
     };
   }

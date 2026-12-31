@@ -3,8 +3,8 @@ import {
   createAutodeskShapeReader,
   ossBuildingNameOf,
   type AutodeskFormaConnector,
+  OSS_MODEL_FILE_TYPES,
   type AutodeskOssConnector,
-  type AutodeskSignInClient,
 } from '@nexus/connectors-autodesk-forma';
 import { createDatomsConnector, datomsMode } from '@nexus/connectors-datoms';
 import type { Database } from '@nexus/db';
@@ -19,12 +19,13 @@ import { AssetStateJob } from './asset-state.job.js';
 import {
   AUTODESK_CONNECTOR,
   AUTODESK_OSS_CONNECTOR,
-  AUTODESK_SIGN_IN,
+  AUTODESK_SHARED,
   autodeskModelSource,
   createWorkerAutodeskConnector,
-  createWorkerAutodeskSignIn,
+  createWorkerAutodeskShared,
   createWorkerOssConnector,
   ossModelSource,
+  type WorkerAutodeskShared,
 } from './bim-source-sync/autodesk-model-source.js';
 import { createBimSourceSyncSteps } from './bim-source-sync/bim-source-sync-steps.factory.js';
 import {
@@ -84,6 +85,8 @@ export function workerOssBimSourceSyncSteps(
   if (!connector) return null;
   return createBimSourceSyncSteps(connector, {
     translate: { translator: connector.translator, listing: connector },
+    // Review L7: Revit and IFC are models of this source (one per building: `several_models_for_building`).
+    modelFileTypes: OSS_MODEL_FILE_TYPES,
     modelSync: { buildingName: (file) => ossBuildingNameOf(file.path) },
     ...(config.autodeskShapeReaderEnabled === true
       ? { shapeReader: createAutodeskShapeReader(connector) }
@@ -166,20 +169,21 @@ export function workerOssBimSourceSyncSteps(
     // P2-28: the model source catalogue sync (Q706). The Autodesk connector is built only when the five AUTODESK_*
     // variables are set (config/env.ts; some but not all refuses the start-up). With none: no connector, no model
     // source, no steps, and the job is not registered, so nothing calls outside.
-    // ONE sign-in client for both Autodesk sources (P2-OSS): the conversion order's scopes only with buckets set.
+    // ONE sign-in client and ONE request budget for both Autodesk sources (P2-OSS, review M2): the conversion
+    // order's scopes only with buckets set.
     {
-      provide: AUTODESK_SIGN_IN,
+      provide: AUTODESK_SHARED,
       inject: [WORKER_CONFIG],
-      useFactory: (config: WorkerConfig): AutodeskSignInClient | null =>
-        createWorkerAutodeskSignIn(config.autodesk, config.autodeskOss !== undefined),
+      useFactory: (config: WorkerConfig): WorkerAutodeskShared | null =>
+        createWorkerAutodeskShared(config.autodesk, config.autodeskOss !== undefined),
     },
     {
       provide: AUTODESK_CONNECTOR,
-      inject: [WORKER_CONFIG, AUTODESK_SIGN_IN],
+      inject: [WORKER_CONFIG, AUTODESK_SHARED],
       useFactory: (
         config: WorkerConfig,
-        signIn: AutodeskSignInClient | null,
-      ): AutodeskFormaConnector | null => createWorkerAutodeskConnector(config.autodesk, signIn),
+        shared: WorkerAutodeskShared | null,
+      ): AutodeskFormaConnector | null => createWorkerAutodeskConnector(config.autodesk, shared),
     },
     {
       provide: MODEL_SOURCE,
@@ -199,11 +203,11 @@ export function workerOssBimSourceSyncSteps(
     // it no connector, no source, no steps, and the job is not registered.
     {
       provide: AUTODESK_OSS_CONNECTOR,
-      inject: [WORKER_CONFIG, AUTODESK_SIGN_IN],
+      inject: [WORKER_CONFIG, AUTODESK_SHARED],
       useFactory: (
         config: WorkerConfig,
-        signIn: AutodeskSignInClient | null,
-      ): AutodeskOssConnector | null => createWorkerOssConnector(signIn, config.autodeskOss),
+        shared: WorkerAutodeskShared | null,
+      ): AutodeskOssConnector | null => createWorkerOssConnector(shared, config.autodeskOss),
     },
     {
       provide: OSS_MODEL_SOURCE,

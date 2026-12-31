@@ -1,7 +1,8 @@
 import { TRANSLATE_JOB_SCOPES } from './translate-job.js';
 import { AutodeskOssConnector, type AutodeskOssConnectorOptions } from './connector.js';
 import { createAutodeskSignInClient, type AutodeskSignInClient } from '../sign-in.js';
-import { OSS_BUCKET_KEY } from '../endpoints.js';
+import { RequestBudget } from '@nexus/connectors-core';
+import { AUTODESK_LIMITS, OSS_BUCKET_KEY, type AutodeskEndpointClass } from '../endpoints.js';
 
 /** The environment variables of the Forge bucket source (P2-OSS), by name. Values come from `.env` or Key Vault. */
 export const AUTODESK_OSS_ENV = {
@@ -60,4 +61,20 @@ export function createAutodeskOssConnector(
   options: Omit<AutodeskOssConnectorOptions, 'signIn'>,
 ): AutodeskOssConnector {
   return new AutodeskOssConnector({ ...options, signIn });
+}
+
+/**
+ * ONE request budget of every Autodesk endpoint class, for a process that runs both Autodesk sources (review M2): the
+ * worker gives it to the Forma connector and to the bucket connector, so their calls together keep to Nexus's share
+ * of each limit (Q430). The share (default 0.5, the worker's half; the job sets `bim.source_budget_share`) is the
+ * budget's own.
+ */
+export function createAutodeskRequestBudget(
+  options: { share?: number; now?: () => number } = {},
+): RequestBudget<AutodeskEndpointClass> {
+  return new RequestBudget<AutodeskEndpointClass>({
+    classes: AUTODESK_LIMITS,
+    share: options.share ?? 0.5,
+    ...(options.now ? { now: options.now } : {}),
+  });
 }

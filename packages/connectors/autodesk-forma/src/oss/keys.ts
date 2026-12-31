@@ -1,28 +1,43 @@
 /**
  * P2-OSS: HOW AN UPLOADED OBJECT'S NAME (ITS KEY) SAYS WHERE IT BELONGS (Ahmed, 2026-12-30; Q842). Pure: no request.
  *
- * Innovo uploads each Revit model to a Forge (OSS) bucket under a key of one of two forms:
+ * Innovo uploads each model (Revit `.rvt` or `.ifc`; which one Innovo keeps follows the P2-60 bake-off) to a Forge (OSS)
+ * bucket under a key of one of two forms:
  *
  *   <job number>/<building name>/<file>.rvt     the building is the folder
- *   <job number>/<file>.rvt                     the building is the file's name, without `.rvt`
+ *   <job number>/<file>.rvt                     the building is the file's name, without its extension
  *
  * The first part is the Nexus project's job number, matched EXACTLY by the worker like a Forma project's code
  * (`validJobNumber` of `bim-source-sync`, then `core.project.code`, Q490). Nothing is guessed:
  *
+ * - a key of other characters than `A-Z a-z 0-9 . _ -` and `/`, or longer than `OSS_KEY_MAX`, cannot be named in a
+ *   one-file viewer token (the scope holds the object's id, and a space would start a second scope) nor kept in the
+ *   catalogue: `object_key_not_scopable` (review M3, Q847);
  * - a key with no `/` names no job number (`object_key_no_job_number`);
- * - a key with more parts, an empty part (`a//b`, a `/` at an end), a `.` or `..` part, a control character, or more
- *   than `OSS_KEY_MAX` characters does not follow the layout (`object_key_not_in_layout`);
- * - two or more model files in ONE building folder name no single model for the building: none of them is shown
- *   (`several_models_for_building`). Two models at the job's top are two buildings, by their file names.
+ * - a key with more parts, an empty part (`a//b`, a `/` at an end) or a `.` or `..` part does not follow the layout
+ *   (`object_key_not_in_layout`);
+ * - two or more model files (`.rvt` and `.ifc` alike) in ONE building folder name no single model for the building:
+ *   none of them is shown (`several_models_for_building`). Two models at the job's top are two buildings, by their
+ *   file names.
  *
- * Other files of a valid key (a PDF, an IFC) are listed as files and not shown as models (`MODEL_FILE_TYPES`).
+ * Other files of a valid key (a PDF) are listed as files and not shown as models (`OSS_MODEL_FILE_TYPES`).
  */
 
-/** The longest key that is read. The catalogue's id holds at most 500 characters, the bucket's URN included. */
-export const OSS_KEY_MAX = 400;
+/**
+ * The longest key that is read. The object's id (`urn:adsk.objects:os.object:<bucket>/<key>`, the bucket at most 128)
+ * stays within 456 characters, so a version's id (`<object id>#<sha1>`) fits the catalogue's 500 and the one-file
+ * scope its 512.
+ */
+export const OSS_KEY_MAX = 300;
 
-/** The extension of a model file (lower case), as `MODEL_FILE_TYPES` of the worker. */
-export const OSS_MODEL_FILE_TYPE = 'rvt';
+/** The characters a key may have (review M3): the one-file scope's own, `/` between the parts. */
+const SCOPABLE_KEY = /^[A-Za-z0-9._\-/]+$/;
+
+/**
+ * The model file types of this source (lower case), the worker's tracked types for it (review L7): Revit and IFC.
+ * Model Derivative converts both to SVF2; which one Innovo keeps in the buckets follows the P2-60 bake-off.
+ */
+export const OSS_MODEL_FILE_TYPES: readonly string[] = ['rvt', 'ifc'];
 
 /** The prefix of an object's own id (`objectId` in a bucket list): `urn:adsk.objects:os.object:<bucket>/<key>`. */
 export const OSS_OBJECT_ID_PREFIX = 'urn:adsk.objects:os.object:';
@@ -32,7 +47,10 @@ const VERSION_MARK = '#';
 const SHA1 = /^[0-9a-f]{40}$/;
 
 export type OssKeyNotShownReason =
-  'object_key_no_job_number' | 'object_key_not_in_layout' | 'several_models_for_building';
+  | 'object_key_no_job_number'
+  | 'object_key_not_in_layout'
+  | 'object_key_not_scopable'
+  | 'several_models_for_building';
 
 export type OssKey =
   | {
@@ -47,13 +65,10 @@ export type OssKey =
     }
   | { ok: false; reason: OssKeyNotShownReason };
 
-// eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u001f\u007f]/;
-
-/** The parts of one key, or why it does not follow the layout. */
+/** The parts of one key, or why it is not shown. */
 export function parseOssKey(key: string): OssKey {
-  if (key.length < 1 || key.length > OSS_KEY_MAX || CONTROL.test(key)) {
-    return { ok: false, reason: 'object_key_not_in_layout' };
+  if (key.length < 1 || key.length > OSS_KEY_MAX || !SCOPABLE_KEY.test(key)) {
+    return { ok: false, reason: 'object_key_not_scopable' };
   }
   const parts = key.split('/');
   if (parts.length === 1) return { ok: false, reason: 'object_key_no_job_number' };
@@ -66,7 +81,8 @@ export function parseOssKey(key: string): OssKey {
     dot > 0 && dot < fileName.length - 1 ? fileName.slice(dot + 1).toLowerCase() : '';
   return {
     ok: true,
-    jobNumber: parts[0]!,
+    // Trimmed like the link's job number (`validJobNumber`); the key has no space anyway (`SCOPABLE_KEY`).
+    jobNumber: parts[0]!.trim(),
     ...(parts.length === 3 ? { folder: parts[1]! } : {}),
     fileName,
     ...(/^[a-z0-9]{1,16}$/.test(extension) ? { fileType: extension } : {}),
@@ -94,7 +110,19 @@ export function splitOssObjectId(
   const rest = objectId.slice(OSS_OBJECT_ID_PREFIX.length);
   const slash = rest.indexOf('/');
   if (slash < 1 || slash === rest.length - 1) return undefined;
-  return { bucketKey: rest.slice(0, slash), objectKey: rest.slice(slash + 1) };
+  const bucketKey = rest.slice(0, slash);
+  const raw = rest.slice(slash + 1);
+  // Review L6: the list may give the key in the id URL-encoded (`%2F` for `/`; not verified, Q843). A key Nexus
+  // reads has no `%` of its own (`SCOPABLE_KEY`), so a `%` here is an encoding, and the key is its decoding.
+  let objectKey = raw;
+  if (raw.includes('%')) {
+    try {
+      objectKey = decodeURIComponent(raw);
+    } catch {
+      return undefined;
+    }
+  }
+  return objectKey === '' ? undefined : { bucketKey, objectKey };
 }
 
 /** The id of one version of an object: its own id and the sha1 of its content, `<objectId>#<sha1>`. */

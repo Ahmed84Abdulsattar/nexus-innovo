@@ -292,6 +292,7 @@ export const SYNC_NOT_SHOWN_REASONS = [
   'object_key_no_job_number',
   /** P2-OSS (Q842): a bucket object whose key has more parts, an empty part, `.` or `..`, or is too long. */
   'object_key_not_in_layout',
+  'object_key_not_scopable',
   /** P2-OSS (Q842): two or more model files in one building folder of a bucket: none of them is shown. */
   'several_models_for_building',
   /** P2-OSS: a configured bucket that answered "not found" or "not allowed": none of its objects is listed. */

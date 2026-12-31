@@ -2363,14 +2363,18 @@ CREATE TABLE bim.source_version (
   -- When the worker last tried that read and it did not end complete: tried again a day later (review L1).
   detail_tried_at    timestamptz,
   -- Migration 0041 (P2-OSS, ADR 0027): the model-translate step's bookkeeping of the conversion Nexus orders for a
-  -- Forge bucket file (the one write-like call of phase 2). NULL on every Forma version. `ready` is set only from a
-  -- manifest read in a later run than the order; `translate_source_state` is Autodesk's own word, shown as text.
+  -- Forge bucket file (the one write-like call of phase 2). NULL (and 0 tries) on every Forma version. `ready` is set
+  -- only from a manifest read in a later run than the order, and for a changed object only after an order the source
+  -- took (`ordered`); `translate_source_state` is Autodesk's own word, shown as text; `translate_tries` counts the
+  -- orders sent (the first, then at most 3 more, 1, 2 and 4 days apart).
   translate_requested_at timestamptz,
   translate_checked_at   timestamptz,
   translate_result       text CONSTRAINT source_version_translate_result_chk
-                         CHECK (translate_result IN ('requested', 'waiting', 'ready', 'failed', 'refused')),
+                         CHECK (translate_result IN ('ordered', 'unconfirmed', 'refused', 'waiting', 'ready', 'failed')),
   translate_source_state text CONSTRAINT source_version_translate_source_state_chk
                          CHECK (translate_source_state ~ '^[A-Za-z0-9_.-]{1,100}$'),
+  translate_tries        smallint NOT NULL DEFAULT 0
+                         CONSTRAINT source_version_translate_tries_chk CHECK (translate_tries BETWEEN 0 AND 100),
   CONSTRAINT source_version_item_external_key UNIQUE (source_item_id, external_id),
   CONSTRAINT source_version_id_item_key UNIQUE (id, source_item_id)   -- target of the view and level foreign keys
 );
