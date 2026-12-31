@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   AUTODESK_ACCOUNT_NAMES,
+  AUTODESK_OSS_NAMES,
   DATOMS_RUN_JOBS,
   LIVE_SCAN_CLIENT,
   LIVE_SIGN_SQL,
@@ -925,7 +926,7 @@ test('demo:check --real and demo:reset --real tolerate the live DATOMS lines wit
 });
 
 test('demo:start --real runs pnpm keys:check autodesk on the keys of .env.demo first, and stops on a FAIL (Q836)', async () => {
-  const file = `${accountFile()}\nAUTODESK_VIEWER_TOKEN_CHOICE=service_account_viewables\nAUTODESK_OSS_BUCKETS=nexus-models\n${liveFile()}`;
+  const file = `${accountFile()}\nAUTODESK_VIEWER_TOKEN_CHOICE=service_account_viewables\nAUTODESK_OSS_BUCKETS=nexus-models\nAUTODESK_OSS_REGION=EMEA\n${liveFile()}`;
   const config = loadDemoConfig({ env: {}, demoFileText: file, real: true, liveDatoms: true });
   const logged = [];
   let seen;
@@ -936,7 +937,7 @@ test('demo:start --real runs pnpm keys:check autodesk on the keys of .env.demo f
   };
   await demoKeysCheck(config, { run, log: (l) => logged.push(l) });
   assert.deepEqual(Object.keys(seen.env).sort(), [
-    ...[...AUTODESK_ACCOUNT_NAMES, 'AUTODESK_OSS_BUCKETS', 'AUTODESK_VIEWER_TOKEN_CHOICE'].sort(),
+    ...[...AUTODESK_ACCOUNT_NAMES, 'AUTODESK_OSS_BUCKETS', 'AUTODESK_OSS_REGION', 'AUTODESK_VIEWER_TOKEN_CHOICE'].sort(),
   ]);
   assert.equal(seen.env.DATOMS_TOKEN, undefined, 'never the DATOMS key');
   assert.equal(await seen.confirm(), false, 'no live DATOMS call is confirmed');
@@ -988,4 +989,20 @@ test('demo:start: the key check, then the live-DATOMS gate, after the build and 
     'await ensureDatabase(config)',
   ].map(at);
   assert.deepEqual([...order].sort((a, b) => a - b), order);
+});
+
+test('--real: the OSS bucket and region names go to the worker when set, never to the API or the web app (P2-OSS)', () => {
+  assert.deepEqual(AUTODESK_OSS_NAMES, ['AUTODESK_OSS_BUCKETS', 'AUTODESK_OSS_REGION']);
+  const envs = childEnvs(realOf(`${accountFile()}\nAUTODESK_OSS_BUCKETS=nexus-models\nAUTODESK_OSS_REGION=EMEA`), {});
+  assert.equal(envs.worker.AUTODESK_OSS_BUCKETS, 'nexus-models');
+  assert.equal(envs.worker.AUTODESK_OSS_REGION, 'EMEA');
+  for (const step of ['api', 'web', 'db', 'seed', 'build']) {
+    for (const name of AUTODESK_OSS_NAMES) assert.equal(envs[step][name], undefined, `${step} ${name}`);
+  }
+  // Not set: not passed (the worker's own default, US).
+  const none = childEnvs(realOf(accountFile()), {});
+  for (const name of AUTODESK_OSS_NAMES) assert.equal(none.worker[name], undefined, name);
+  // A region that is not a plain name is refused; without --real both names are refused like every Autodesk name.
+  assert.match(refusalsOf(() => realOf(`${accountFile()}\nAUTODESK_OSS_REGION=us east`))[0], /AUTODESK_OSS_REGION/);
+  assert.equal(refusalsOf(() => configOf({}, 'AUTODESK_OSS_BUCKETS=x\nAUTODESK_OSS_REGION=US')).length, 2);
 });

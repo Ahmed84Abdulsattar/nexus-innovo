@@ -59,6 +59,17 @@ describe('the demo and the worker agree on the Autodesk names (Q830)', () => {
     expect(names.sort()).toEqual([...AUTODESK_ENV_NAMES].sort());
   });
 
+  it('scripts/demo/lib.mjs passes the OSS bucket and region names of P2-OSS (#61) to the worker', () => {
+    // P2-OSS adds AUTODESK_OSS_BUCKETS and AUTODESK_OSS_REGION to the worker's env; a worker before it ignores them.
+    // When #61 is on p2-main, compare with the worker's own names instead of this list.
+    const lib = readFileSync(new URL('scripts/demo/lib.mjs', repoRoot), 'utf8');
+    const block = /export const AUTODESK_OSS_NAMES = \[([^\]]*)\]/.exec(lib)?.[1] ?? '';
+    expect([...block.matchAll(/'([A-Z_]+)'/g)].map((m) => m[1])).toEqual([
+      'AUTODESK_OSS_BUCKETS',
+      'AUTODESK_OSS_REGION',
+    ]);
+  });
+
   it('the demo env builds the production steps; the shape fill only with AUTODESK_SHAPE_READER_ENABLED=true', () => {
     const fake = fakeAutodesk();
     for (const [flag, expected] of [

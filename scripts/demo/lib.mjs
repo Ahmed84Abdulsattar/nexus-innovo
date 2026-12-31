@@ -152,12 +152,16 @@ export const AUTODESK_ACCOUNT_NAMES = [
   'AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY',
 ];
 /** What `--real` reads from `.env.demo`: the account, the shape reader switch (Q764) and the API's viewer token choice. */
+/**
+ * The OSS buckets the models are uploaded to, and their region (P2-OSS #61, Q815): given to the worker when set (a
+ * worker before #61 ignores them) and to the key check at the start. Not secrets.
+ */
+export const AUTODESK_OSS_NAMES = ['AUTODESK_OSS_BUCKETS', 'AUTODESK_OSS_REGION'];
 export const REAL_FILE_NAMES = [
   ...AUTODESK_ACCOUNT_NAMES,
   'AUTODESK_SHAPE_READER_ENABLED',
   'AUTODESK_VIEWER_TOKEN_CHOICE',
-  // The OSS buckets the models are uploaded to (P2-OSS, Q815): read only by the key check at the start, for now.
-  'AUTODESK_OSS_BUCKETS',
+  ...AUTODESK_OSS_NAMES,
 ];
 /** What `--live-datoms` reads from `.env.demo` (Q833): the switch, the key, the organisation and which key it is. */
 export const LIVE_DATOMS_FILE_NAMES = ['DATOMS_LIVE', 'DATOMS_TOKEN', 'DATOMS_ORG_ID', 'DEMO_DATOMS_KEY_KIND'];
@@ -349,7 +353,7 @@ export function loadDemoConfig({
   const secrets = { autodesk: undefined, datoms: undefined };
   let shapeReaderEnabled = false;
   let viewerTokenChoice;
-  let ossBuckets;
+  let oss = {};
   if (real) {
     const missing = AUTODESK_ACCOUNT_NAMES.filter((name) => !isSet(file[name]));
     if (missing.length > 0 && missing.length < AUTODESK_ACCOUNT_NAMES.length) {
@@ -372,7 +376,10 @@ export function loadDemoConfig({
     if (viewerTokenChoice !== undefined && !/^[a-z_]{1,64}$/.test(viewerTokenChoice)) {
       errors.push('AUTODESK_VIEWER_TOKEN_CHOICE (in .env.demo): one of the choices of docs/04');
     }
-    ossBuckets = isSet(file.AUTODESK_OSS_BUCKETS) ? file.AUTODESK_OSS_BUCKETS.trim() : undefined;
+    oss = Object.fromEntries(AUTODESK_OSS_NAMES.filter((name) => isSet(file[name])).map((name) => [name, file[name].trim()]));
+    if (oss.AUTODESK_OSS_REGION !== undefined && !/^[A-Za-z0-9_-]{1,32}$/.test(oss.AUTODESK_OSS_REGION)) {
+      errors.push('AUTODESK_OSS_REGION (in .env.demo): a region name such as US or EMEA (default US)');
+    }
   }
   let datomsKeyKind;
   if (liveDatoms) {
@@ -400,7 +407,7 @@ export function loadDemoConfig({
     datomsKeyKind,
     shapeReaderEnabled,
     viewerTokenChoice,
-    ossBuckets,
+    oss,
     database,
     pg: { host: pgHost, port: pgPort, adminUser: pgAdminUser },
     ports: { api, web },
@@ -553,7 +560,11 @@ export function childEnvs(config, env = process.env) {
       // --real (Q830): with the five AUTODESK_* names the worker builds the Forma connector and registers
       // bim-source-sync with the production steps (jobs.module.ts); the shape reader only when asked (Q764).
       ...(secrets.autodesk
-        ? { ...secrets.autodesk, AUTODESK_SHAPE_READER_ENABLED: config.shapeReaderEnabled ? 'true' : 'false' }
+        ? {
+            ...secrets.autodesk,
+            AUTODESK_SHAPE_READER_ENABLED: config.shapeReaderEnabled ? 'true' : 'false',
+            ...config.oss,
+          }
         : {}),
     },
     web: {
@@ -1276,7 +1287,7 @@ export async function demoKeysCheck(config, { run, fetch = globalThis.fetch, log
   const env = {
     ...config.secrets.autodesk,
     ...(config.viewerTokenChoice ? { AUTODESK_VIEWER_TOKEN_CHOICE: config.viewerTokenChoice } : {}),
-    ...(config.ossBuckets ? { AUTODESK_OSS_BUCKETS: config.ossBuckets } : {}),
+    ...config.oss,
   };
   const runner =
     run ??

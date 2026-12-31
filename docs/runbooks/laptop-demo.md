@@ -210,7 +210,7 @@ The demo runs on the laptop: the API, the worker, the database and the web app k
 
 The real-content mode is ready. It waits for the keys (Q357) and for the answers on linking (Q490, Q491, Q600). Ahmed's go for live DATOMS (Q359) is a separate switch. Decisions: Q830 to Q836.
 
-**The key check comes first (Q836):** `pnpm demo:start --real` begins with `pnpm keys:check autodesk` on the keys in `.env.demo` (read-only, at most 24 calls, names printed and never a value; `docs/runbooks/runbook.md` section 12b). A `FAIL` line stops the start before anything is created or started. `AUTODESK_OSS_BUCKETS` in `.env.demo` adds the bucket line (Q815). The DATOMS key is not part of it, because its live calls need their own confirmation: run `pnpm keys:check datoms` yourself (with the key in your own `.env`).
+**The key check comes first (Q836):** `pnpm demo:start --real` begins with `pnpm keys:check autodesk` on the keys in `.env.demo` (read-only, at most 24 calls, names printed and never a value; `docs/runbooks/runbook.md` section 12b). A `FAIL` line stops the start before anything is created or started. `AUTODESK_OSS_BUCKETS` in `.env.demo` adds the bucket line (Q815). It and `AUTODESK_OSS_REGION` (default US) also go to the worker, for the model upload source of P2-OSS. The DATOMS key is not part of it, because its live calls need their own confirmation: run `pnpm keys:check datoms` yourself (with the key in your own `.env`).
 
 ### 16.1 What `--real` does
 
