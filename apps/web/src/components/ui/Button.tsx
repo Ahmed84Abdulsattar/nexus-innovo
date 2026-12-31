@@ -153,9 +153,12 @@ export function Button({
         disabledReason !== undefined && 'aria-disabled:cursor-not-allowed aria-disabled:opacity-60',
         isBusy && 'cursor-progress',
         variants[variant],
-        // Busy: the design system's busy primary; the other variants fade a little.
+        // Busy: the design system's busy primary with the strong light sweep behind the label (sheet 11); the other
+        // variants fade a little.
         isBusy &&
-          (variant === 'primary' ? 'bg-primary-busy! hover:bg-primary-busy!' : 'opacity-75'),
+          (variant === 'primary'
+            ? 'sweep-busy relative bg-primary-busy! hover:bg-primary-busy!'
+            : 'opacity-75'),
         className,
       )}
     >

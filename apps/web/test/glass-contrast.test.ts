@@ -109,6 +109,17 @@ describe('dark: text on glass is AA over the brightest thing under it', () => {
     }
   });
 
+  // The light layer's inner highlight (--edge-hi) adds at most 4% white where text can sit (sheet 11).
+  it.each(cases)(
+    '%s: fg and fg-secondary still AA under the 4%% edge highlight',
+    (_name, panel) => {
+      const lit = composite('#ffffff', 0.04, panel);
+      for (const token of ['fg', 'fg-secondary']) {
+        expect(contrast(hex(dark, token)!, lit), token).toBeGreaterThanOrEqual(4.5);
+      }
+    },
+  );
+
   it.each(cases)('%s: status marks and the focus ring at least 3:1', (_name, panel) => {
     for (const token of [
       'status-running',

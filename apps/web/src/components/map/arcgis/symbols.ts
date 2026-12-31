@@ -1,6 +1,7 @@
 import { STATE_STATUS_TOKENS } from '../../../styles/tokens';
 import { ASSET_ICON_KEYS, type AssetIconKey } from '../icons';
-import { PIN_SIZE, pinDataUri, projectPinDataUri } from './pinSvg';
+import { lightLayerOn } from '../../../lib/light-layer';
+import { pinDataUri, pinSizeOf, projectPinDataUri } from './pinSvg';
 import { CLUSTER_MAX_SIZE, CLUSTER_MIN_SIZE, CLUSTER_RADIUS } from './settings';
 
 /**
@@ -9,6 +10,10 @@ import { CLUSTER_MAX_SIZE, CLUSTER_MIN_SIZE, CLUSTER_RADIUS } from './settings';
  * `tok` resolves a token name (`status-running`, `bg`, ...) to its CSS colour from tokens.css.
  */
 export type TokenReader = (token: string) => string;
+
+/** The near-white bloom around the selected marker (light layer, sheet 11); off under forced colours or reduced
+ * transparency. The same for every status and state. */
+const BLOOM = lightLayerOn();
 
 /**
  * Project marker (portfolio map): the site glyph in a rounded-square badge in the `state-*` colour
@@ -23,9 +28,10 @@ export function projectSymbol(tok: TokenReader, token: string, selected: boolean
       selectedColor: tok('fg'),
       hollow: token === 'status-unknown',
       selected,
+      bloom: BLOOM,
     }),
-    width: `${PIN_SIZE}px`,
-    height: `${PIN_SIZE}px`,
+    width: `${pinSizeOf({ selected, bloom: BLOOM })}px`,
+    height: `${pinSizeOf({ selected, bloom: BLOOM })}px`,
   };
 }
 
@@ -57,9 +63,10 @@ export function pinSymbol(tok: TokenReader, token: string, icon: AssetIconKey, s
       selectedColor: tok('fg'),
       hollow: token === 'status-unknown',
       selected,
+      bloom: BLOOM,
     }),
-    width: `${PIN_SIZE}px`,
-    height: `${PIN_SIZE}px`,
+    width: `${pinSizeOf({ selected, bloom: BLOOM })}px`,
+    height: `${pinSizeOf({ selected, bloom: BLOOM })}px`,
   };
 }
 
@@ -124,4 +131,29 @@ export function clusterReduction(tok: TokenReader) {
       },
     ],
   };
+}
+
+/**
+ * The site boundary (light layer, sheet 11): a dashed neon outline at 60%, no fill, so the site reads on the dark
+ * basemap and on imagery. Nothing draws a boundary yet (the API sends `boundary: null` until a source gives one);
+ * the layer that draws it uses this symbol.
+ */
+export function siteBoundarySymbol(tok: TokenReader) {
+  const neon = tok('neon') || tok('focus-ring');
+  return {
+    type: 'simple-fill' as const,
+    color: [0, 0, 0, 0],
+    outline: {
+      type: 'simple-line' as const,
+      color: withOpacity(neon, 0.6),
+      width: '2px',
+      style: 'dash' as const,
+    },
+  };
+}
+
+/** `#rrggbb` as an ArcGIS `[r, g, b, a]` colour; anything else is passed on as it is. */
+function withOpacity(colour: string, alpha: number): number[] | string {
+  const hex = /^#([0-9a-f]{6})$/i.exec(colour.trim())?.[1];
+  return hex ? [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16)).concat(alpha) : colour;
 }

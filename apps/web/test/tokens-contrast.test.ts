@@ -184,3 +184,64 @@ describe.each(Object.entries(themes))('%s theme, design system pairs (UI-01)', (
     }
   });
 });
+
+/** `fg` at `alpha` over `bg` (sRGB), as the browser composites a translucent layer. */
+function over(fg: string, alpha: number, bg: string): string {
+  const ch = (h: string, i: number) => parseInt(h.slice(i, i + 2), 16);
+  return `#${[1, 3, 5]
+    .map((i) =>
+      Math.round(ch(fg, i) * alpha + ch(bg, i) * (1 - alpha))
+        .toString(16)
+        .padStart(2, '0'),
+    )
+    .join('')}`;
+}
+
+describe('dark: the light layer keeps every pair (gate 2 sheet 11)', () => {
+  const t = themes.dark;
+  const white = '#ffffff';
+
+  it('--border-strong (lineControl #7F95A4) is at least 3:1 on every surface it borders', () => {
+    expect(read(t, 'border-strong')).toBe('#7f95a4');
+    for (const bg of [
+      'bg',
+      'surface',
+      'surface-raised',
+      'surface-overlay',
+      'selected',
+      'surface-zebra',
+      'surface-row-hover',
+      'surface-inset',
+    ]) {
+      expect(contrast(read(t, 'border-strong'), read(t, bg)), bg).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it.each(['fg', 'fg-secondary', 'fg-muted'])(
+    '--%s under the hover wash and the sweep peaks',
+    (fg) => {
+      for (const [bg, alpha] of [
+        ['surface-row-hover', 0.04], // a hovered row
+        ['surface', 0.04], // a hovered card
+        ['surface', 0.07], // the card sweep at its peak
+      ] as const) {
+        expect(
+          contrast(read(t, fg), over(white, alpha, read(t, bg))),
+          `${bg} + ${alpha}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    },
+  );
+
+  it('the busy label stays AA under the strong sweep at its peak (22%)', () => {
+    expect(
+      contrast(read(t, 'primary-fg'), over(white, 0.22, read(t, 'primary-busy'))),
+    ).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('the neon tick and the site line are at least 3:1', () => {
+    expect(contrast(read(t, 'neon'), read(t, 'surface-raised'))).toBeGreaterThanOrEqual(3);
+    const ground = read(t, 'map-land');
+    expect(contrast(over(read(t, 'neon'), 0.6, ground), ground)).toBeGreaterThanOrEqual(3);
+  });
+});

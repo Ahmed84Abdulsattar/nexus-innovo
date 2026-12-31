@@ -139,9 +139,23 @@ function GlassAndGlow() {
           glow-focus (Tab here)
         </Button>
       </div>
+      <h3 className="title-tick mt-4 mb-2 text-xs font-medium tracking-wide text-fg-muted uppercase">
+        Light layer (demo)
+      </h3>
+      <p className="mb-3 text-sm text-fg-muted">
+        A neon tick before box titles, edge light on glass, the sweep on skeletons and on a busy
+        primary button, and a hover wash on rows and cards. Off with forced colours or reduced
+        transparency; sweeps stop with reduced motion.
+      </p>
+      <button
+        type="button"
+        className="card-interactive mb-4 flex min-h-11 w-full items-center rounded-lg border border-border bg-surface px-3 text-left text-sm"
+      >
+        Card that opens something (demo)
+      </button>
       <ul
         aria-label="Rows (demo)"
-        className="mt-4 divide-y divide-border rounded-md border border-border"
+        className="divide-y divide-border rounded-md border border-border"
       >
         {['Row (demo)', 'Selected row (demo)'].map((label, index) => (
           <li key={label}>

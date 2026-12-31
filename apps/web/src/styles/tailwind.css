@@ -138,9 +138,26 @@
    panel in the same map region follows it). Without
    backdrop-filter all fall back to the opaque surface. */
 @utility glass {
+  position: relative;
   background-color: var(--surface);
   border: 1px solid var(--glass-hairline);
-  box-shadow: var(--glass-highlight), var(--shadow-md);
+  box-shadow: var(--edge-hi, 0 0 transparent), var(--glass-highlight), var(--shadow-md);
+  /* Edge light (sheet 11): light catching the top-left edge, drawn over the 1 px hairline. */
+  &::before {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    padding: 1px;
+    background: var(--edge-light, none);
+    -webkit-mask:
+      linear-gradient(var(--mask-opaque) 0 0) content-box,
+      linear-gradient(var(--mask-opaque) 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+    z-index: 2;
+  }
   @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
     background-color: var(--glass-bg);
     -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.15);
@@ -174,8 +191,21 @@
    scrolling container cannot clip, and the near-white bar of the selection (`aria-selected`, `aria-current`,
    `aria-pressed` or `data-selected`). The selection is never a glow and never Aqua. */
 @utility row-interactive {
-  &:hover {
-    background-color: var(--wash);
+  /* Hover light (sheet 11): a 4% wash over the row-hover surface and an edge-light border; a selected row keeps
+     only its near-white bar. */
+  &:hover:not(
+      [aria-selected='true'],
+      [aria-current='true'],
+      [aria-current='page'],
+      [aria-pressed='true'],
+      [data-selected]
+    ) {
+    background-color: var(--surface-row-hover);
+    background-image: linear-gradient(
+      var(--hover-wash, transparent),
+      var(--hover-wash, transparent)
+    );
+    box-shadow: var(--hover-edge, 0 0 transparent);
   }
   &:focus-visible {
     outline: 2px solid var(--focus-ring);
@@ -190,19 +220,94 @@
   }
 }
 
-/* Skeleton block: a quiet base with a sheen that slides across (transform only). */
+/* A card that opens something (sheet 11): the hover wash and a soft Aqua rim. Focus keeps its own ring. */
+@utility card-interactive {
+  &:hover {
+    background-image: linear-gradient(
+      var(--hover-wash, transparent),
+      var(--hover-wash, transparent)
+    );
+    box-shadow: var(--aqua-rim, 0 0 transparent);
+  }
+}
+
+/* The tick before a box title (sheet 11): 2 x 14 px neon with a bloom. Box titles only, never a box border or a
+   side stripe; it collapses when the light layer is off (--lux: 0). */
+@utility title-tick {
+  &::before {
+    content: '';
+    display: inline-block;
+    width: calc(2px * var(--lux, 0));
+    height: 14px;
+    margin-right: calc(10px * var(--lux, 0));
+    border-radius: 1px;
+    background: var(--neon, transparent);
+    box-shadow: var(--neon-bloom, 0 0 transparent);
+    vertical-align: -1px;
+  }
+}
+
+/* The 1 px neon line along the top edge of the app bar (sheet 11), fading at both ends. The app bar only. */
+@utility neon-edge {
+  position: relative;
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    height: 1px;
+    background: var(--neon-line, none);
+    filter: var(--neon-bloom-f, opacity(1));
+    pointer-events: none;
+  }
+}
+
+/* The current tab's 2 px marker with a bloom (sheet 11), for the tab rows the screen tasks restyle. */
+@utility tab-current {
+  position: relative;
+  &::after {
+    content: '';
+    position: absolute;
+    inset: auto 0.5rem 0;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--neon, var(--focus-ring));
+    box-shadow: var(--neon-bloom, 0 0 transparent);
+  }
+}
+
+/* Skeleton block (sheet 11): a flat base with the light sweep moving across it (transform only), never a pulse. */
 @utility skeleton {
   position: relative;
   overflow: hidden;
+  isolation: isolate;
   background-color: var(--skeleton-base);
   border-radius: var(--radius-sm);
   &::after {
     content: '';
     position: absolute;
     inset: 0;
-    background-image: linear-gradient(90deg, transparent, var(--skeleton-sheen), transparent);
+    background-image: var(
+      --sweep,
+      linear-gradient(90deg, transparent, var(--skeleton-sheen), transparent)
+    );
     transform: translateX(-100%);
-    animation: nexus-sheen 1.4s var(--ease-out-quart) infinite;
+    animation: nexus-sheen var(--dur-sweep, 1.6s) var(--ease-sweep, ease-in-out) infinite;
+  }
+}
+
+/* A busy primary button (sheet 11): the strong sweep loops behind the label while the work runs. */
+@utility sweep-busy {
+  isolation: isolate;
+  overflow: hidden;
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background-image: var(--sweep-strong, none);
+    transform: translateX(-100%);
+    animation: nexus-sheen var(--dur-sweep, 1.6s) var(--ease-sweep, ease-in-out) infinite;
+    pointer-events: none;
   }
 }
 
@@ -308,9 +413,15 @@
     animation: none !important;
   }
   .skeleton::after,
+  .sweep-busy::after,
   .spin,
   .progress-indeterminate {
     animation: none;
+  }
+  /* Sweeps are off; the static light (edges, ticks, blooms) stays. */
+  .skeleton::after,
+  .sweep-busy::after {
+    opacity: 0;
   }
   /* A loading cue still waits 300 ms (that is not motion), then appears at once instead of fading in: no text is
      ever half-faded, so it is never read at a low contrast. */

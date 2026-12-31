@@ -19,7 +19,7 @@ export function Header({
   searchLabel?: string;
 }) {
   return (
-    <header className="group/header surface-slate relative flex min-h-16 items-center gap-2 border-b border-border px-3 md:gap-4 md:px-6">
+    <header className="group/header surface-slate neon-edge relative flex min-h-16 items-center gap-2 border-b border-border px-3 md:gap-4 md:px-6">
       <Link
         to="/"
         aria-label="Innovo Nexus, portfolio"

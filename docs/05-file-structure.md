@@ -170,7 +170,7 @@ nexus/
 │   │   │   │   └── dev/              # components and states pages (dev builds only, S0-06); never in the production bundle
 │   │   │   ├── assets/brand/         # Innovo logo SVGs
 │   │   │   ├── styles/               # tailwind.css, tokens.css + tokens.ts (colours incl. status/state colours), motion.ts (motion tokens for script)
-│   │   │   ├── lib/                  # format-dubai, format-reported, dubai-days, bucket-line, useUrlFilters, return-focus
+│   │   │   ├── lib/                  # format-dubai, format-reported, dubai-days, bucket-line, useUrlFilters, return-focus, light-layer (chart glow)
 │   │   │   └── test/                 # MSW handlers and sample data (also the mock API of `pnpm --filter @nexus/web dev`)
 │   │   ├── test/                     # Vitest component and unit tests (setup.ts), incl. the boundary checks (ArcGIS, ECharts)
 │   │   ├── e2e/                      # Playwright specs with mocked APIs (playwright.config.ts); settle.ts (wait for motion before axe)

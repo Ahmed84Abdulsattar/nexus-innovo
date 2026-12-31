@@ -185,6 +185,12 @@
   --map-label: #93a8a9;
   --map-sea-label: #7d9a9e;
   --map-halo: #0c181a;
+
+  /* The colours of the light layer (sheet 11), so the parked light theme has them too. The layer itself is dark
+     only: --lux and its blooms are set in the dark block, so in light the tick, the edges and the blooms are off. */
+  --neon: #9ef3ee;
+  --now-line: #eef4f3;
+  --rim-light: #dce6e5;
 }
 
 [data-theme='dark'] {
@@ -196,7 +202,7 @@
   --fg: #eef4f3;
   --fg-muted: #9caead; /* fg3 */
   --border: #2a4347; /* line */
-  --border-strong: #6f8695; /* lineControl */
+  --border-strong: #7f95a4; /* lineControl (gate 2 sheet 11: 3:1 or more on every surface) */
   --primary: #9ef3ee;
   --primary-fg: #122023; /* onPrimary */
   --primary-hover: #c4f8f5;
@@ -272,6 +278,67 @@
   --map-sea-label: #7d9a9e;
   --map-halo: #0c181a;
 
+  /* The light layer (gate 2 sheet 11, "add like light or neon", Ahmed 2026-12-31; docs/11 "Light layer"). Light is
+     never keyed on a status and never on the selection's colour; sweeps only move (transform) behind content. The
+     whole layer is off under forced colours or reduced transparency (the block at the end of this file). */
+  --lux: 1;
+  --neon: #9ef3ee;
+  --neon-line: linear-gradient(
+    90deg,
+    rgb(158 243 238 / 0),
+    #9ef3ee 22%,
+    #9ef3ee 78%,
+    rgb(158 243 238 / 0)
+  );
+  --neon-bloom: 0 0 8px rgb(158 243 238 / 0.7), 0 0 22px rgb(158 243 238 / 0.35);
+  --neon-bloom-f: drop-shadow(0 0 4px rgb(158 243 238 / 0.8))
+    drop-shadow(0 0 12px rgb(158 243 238 / 0.4));
+  --edge-light: linear-gradient(
+    135deg,
+    rgb(255 255 255 / 0.55) 0%,
+    rgb(255 255 255 / 0.18) 22%,
+    rgb(255 255 255 / 0.06) 50%,
+    rgb(255 255 255 / 0.1) 100%
+  );
+  /* 9% in the top 1 px only; at most 4% where text can sit (glass keeps 12 px or more of top padding). */
+  --edge-hi: inset 0 1px 0 rgb(255 255 255 / 0.09), inset 0 14px 16px -14px rgb(255 255 255 / 0.04);
+  --sweep: linear-gradient(
+    105deg,
+    rgb(255 255 255 / 0) 30%,
+    rgb(255 255 255 / 0.08) 44%,
+    rgb(255 255 255 / 0.14) 50%,
+    rgb(255 255 255 / 0.08) 56%,
+    rgb(255 255 255 / 0) 70%
+  );
+  --sweep-strong: linear-gradient(
+    105deg,
+    rgb(255 255 255 / 0) 30%,
+    rgb(255 255 255 / 0.14) 44%,
+    rgb(255 255 255 / 0.22) 50%,
+    rgb(255 255 255 / 0.14) 56%,
+    rgb(255 255 255 / 0) 70%
+  );
+  --sweep-card: linear-gradient(
+    105deg,
+    rgb(255 255 255 / 0) 30%,
+    rgb(255 255 255 / 0.04) 44%,
+    rgb(255 255 255 / 0.07) 50%,
+    rgb(255 255 255 / 0.04) 56%,
+    rgb(255 255 255 / 0) 70%
+  );
+  --dur-sweep: 1.6s;
+  --ease-sweep: cubic-bezier(0.45, 0, 0.55, 1);
+  --white-bloom-f: drop-shadow(0 0 4px rgb(242 247 247 / 0.8))
+    drop-shadow(0 0 14px rgb(242 247 247 / 0.4));
+  --hover-bloom-f: drop-shadow(0 0 6px rgb(238 244 243 / 0.45));
+  --rim-light-f: drop-shadow(0 0 6px rgb(238 244 243 / 0.35));
+  --rim-light: #dce6e5;
+  --hover-wash: rgb(255 255 255 / 0.04);
+  --hover-edge: inset 0 1px 0 rgb(255 255 255 / 0.12), inset 0 -1px 0 rgb(255 255 255 / 0.06);
+  --aqua-rim: 0 0 0 1px rgb(158 243 238 / 0.55), 0 0 14px rgb(158 243 238 / 0.16);
+  --now-line: #eef4f3;
+  --now-bloom-f: drop-shadow(0 0 3px rgb(238 244 243 / 0.7));
+
   color-scheme: dark;
 }
 
@@ -286,7 +353,7 @@
   --fg: #ffffff;
   --fg-muted: #a2acab;
   --border: #2f484d;
-  --border-strong: #6f8695;
+  --border-strong: #7f95a4;
   --primary: #9ef3ee;
   --primary-fg: #122023;
   --primary-hover: #c4f8f5;
@@ -322,10 +389,40 @@
     transparent
   );
   --glass-pan-bg: color-mix(in srgb, var(--glass-tint) var(--glass-pan-opacity), transparent);
+  /* Any opaque colour: a CSS mask reads only its alpha (the edge light of glass draws on the border only). */
+  --mask-opaque: #000;
   /* The only two glows (gate 2): soft for something being hovered or dragged, focus for the keyboard focus. Never on
      a status, a marker or a selection (selection is the --select ring). */
   --glow-soft: 0 0 12px color-mix(in srgb, var(--focus-ring) 30%, transparent);
   --glow-focus:
     0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring),
     0 0 14px 2px color-mix(in srgb, var(--focus-ring) 40%, transparent);
+}
+
+/*
+ * The light layer off switch (gate 2 sheet 11): under forced colours or reduced transparency every light token is a
+ * no-op (shadows transparent, filters the identity, gradients none), so nothing glows, blooms or sweeps and the
+ * plain gate 2 look stays. The tick before box titles collapses with --lux: 0.
+ */
+@media (forced-colors: active), (prefers-reduced-transparency: reduce) {
+  :root,
+  [data-theme],
+  .surface-slate {
+    --lux: 0;
+    --neon-line: none;
+    --neon-bloom: 0 0 transparent;
+    --neon-bloom-f: opacity(1);
+    --edge-light: none;
+    --edge-hi: 0 0 transparent;
+    --sweep: none;
+    --sweep-strong: none;
+    --sweep-card: none;
+    --white-bloom-f: opacity(1);
+    --hover-bloom-f: opacity(1);
+    --rim-light-f: opacity(1);
+    --hover-wash: transparent;
+    --hover-edge: 0 0 transparent;
+    --aqua-rim: 0 0 transparent;
+    --now-bloom-f: opacity(1);
+  }
 }

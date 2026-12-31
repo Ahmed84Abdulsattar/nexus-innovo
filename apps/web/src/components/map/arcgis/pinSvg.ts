@@ -33,10 +33,47 @@ export interface PinSpec {
   /** Unknown status: outline only. */
   hollow: boolean;
   selected: boolean;
+  /** The light layer's near-white bloom outside the selection ring (sheet 11); the same for every status. */
+  bloom?: boolean;
 }
 
 /** Pixel size of the drawn pin (a little larger when selected, by the extra ring). */
 export const PIN_SIZE = 32;
+
+/**
+ * Pixel size of a selected pin with its bloom: the 32 px pin in the middle (so every band keeps its distance from
+ * the centre) and 4 px around it for the light. Used only when the bloom is drawn.
+ */
+export const BLOOM_PIN_SIZE = 40;
+
+/** The size a pin is drawn at. */
+export const pinSizeOf = (spec: Pick<PinSpec, 'selected' | 'bloom'>) =>
+  spec.selected && spec.bloom ? BLOOM_PIN_SIZE : PIN_SIZE;
+
+/**
+ * Wraps a 32 px pin picture: as it is, or, for a selected pin with the bloom, centred in a 40 px picture with a
+ * blurred near-white ring outside the selection ring (radius 17.5, never inside the 16 px pin). No colour of the
+ * bloom depends on the status: it is the selection colour.
+ */
+function framed(
+  body: string,
+  spec: Pick<PinSpec, 'selected' | 'bloom' | 'selectedColor'>,
+  square: boolean,
+): string {
+  if (!(spec.selected && spec.bloom)) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${PIN_SIZE}" height="${PIN_SIZE}" viewBox="0 0 32 32">${body}</svg>`;
+  }
+  const c = BLOOM_PIN_SIZE / 2;
+  const glow = square
+    ? `<rect x="${c - 17.5}" y="${c - 17.5}" width="35" height="35" rx="5" fill="none" stroke="${spec.selectedColor}" stroke-width="2" stroke-opacity="0.55" filter="url(#bloom)"/>`
+    : `<circle cx="${c}" cy="${c}" r="17.5" fill="none" stroke="${spec.selectedColor}" stroke-width="2" stroke-opacity="0.55" filter="url(#bloom)"/>`;
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${BLOOM_PIN_SIZE}" height="${BLOOM_PIN_SIZE}" viewBox="0 0 ${BLOOM_PIN_SIZE} ${BLOOM_PIN_SIZE}">` +
+    `<defs><filter id="bloom" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="1.1"/></filter></defs>` +
+    glow +
+    `<g transform="translate(4 4)">${body}</g></svg>`
+  );
+}
 
 export function pinSvg(spec: PinSpec): string {
   const { icon, color, contrast, selectedColor, hollow, selected } = spec;
@@ -47,12 +84,12 @@ export function pinSvg(spec: PinSpec): string {
   const ring = selected
     ? `<circle cx="16" cy="16" r="14.75" fill="none" stroke="${selectedColor}" stroke-width="2.5"/>`
     : '';
-  return (
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${PIN_SIZE}" height="${PIN_SIZE}" viewBox="0 0 32 32">` +
+  return framed(
     ring +
-    badge +
-    `<g transform="translate(8 8) scale(0.667)" color="${glyphColor}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${GLYPHS[icon]}</g>` +
-    `</svg>`
+      badge +
+      `<g transform="translate(8 8) scale(0.667)" color="${glyphColor}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${GLYPHS[icon]}</g>`,
+    spec,
+    false,
   );
 }
 
@@ -98,12 +135,12 @@ export function projectPinSvg(spec: ProjectPinSpec): string {
   const ring = selected
     ? `<rect x="1.25" y="1.25" width="29.5" height="29.5" rx="4" fill="none" stroke="${selectedColor}" stroke-width="2.5"/>`
     : '';
-  return (
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${PIN_SIZE}" height="${PIN_SIZE}" viewBox="0 0 32 32">` +
+  return framed(
     ring +
-    badge +
-    `<g transform="translate(7 7) scale(0.75)" color="${glyphColor}" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${SITE_GLYPH}</g>` +
-    `</svg>`
+      badge +
+      `<g transform="translate(7 7) scale(0.75)" color="${glyphColor}" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${SITE_GLYPH}</g>`,
+    spec,
+    true,
   );
 }
 
