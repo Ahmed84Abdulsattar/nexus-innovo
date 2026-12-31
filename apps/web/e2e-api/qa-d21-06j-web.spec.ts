@@ -154,6 +154,8 @@ for (const width of [1440, 390] as const) {
         viewport: { width, height: width === 390 ? 844 : 900 },
         colorScheme: scheme,
       });
+      // UI-01: dark from the first paint whatever the OS says; the parked light theme is stored.
+      await context.addInitScript((t) => localStorage.setItem('nexus.theme', t), scheme);
       const page = await context.newPage();
       const errors = watch(page);
       await openTab(page);

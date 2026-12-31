@@ -310,7 +310,8 @@ export interface PinColourOptions {
  *   glyph in the token;
  * - the selected pin (when `checkRing`): a ring in the `fg` token on its lower half (the name
  *   label sits above);
- * - the statuses (or states) on the map never share a colour.
+ * - the statuses (or states) on the map never share a colour (the hollow unknown may sit close to a
+ *   filled grey: its outline tells it apart).
  * Round asset pins and square project markers are read with their own geometry (`PinLook.shape`).
  * Labels, glyphs and the basemap are outside the bands, so a busy basemap does not matter. Retries
  * until the picture markers have drawn.
@@ -323,8 +324,13 @@ export async function expectPinColours(
 ): Promise<void> {
   const tokens = [...new Set([...looks.values()].map((l) => l.token)), 'fg'];
   const colours = await tokenColours(page, tokens);
+  // The unknown pin is told apart by its look (an outline only, no fill), so in the dark theme its
+  // grey may sit close to a filled grey (off, finished; docs/design system 01-colour). Two filled
+  // pins, or two outlines, must still differ in colour.
+  const hollow = new Set([...looks.values()].filter((l) => l.hollow).map((l) => l.token));
   for (const a of tokens) {
     for (const b of tokens) {
+      if (hollow.has(a) !== hollow.has(b) && a !== 'fg' && b !== 'fg') continue;
       if (a < b && distance(colours.get(a)!, colours.get(b)!) < MATCH) {
         throw new Error(`${a} and ${b} have the same colour, so the map cannot tell them apart`);
       }

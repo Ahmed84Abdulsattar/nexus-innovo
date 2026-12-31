@@ -239,6 +239,11 @@ for (const { width, height, scheme } of [
 ] as const) {
   test.describe(`${width} px, ${scheme}`, () => {
     test.use({ viewport: { width, height }, colorScheme: scheme });
+    // UI-01: Nexus is dark from the first paint and ignores the OS preference; the parked light
+    // theme is the stored choice.
+    test.beforeEach(({ page }) =>
+      page.addInitScript((t) => localStorage.setItem('nexus.theme', t), scheme),
+    );
     const name = `qa-${width}-${scheme}`;
 
     test('the sites tab and the project page: longest, right-to-left and HTML names', async ({

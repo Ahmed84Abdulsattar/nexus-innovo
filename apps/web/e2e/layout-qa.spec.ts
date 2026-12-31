@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { axeSummary } from './axe-summary';
 
 const themes = ['light', 'dark'] as const;
 // The first sample project: the MSW mock answers it, so the real project page renders (S4-04).
@@ -29,7 +30,7 @@ for (const theme of themes) {
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
         expect(await noOverflow(page)).toBeLessThanOrEqual(0);
         const r = await new AxeBuilder({ page }).analyze();
-        expect(r.violations.map((v) => v.id)).toEqual([]);
+        expect(axeSummary(r)).toEqual([]);
       });
     }
   }
@@ -41,7 +42,7 @@ for (const theme of themes) {
     await page.getByRole('button', { name: 'Demo details' }).click();
     await expect(page.getByRole('dialog', { name: 'Demo details' })).toBeVisible();
     const r = await new AxeBuilder({ page }).analyze();
-    expect(r.violations.map((v) => v.id)).toEqual([]);
+    expect(axeSummary(r)).toEqual([]);
   });
 
   test(`axe with drawer open (tablet left drawer) ${theme}`, async ({ page }) => {
@@ -53,7 +54,7 @@ for (const theme of themes) {
     expect(box.x).toBeCloseTo(0, 0);
     expect(box.height).toBeCloseTo(768, 0);
     const r = await new AxeBuilder({ page }).analyze();
-    expect(r.violations.map((v) => v.id)).toEqual([]);
+    expect(axeSummary(r)).toEqual([]);
   });
 }
 
