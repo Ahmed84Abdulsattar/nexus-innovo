@@ -94,60 +94,107 @@
 }
 
 /*
- * UI-01 additions, theme-independent: motion, glass geometry and the light values of the new colour tokens (the
- * dark values are in the dark block below). Kept apart so the parked light block above stays as it was.
+ * UI-01 additions: the gate 2 design system (docs/design/system/, 01-colour, 02-type-space-icons, 10-motion). The
+ * theme-independent tokens (motion, type, radius, sizes), and the light values of the new colour tokens; their dark
+ * values are in the dark block below. Kept apart so the parked light block above stays as it was. The values may
+ * still change after the client's review: this file is the one place to edit them.
  */
 :root {
   /* Motion (docs/11 "Motion"). Durations and easings only: what moves is transform and opacity, nothing else.
-     styles/motion.ts mirrors these numbers for the Web Animations API (test/motion.test.ts compares them). */
+     styles/motion.ts mirrors these numbers for the Web Animations API (test/motion.test.tsx compares them). */
   --motion-fast: 150ms; /* hover, press, small fades */
   --motion-base: 240ms; /* panels, crossfades, the busy label */
   --motion-slow: 400ms; /* page enter, drawers */
   --motion-slower: 600ms; /* the live-value highlight */
   --motion-stagger: 40ms; /* between page sections, at most 6 steps */
   --motion-rise: 10px; /* how far a page rises as it enters */
-  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
-  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1); /* things arriving */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1); /* pages and panels settling */
+  --ease-in: cubic-bezier(0.5, 0, 0.75, 0); /* things leaving */
+  --ease-move: cubic-bezier(0.65, 0, 0.35, 1); /* something moving from one place to another */
   /* Loading cues (docs/11 "Loading"): nothing for the first 300 ms, so a quick answer never flashes. */
   --cue-delay: 300ms;
 
-  /* Glass: panels that float over the map. The tint opacity is high on purpose: text on glass must pass AA
-     over the brightest imagery (pure white under the panel; test/glass-contrast.test.ts). */
-  --glass-blur: 14px;
+  /* Type scale (size / line height). Data is never under 14 px (body). */
+  --type-display: 2.125rem; /* 34 */
+  --type-display-line: 2.625rem; /* 42 */
+  --type-page: 1.5rem; /* 24 */
+  --type-page-line: 2rem; /* 32 */
+  --type-section: 1.25rem; /* 20 */
+  --type-section-line: 1.75rem; /* 28 */
+  --type-box: 1rem; /* 16 */
+  --type-box-line: 1.5rem; /* 24 */
+  --type-body: 0.875rem; /* 14 */
+  --type-body-line: 1.25rem; /* 20 */
+  --type-label: 0.8125rem; /* 13, weight 500 */
+  --type-label-line: 1rem; /* 16 */
+  --type-meta: 0.8125rem; /* 13 */
+  --type-meta-line: 1.125rem; /* 18 */
+  /* Figures, ids and table times. JetBrains Mono is not installed yet (it waits for approval): Consolas until then. */
+  --font-mono: 'JetBrains Mono', Consolas, ui-monospace, monospace;
+
+  /* Radius 4 / 6 / 10 / 14, the 44 px target and the 44 px table row. */
+  --radius-xs: 0.25rem;
+  --radius-sm: 0.375rem;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.875rem;
+  --row-height: 2.75rem;
+
+  /* Glass: panels that float over the map (docs/11 "Glass and glow"). Two tints: the plain one over the dark
+     basemap, and a denser one over satellite imagery, where text must pass AA over white (test/glass-contrast). */
+  --glass-blur: 20px;
   --glass-opacity: 90%;
   --glass-tint: #ffffff;
+  --glass-satellite-opacity: 94%;
+  --glass-satellite-tint: #ffffff;
   --glass-hairline: #12202324;
+  --glass-highlight: inset 0 1px 0 rgb(255 255 255 / 6%);
   --glass-bg: color-mix(in srgb, var(--glass-tint) var(--glass-opacity), transparent);
+  --glass-satellite-bg: color-mix(
+    in srgb,
+    var(--glass-satellite-tint) var(--glass-satellite-opacity),
+    transparent
+  );
 
   /* Glow: only on live and selected things and on focus, never as decoration. */
   --glow-color: #157a6e;
-  --glow-soft:
-    0 0 0 1px color-mix(in srgb, var(--glow-color) 40%, transparent),
-    0 0 18px color-mix(in srgb, var(--glow-color) 30%, transparent);
+  --glow-soft: 0 0 12px color-mix(in srgb, var(--glow-color) 30%, transparent);
   --glow-focus:
-    0 0 0 2px var(--bg), 0 0 0 4px var(--focus-ring),
-    0 0 16px color-mix(in srgb, var(--glow-color) 45%, transparent);
+    0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring),
+    0 0 14px 2px color-mix(in srgb, var(--glow-color) 40%, transparent);
+
+  /* More surfaces, lines, text and action colours of the design system (light values; dark below). */
+  --surface-chrome: #122023; /* the top bar */
+  --surface-overlay: #ffffff; /* menus, popovers, dialogs */
+  --surface-zebra: #f4f7f7; /* every other table row */
+  --surface-row-hover: #eef3f3;
+  --surface-inset: #e4ecec; /* wells, inputs */
+  --border-line-strong: #b5c4c4; /* a stronger divider; --border-strong is the control outline */
+  --fg-secondary: #2c3e42; /* between --fg and --fg-muted */
+  --fg-off: #75807f; /* disabled text only, never data */
+  --primary-press: #0b1517;
+  --primary-busy: #4a5e62;
+  --select: #122023; /* the selection ring (near-white in dark, so Aqua keeps meaning running) */
+  --info: #208aae;
 
   /* The brief highlight behind a value that just changed (LiveValue), and the skeleton. */
   --live-highlight: #9ef3ee;
   --skeleton-base: #d3dddd;
   --skeleton-sheen: #eaf0f0;
-  /* The top bar of the app (probe B): darker than the canvas. */
-  --surface-chrome: #122023;
 }
 
 [data-theme='dark'] {
-  /* Probe B "Slate canvas" (docs/design/probes/b-slate-canvas.html): the canvas is Slate itself, panels are
-     raised Slate tints, and the lines are tinted Slate, not grey. */
-  --bg: #122023;
-  --surface: #182b2f;
-  --surface-raised: #20383c;
+  /* The gate 2 design system (docs/design/system/01-colour.html): the canvas is Slate itself, panels are raised
+     Slate tints, and the lines are tinted Slate, not grey. */
+  --bg: #122023; /* canvas */
+  --surface: #182b2f; /* panel */
+  --surface-raised: #20383c; /* raised */
   --fg: #eef4f3;
-  --fg-muted: #9caead;
-  --border: #2a4347;
-  --border-strong: #6f8695;
+  --fg-muted: #9caead; /* fg3 */
+  --border: #2a4347; /* line */
+  --border-strong: #6f8695; /* lineControl */
   --primary: #9ef3ee;
-  --primary-fg: #122023;
+  --primary-fg: #122023; /* onPrimary */
   --primary-hover: #c4f8f5;
   --accent: #9ef3ee;
   --accent-fg: #122023;
@@ -156,9 +203,9 @@
   /* Lifted from the brand red: #ff6666 is 4.34:1 on the raised panel, under AA for text. */
   --error: #ff7a7a;
 
-  --shadow-sm: 0 1px 2px rgb(4 10 11 / 40%);
-  --shadow-md: 0 12px 32px rgb(4 10 11 / 45%), 0 2px 6px rgb(4 10 11 / 35%);
-  --shadow-lg: 0 16px 40px rgb(4 10 11 / 55%);
+  --shadow-sm: 0 1px 2px rgb(3 8 9 / 40%);
+  --shadow-md: 0 12px 32px rgb(3 8 9 / 55%), 0 2px 6px rgb(3 8 9 / 35%);
+  --shadow-lg: 0 16px 40px rgb(3 8 9 / 60%);
 
   --state-active: #9ef3ee;
   --state-central-store: #91a6ff;
@@ -171,23 +218,38 @@
   --status-off: #8497a3;
   --status-unknown: #a2acab;
 
+  /* Series c1 to c6 of the design system; the explorer can chart 8, so 7 and 8 stay as they were. */
   --chart-1: #9ef3ee;
-  --chart-2: #ff6666;
-  --chart-3: #91a6ff;
-  --chart-4: #f5f2b8;
-  --chart-5: #3fa9cf;
-  --chart-6: #bab1a0;
+  --chart-2: #91a6ff;
+  --chart-3: #f5f2b8;
+  --chart-4: #3fa9cf;
+  --chart-5: #bab1a0;
+  --chart-6: #8ba8c8;
   --chart-7: #f2f7f7;
-  --chart-8: #8ba8c8;
+  --chart-8: #ff6666;
 
-  /* UI-01: glass, glow, live highlight, skeleton and the top bar in dark. */
-  --glass-tint: #182b2f;
-  --glass-hairline: #9ef3ee29;
+  /* UI-01: glass, glow and the design system's other colours in dark. */
+  --glass-opacity: 78%;
+  --glass-tint: #122023;
+  --glass-satellite-opacity: 88%;
+  --glass-satellite-tint: #0e1a1c;
+  --glass-hairline: #ffffff1a;
   --glow-color: #9ef3ee;
+  --surface-chrome: #0c1719;
+  --surface-overlay: #253f43;
+  --surface-zebra: #1b3034;
+  --surface-row-hover: #1f373b;
+  --surface-inset: #0f1c1f;
+  --border-line-strong: #3b575b;
+  --fg-secondary: #c0cccb; /* fg2 */
+  --fg-off: #6c8084;
+  --primary-press: #7fe3dd;
+  --primary-busy: #6fb7b3;
+  --select: #f2f7f7;
+  --info: #8ba8c8;
   --live-highlight: #9ef3ee;
   --skeleton-base: #20383c;
   --skeleton-sheen: #2a4347;
-  --surface-chrome: #0c1719;
 
   color-scheme: dark;
 }

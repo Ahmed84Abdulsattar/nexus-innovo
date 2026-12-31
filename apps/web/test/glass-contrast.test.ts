@@ -16,10 +16,13 @@ function contrast(a: string, b: string): number {
 }
 
 /*
- * UI-01: text on a glass panel must pass WCAG AA (4.5:1) over the brightest imagery under it. The panel is the glass
- * tint at --glass-opacity over the map; the worst case for light text is pure white imagery (and for dark text,
- * pure black). The blur only averages the imagery, so the extreme is the bound.
+ * UI-01: text on a glass panel must pass WCAG AA (4.5:1), and status marks 3:1, over the brightest thing under it.
+ * The panel is a tint at an opacity over the map. Two tints (gate 2 design system): `--glass-*` over the dark
+ * basemap, whose brightest colour is its label colour (docs/design/system, `--m-label` #93A8A9), and the denser
+ * `--glass-satellite-*` over imagery, whose brightest is pure white. The blur only averages what is under it, so
+ * the extreme is the bound.
  */
+const BASEMAP_BRIGHTEST = '#93a8a9';
 const css = readFileSync(resolve(process.cwd(), 'src/styles/tokens.css'), 'utf8').replace(
   /\/\*[\s\S]*?\*\//g,
   '',
@@ -36,7 +39,27 @@ const firstRoot = css.indexOf(':root');
 const additions = blockAt(':root', css.indexOf(':root', firstRoot + 1));
 const light = blockAt(':root');
 const dark = blockAt("[data-theme='dark']");
-const opacity = Number(additions.match(/--glass-opacity:\s*(\d+)%/)?.[1]) / 100;
+/** A percentage token of a block, as a fraction. */
+const percent = (body: string, name: string) =>
+  Number(body.match(new RegExp(`--${name}:\\s*(\\d+)%`))?.[1]) / 100;
+const themes = {
+  dark: {
+    text: dark,
+    glass: { tint: hex(dark, 'glass-tint')!, opacity: percent(dark, 'glass-opacity') },
+    satellite: {
+      tint: hex(dark, 'glass-satellite-tint')!,
+      opacity: percent(dark, 'glass-satellite-opacity'),
+    },
+  },
+  'parked light': {
+    text: light,
+    glass: { tint: hex(additions, 'glass-tint')!, opacity: percent(additions, 'glass-opacity') },
+    satellite: {
+      tint: hex(additions, 'glass-satellite-tint')!,
+      opacity: percent(additions, 'glass-satellite-opacity'),
+    },
+  },
+};
 
 /** The tint over the imagery, as the browser composites it (sRGB). */
 function composite(tint: string, alpha: number, under: string): string {
@@ -50,41 +73,47 @@ function composite(tint: string, alpha: number, under: string): string {
     .join('')}`;
 }
 
-describe('glass keeps text at AA over any imagery', () => {
-  it('the glass opacity is set', () => {
-    expect(opacity).toBeGreaterThan(0.5);
-    expect(opacity).toBeLessThanOrEqual(1);
+describe.each(Object.entries(themes))('%s: glass keeps text at AA', (name, t) => {
+  it('every glass token is set', () => {
+    for (const g of [t.glass, t.satellite]) {
+      expect(g.tint).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(g.opacity).toBeGreaterThan(0.5);
+      expect(g.opacity).toBeLessThanOrEqual(1);
+    }
   });
 
-  it.each(['fg', 'fg-muted'])('dark: --%s on glass over white imagery', (name) => {
-    const tint = hex(dark, 'glass-tint')!;
-    const text = hex(dark, name)!;
-    expect(contrast(text, composite(tint, opacity, '#ffffff'))).toBeGreaterThanOrEqual(4.5);
+  // Light text needs the brightest imagery as the bound, dark text (the parked light theme) the darkest.
+  const lightText = name === 'dark';
+  const worst = lightText
+    ? { basemap: BASEMAP_BRIGHTEST, imagery: '#ffffff' }
+    : { basemap: '#000000', imagery: '#000000' };
+
+  it.each(['fg', 'fg-muted'])('--%s on glass over the basemap', (token) => {
+    const panel = composite(t.glass.tint, t.glass.opacity, worst.basemap);
+    expect(contrast(hex(t.text, token)!, panel)).toBeGreaterThanOrEqual(4.5);
   });
 
-  it.each(['fg', 'fg-muted'])('dark: --%s on glass over black imagery', (name) => {
-    const tint = hex(dark, 'glass-tint')!;
-    const text = hex(dark, name)!;
-    expect(contrast(text, composite(tint, opacity, '#000000'))).toBeGreaterThanOrEqual(4.5);
+  it.each(['fg', 'fg-muted'])('--%s on satellite glass over the imagery', (token) => {
+    const panel = composite(t.satellite.tint, t.satellite.opacity, worst.imagery);
+    expect(contrast(hex(t.text, token)!, panel)).toBeGreaterThanOrEqual(4.5);
   });
+});
 
-  it.each(['fg', 'fg-muted'])('parked light theme: --%s on glass over black imagery', (name) => {
-    const tint = hex(additions, 'glass-tint')!;
-    const text = hex(light, name)!;
-    expect(contrast(text, composite(tint, opacity, '#000000'))).toBeGreaterThanOrEqual(4.5);
-  });
-
-  it('dark: the status markers stay at 3:1 on glass over white imagery', () => {
-    const tint = hex(dark, 'glass-tint')!;
-    const glass = composite(tint, opacity, '#ffffff');
+describe('dark: status marks and the focus ring on glass', () => {
+  const t = themes.dark;
+  it.each([
+    ['glass over the basemap', composite(t.glass.tint, t.glass.opacity, BASEMAP_BRIGHTEST)],
+    ['satellite glass over white', composite(t.satellite.tint, t.satellite.opacity, '#ffffff')],
+  ])('%s: at least 3:1', (_name, panel) => {
     for (const token of [
       'status-running',
       'status-idle',
+      'status-maintenance',
       'status-off',
       'status-unknown',
       'focus-ring',
     ]) {
-      expect(contrast(hex(dark, token)!, glass), token).toBeGreaterThanOrEqual(3);
+      expect(contrast(hex(dark, token)!, panel), token).toBeGreaterThanOrEqual(3);
     }
   });
 });

@@ -16,10 +16,16 @@ export const STAGGER_MAX_STEPS = 6;
 /** How far a page rises (forward) or falls (back) as it enters, in px. */
 export const RISE_PX = 10;
 
-/** Ease-out curves only: things arrive quickly and settle. No bounce, no overshoot. */
+/** The design system's curves. No bounce, no overshoot. */
 export const EASE = {
+  /** Things arriving: quick, then settling. */
   outQuart: 'cubic-bezier(0.25, 1, 0.5, 1)',
+  /** Pages and panels settling. */
   outExpo: 'cubic-bezier(0.16, 1, 0.3, 1)',
+  /** Things leaving. */
+  in: 'cubic-bezier(0.5, 0, 0.75, 0)',
+  /** Something moving from one place to another. */
+  move: 'cubic-bezier(0.65, 0, 0.35, 1)',
 } as const;
 
 /** A loading cue is never shown for work shorter than this (no flash). */

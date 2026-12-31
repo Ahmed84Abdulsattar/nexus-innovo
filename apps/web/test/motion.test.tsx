@@ -52,10 +52,12 @@ describe('motion tokens', () => {
     expect(token('motion-rise')).toBe(`${RISE_PX}px`);
     expect(token('ease-out-quart')).toBe(EASE.outQuart);
     expect(token('ease-out-expo')).toBe(EASE.outExpo);
+    expect(token('ease-in')).toBe(EASE.in);
+    expect(token('ease-move')).toBe(EASE.move);
     expect(token('cue-delay')).toBe(`${CUE_DELAY_MS}ms`);
   });
 
-  it('the easings are ease-out curves with no overshoot (no bounce)', () => {
+  it('the easings have no overshoot (no bounce)', () => {
     for (const curve of Object.values(EASE)) {
       const [x1, y1, x2, y2] = curve.match(/[\d.]+/g)!.map(Number) as [
         number,

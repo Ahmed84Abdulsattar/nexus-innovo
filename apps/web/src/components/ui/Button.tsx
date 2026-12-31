@@ -38,7 +38,8 @@ export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 };
 
 const variants = {
-  primary: 'bg-primary text-primary-fg border-transparent shadow-card hover:bg-primary-hover',
+  primary:
+    'bg-primary text-primary-fg border-transparent shadow-card hover:bg-primary-hover active:bg-primary-press',
   secondary: 'bg-surface-raised text-fg border-border-strong shadow-card hover:bg-surface',
   ghost: 'bg-transparent text-fg border-transparent hover:bg-surface',
 } as const;
@@ -170,8 +171,11 @@ export function Button({
         'disabled:cursor-not-allowed disabled:opacity-60',
         disabledReason !== undefined && 'aria-disabled:cursor-not-allowed aria-disabled:opacity-60',
         stateful && 'relative',
-        isBusy && 'cursor-progress opacity-75',
+        isBusy && 'cursor-progress',
         variants[variant],
+        // Busy: the design system's busy primary; the other variants fade a little.
+        isBusy &&
+          (variant === 'primary' ? 'bg-primary-busy! hover:bg-primary-busy!' : 'opacity-75'),
         className,
       )}
     >

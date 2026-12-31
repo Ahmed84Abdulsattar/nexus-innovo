@@ -44,6 +44,21 @@
   --font-sans: var(--font-sans);
   /* UI-01 */
   --color-surface-chrome: var(--surface-chrome);
+  --color-surface-overlay: var(--surface-overlay);
+  --color-surface-zebra: var(--surface-zebra);
+  --color-surface-row-hover: var(--surface-row-hover);
+  --color-surface-inset: var(--surface-inset);
+  --color-border-line-strong: var(--border-line-strong);
+  --color-fg-secondary: var(--fg-secondary);
+  --color-fg-off: var(--fg-off);
+  --color-primary-press: var(--primary-press);
+  --color-primary-busy: var(--primary-busy);
+  --color-select: var(--select);
+  --color-info: var(--info);
+  --radius-xs: var(--radius-xs);
+  --font-mono: var(--font-mono);
+  --ease-in: var(--ease-in);
+  --ease-move: var(--ease-move);
   --color-glass: var(--glass-bg);
   --color-glass-hairline: var(--glass-hairline);
   --color-live-highlight: var(--live-highlight);
@@ -115,18 +130,22 @@
  * opacity are animated. Every rule that moves something is switched off under prefers-reduced-motion at the end.
  */
 
-/* A panel floating over the map. Without backdrop-filter it falls back to the opaque surface. */
+/* A panel floating over the map: `glass` over the dark basemap, `glass-satellite` over imagery. Without
+   backdrop-filter both fall back to the opaque surface. */
 @utility glass {
   background-color: var(--surface);
   border: 1px solid var(--glass-hairline);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--glass-highlight), var(--shadow-md);
   &[data-glow] {
-    box-shadow: var(--glow-soft), var(--shadow-md);
+    box-shadow: var(--glass-highlight), var(--glow-soft), var(--shadow-md);
   }
   @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
     background-color: var(--glass-bg);
-    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.2);
-    backdrop-filter: blur(var(--glass-blur)) saturate(1.2);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.15);
+    backdrop-filter: blur(var(--glass-blur)) saturate(1.15);
+    &[data-over='satellite'] {
+      background-color: var(--glass-satellite-bg);
+    }
   }
 }
 
@@ -240,7 +259,7 @@
  * and the nav keep still. Without the API the new page just rises in: the fade fallback.
  */
 ::view-transition-old(root) {
-  animation: nexus-fade-out var(--motion-fast) var(--ease-out-quart) both;
+  animation: nexus-fade-out var(--motion-fast) var(--ease-in) both;
 }
 ::view-transition-new(root) {
   animation: none;
