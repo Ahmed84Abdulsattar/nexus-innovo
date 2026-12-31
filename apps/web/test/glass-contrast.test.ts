@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { BASEMAP_TINT_TOKENS } from '../src/components/map/arcgis/basemapTint';
 
 function luminance(hex: string): number {
   const [r, g, b] = [1, 3, 5].map((i) => {
@@ -16,52 +17,39 @@ function contrast(a: string, b: string): number {
 }
 
 /*
- * UI-01: text on a glass panel must pass WCAG AA (4.5:1), and status marks 3:1, over the brightest thing under it.
- * The panel is a tint at an opacity over the map. Two tints (gate 2 design system): `--glass-*` over the dark
- * basemap, whose brightest colour is its label colour (docs/design/system, `--m-label` #93A8A9), and the denser
- * `--glass-satellite-*` over imagery, whose brightest is pure white. The blur only averages what is under it, so
- * the extreme is the bound.
+ * UI-01: text on a glass panel must pass WCAG AA (4.5:1), and status marks and the focus ring 3:1, over the
+ * brightest thing a panel can sit on. The panel is a tint at an opacity over the map; the blur only averages what is
+ * under it, so the brightest colour is the bound.
+ * - 2D: the dark basemap, tinted to the `--map-*` tokens (components/map/arcgis/basemapTint.ts). Its brightest
+ *   colour is the brightest of those tokens (the label colour, #93A8A9). A layer the tint cannot classify keeps
+ *   Esri's own dark value; Esri's Dark Gray Canvas has brighter city labels (#E1E3DE, read from its reference style
+ *   on 2026-12-31), which is why text on glass is `fg` or `fg-secondary` and never `fg-muted`.
+ * - Satellite and 3D: imagery, whose brightest is pure white.
  */
-const BASEMAP_BRIGHTEST = '#93a8a9';
 const css = readFileSync(resolve(process.cwd(), 'src/styles/tokens.css'), 'utf8').replace(
   /\/\*[\s\S]*?\*\//g,
   '',
 );
 
-function blockAt(selector: string, from = 0): string {
-  const start = css.indexOf(selector, from);
-  return css.slice(css.indexOf('{', start) + 1, css.indexOf('\n}', start));
+/** Every block with this exact selector, merged in file order. */
+function block(selector: string): string {
+  const escaped = selector.replace(/[[\]'.]/g, '\\$&');
+  return [...css.matchAll(new RegExp(`^${escaped} \\{([\\s\\S]*?)^\\}`, 'gm'))]
+    .map((m) => m[1]!)
+    .join('\n');
 }
-const hex = (body: string, name: string) =>
-  body.match(new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{6})\\b`))?.[1];
-
-const firstRoot = css.indexOf(':root');
-const additions = blockAt(':root', css.indexOf(':root', firstRoot + 1));
-const light = blockAt(':root');
-const dark = blockAt("[data-theme='dark']");
-/** A percentage token of a block, as a fraction. */
-const percent = (body: string, name: string) =>
-  Number(body.match(new RegExp(`--${name}:\\s*(\\d+)%`))?.[1]) / 100;
-const themes = {
-  dark: {
-    text: dark,
-    glass: { tint: hex(dark, 'glass-tint')!, opacity: percent(dark, 'glass-opacity') },
-    satellite: {
-      tint: hex(dark, 'glass-satellite-tint')!,
-      opacity: percent(dark, 'glass-satellite-opacity'),
-    },
-  },
-  'parked light': {
-    text: light,
-    glass: { tint: hex(additions, 'glass-tint')!, opacity: percent(additions, 'glass-opacity') },
-    satellite: {
-      tint: hex(additions, 'glass-satellite-tint')!,
-      opacity: percent(additions, 'glass-satellite-opacity'),
-    },
-  },
+const value = (body: string, name: string) =>
+  [...body.matchAll(new RegExp(`--${name}:\\s*([^;]+);`, 'g'))].at(-1)?.[1]?.trim();
+const hex = (body: string, name: string) => {
+  const v = value(body, name);
+  return v && /^#[0-9a-f]{6}$/i.test(v) ? v : undefined;
 };
+const percent = (body: string, name: string) => Number(value(body, name)?.replace('%', '')) / 100;
 
-/** The tint over the imagery, as the browser composites it (sRGB). */
+const light = block(':root');
+const dark = `${light}\n${block("[data-theme='dark']")}`;
+
+/** The tint over what is under it, as the browser composites it (sRGB). */
 function composite(tint: string, alpha: number, under: string): string {
   const channel = (h: string, i: number) => parseInt(h.slice(i, i + 2), 16);
   return `#${[1, 3, 5]
@@ -73,38 +61,55 @@ function composite(tint: string, alpha: number, under: string): string {
     .join('')}`;
 }
 
-describe.each(Object.entries(themes))('%s: glass keeps text at AA', (name, t) => {
-  it('every glass token is set', () => {
-    for (const g of [t.glass, t.satellite]) {
-      expect(g.tint).toMatch(/^#[0-9a-f]{6}$/i);
-      expect(g.opacity).toBeGreaterThan(0.5);
-      expect(g.opacity).toBeLessThanOrEqual(1);
-    }
+const glass = (body: string) => ({
+  basemap: { tint: hex(body, 'glass-tint')!, opacity: percent(body, 'glass-opacity') },
+  imagery: {
+    tint: hex(body, 'glass-satellite-tint')!,
+    opacity: percent(body, 'glass-satellite-opacity'),
+  },
+  pan: { tint: hex(body, 'glass-tint')!, opacity: percent(body, 'glass-pan-opacity') },
+});
+
+/** The brightest colour of the tinted dark basemap: the brightest `--map-*` token. */
+const tinted = Object.values(BASEMAP_TINT_TOKENS).map((token) => hex(dark, token)!);
+const BASEMAP_BRIGHTEST = tinted.reduce((a, b) => (luminance(b) > luminance(a) ? b : a));
+
+describe('the glass tokens (gate 2)', () => {
+  it('dark: 78% over 2D, 88% over satellite and 3D, 92% while the map moves', () => {
+    const g = glass(dark);
+    expect(g.basemap.opacity).toBe(0.78);
+    expect(g.imagery.opacity).toBe(0.88);
+    expect(g.pan.opacity).toBe(0.92);
+    for (const t of [g.basemap.tint, g.imagery.tint]) expect(t).toMatch(/^#[0-9a-f]{6}$/i);
   });
 
-  // Light text needs the brightest imagery as the bound, dark text (the parked light theme) the darkest.
-  const lightText = name === 'dark';
-  const worst = lightText
-    ? { basemap: BASEMAP_BRIGHTEST, imagery: '#ffffff' }
-    : { basemap: '#000000', imagery: '#000000' };
-
-  it.each(['fg', 'fg-muted'])('--%s on glass over the basemap', (token) => {
-    const panel = composite(t.glass.tint, t.glass.opacity, worst.basemap);
-    expect(contrast(hex(t.text, token)!, panel)).toBeGreaterThanOrEqual(4.5);
-  });
-
-  it.each(['fg', 'fg-muted'])('--%s on satellite glass over the imagery', (token) => {
-    const panel = composite(t.satellite.tint, t.satellite.opacity, worst.imagery);
-    expect(contrast(hex(t.text, token)!, panel)).toBeGreaterThanOrEqual(4.5);
+  it('every --map-* token of the basemap tint is set in dark; the brightest is the label', () => {
+    expect(tinted.every(Boolean)).toBe(true);
+    expect(BASEMAP_BRIGHTEST).toBe(hex(dark, 'map-label'));
   });
 });
 
-describe('dark: status marks and the focus ring on glass', () => {
-  const t = themes.dark;
-  it.each([
-    ['glass over the basemap', composite(t.glass.tint, t.glass.opacity, BASEMAP_BRIGHTEST)],
-    ['satellite glass over white', composite(t.satellite.tint, t.satellite.opacity, '#ffffff')],
-  ])('%s: at least 3:1', (_name, panel) => {
+describe('dark: text on glass is AA over the brightest thing under it', () => {
+  const g = glass(dark);
+  const cases = [
+    [
+      '2D glass over the tinted basemap',
+      composite(g.basemap.tint, g.basemap.opacity, BASEMAP_BRIGHTEST),
+    ],
+    [
+      'panning glass over the tinted basemap',
+      composite(g.pan.tint, g.pan.opacity, BASEMAP_BRIGHTEST),
+    ],
+    ['imagery glass over white', composite(g.imagery.tint, g.imagery.opacity, '#ffffff')],
+  ] as const;
+
+  it.each(cases)('%s: fg and fg-secondary at least 4.5:1', (_name, panel) => {
+    for (const token of ['fg', 'fg-secondary']) {
+      expect(contrast(hex(dark, token)!, panel), token).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it.each(cases)('%s: status marks and the focus ring at least 3:1', (_name, panel) => {
     for (const token of [
       'status-running',
       'status-idle',
@@ -114,6 +119,18 @@ describe('dark: status marks and the focus ring on glass', () => {
       'focus-ring',
     ]) {
       expect(contrast(hex(dark, token)!, panel), token).toBeGreaterThanOrEqual(3);
+    }
+  });
+});
+
+describe('the parked light theme: dark text on glass over the darkest thing under it', () => {
+  const g = glass(light);
+  it.each([
+    ['basemap glass', composite(g.basemap.tint, g.basemap.opacity, '#000000')],
+    ['imagery glass', composite(g.imagery.tint, g.imagery.opacity, '#000000')],
+  ])('%s: fg and fg-secondary at least 4.5:1', (_name, panel) => {
+    for (const token of ['fg', 'fg-secondary']) {
+      expect(contrast(hex(light, token)!, panel), token).toBeGreaterThanOrEqual(4.5);
     }
   });
 });

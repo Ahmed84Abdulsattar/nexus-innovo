@@ -4,6 +4,9 @@
 @import '@fontsource/poppins/latin-400.css';
 @import '@fontsource/poppins/latin-500.css';
 @import '@fontsource/poppins/latin-600.css';
+/* JetBrains Mono for figures and ids (gate 2), self-hosted the same way: latin, 400 and 500 only. */
+@import '@fontsource/jetbrains-mono/latin-400.css';
+@import '@fontsource/jetbrains-mono/latin-500.css';
 @import './tokens.css';
 
 /* Wire the tokens into Tailwind utilities (bg-surface, text-fg, border-border, ...). */
@@ -61,7 +64,7 @@
   --ease-move: var(--ease-move);
   --color-glass: var(--glass-bg);
   --color-glass-hairline: var(--glass-hairline);
-  --color-live-highlight: var(--live-highlight);
+  --color-wash: var(--wash);
   --ease-out-quart: var(--ease-out-quart);
   --ease-out-expo: var(--ease-out-expo);
   --shadow-glow: var(--glow-soft);
@@ -130,15 +133,14 @@
  * opacity are animated. Every rule that moves something is switched off under prefers-reduced-motion at the end.
  */
 
-/* A panel floating over the map (GlassPanel): the plain tint over the dark basemap, the denser one over imagery
-   (`data-over='imagery'`: satellite and 3D). Without backdrop-filter both fall back to the opaque surface. */
+/* A panel floating over the map (GlassPanel): 78% over the dark 2D basemap, 88% over imagery (`data-over='imagery'`:
+   satellite and 3D), and 92% without blur while the map moves (the adapter marks its view `data-map-moving`; a
+   panel in the same map region follows it). Without
+   backdrop-filter all fall back to the opaque surface. */
 @utility glass {
   background-color: var(--surface);
   border: 1px solid var(--glass-hairline);
   box-shadow: var(--glass-highlight), var(--shadow-md);
-  &[data-glow] {
-    box-shadow: var(--glass-highlight), var(--glow-soft), var(--shadow-md);
-  }
   @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
     background-color: var(--glass-bg);
     -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.15);
@@ -146,17 +148,45 @@
     &[data-over='imagery'] {
       background-color: var(--glass-imagery-bg);
     }
+    [data-map-mode]:has([data-map-moving]) & {
+      background-color: var(--glass-pan-bg);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
   }
 }
 
-/* glow-soft: a near-white halo for a selected thing; glow-focus: the Aqua focus ring with a halo (the outline stays).
-   Interaction and selection only, never a permanent glow on a marker or a status. */
+/* The only two glows (gate 2). glow-soft: something being hovered or dragged (`data-dragging`); glow-focus: the Aqua
+   focus ring with a halo (the outline stays). Never a permanent glow on a marker, a status or a selection. */
 @utility glow-soft {
-  box-shadow: var(--glow-soft);
+  &:hover,
+  &[data-dragging] {
+    box-shadow: var(--glow-soft);
+  }
 }
 @utility glow-focus {
   &:focus-visible {
     box-shadow: var(--glow-focus);
+  }
+}
+
+/* A row of a table or list that can be picked (gate 2 focus styles): the wash on hover, an inset focus ring that a
+   scrolling container cannot clip, and the near-white bar of the selection (`aria-selected`, `aria-current`,
+   `aria-pressed` or `data-selected`). The selection is never a glow and never Aqua. */
+@utility row-interactive {
+  &:hover {
+    background-color: var(--wash);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
+  &[aria-selected='true'],
+  &[aria-current='true'],
+  &[aria-current='page'],
+  &[aria-pressed='true'],
+  &[data-selected] {
+    box-shadow: inset 3px 0 0 var(--select);
   }
 }
 

@@ -105,29 +105,56 @@ function GlassAndGlow() {
     <Card aria-labelledby="ui01-glass">
       <CardTitle id="ui01-glass">Glass and glow</CardTitle>
       <p className="mb-3 text-sm text-fg-muted">
-        Glass is for panels over the map only. Its tint keeps text at AA over white imagery. The
-        glow marks live and selected things, never decoration.
+        Glass is for panels over the map only: 78% over the 2D map, 88% over satellite and 3D. Text
+        on it is the main or the secondary text colour, never the muted one. Glow is for hover and
+        keyboard focus only, never for a status or a selection.
       </p>
       <div className="relative overflow-hidden rounded-lg p-6" style={IMAGERY}>
         <div className="grid gap-4 sm:grid-cols-2">
-          <GlassPanel as="section" aria-label="Glass panel (demo)" className="p-4">
-            <h3 className="font-semibold">Glass panel</h3>
-            <p className="mt-1 text-sm text-fg-muted">Muted text on glass over white (demo).</p>
+          <GlassPanel
+            as="section"
+            aria-label="Glass over the 2D map (demo)"
+            over="basemap"
+            className="p-4"
+          >
+            <h3 className="font-semibold">Over the 2D map</h3>
+            <p className="mt-1 text-sm text-fg-secondary">Secondary text on glass (demo).</p>
           </GlassPanel>
-          <GlassPanel as="section" aria-label="Selected glass panel (demo)" glow className="p-4">
-            <h3 className="font-semibold">Selected (glow)</h3>
-            <p className="mt-1 text-sm text-fg-muted">A selected or live panel (demo).</p>
+          <GlassPanel
+            as="section"
+            aria-label="Glass over imagery (demo)"
+            over="imagery"
+            className="p-4"
+          >
+            <h3 className="font-semibold">Over satellite and 3D</h3>
+            <p className="mt-1 text-sm text-fg-secondary">The denser tint, over white (demo).</p>
           </GlassPanel>
         </div>
       </div>
       <div className="mt-4 flex flex-wrap gap-3">
         <span className="inline-flex min-h-11 items-center rounded-md border border-border px-3 text-sm glow-soft">
-          glow-soft
+          glow-soft (hover here)
         </span>
         <Button variant="secondary" className="glow-focus">
           glow-focus (Tab here)
         </Button>
       </div>
+      <ul
+        aria-label="Rows (demo)"
+        className="mt-4 divide-y divide-border rounded-md border border-border"
+      >
+        {['Row (demo)', 'Selected row (demo)'].map((label, index) => (
+          <li key={label}>
+            <button
+              type="button"
+              aria-pressed={index === 1}
+              className="row-interactive flex min-h-11 w-full items-center px-3 text-left text-sm"
+            >
+              {label}
+            </button>
+          </li>
+        ))}
+      </ul>
     </Card>
   );
 }
@@ -145,7 +172,7 @@ function Motion() {
       </p>
       <div className="flex flex-wrap items-center gap-4">
         <p className="text-2xl font-semibold">
-          <LiveText>{DEMO_READINGS[reading]}</LiveText>
+          <LiveText>{DEMO_READINGS[reading] ?? ''}</LiveText>
         </p>
         <Button variant="secondary" onClick={() => setReading((n) => (n + 1) % 3)}>
           New reading (demo)

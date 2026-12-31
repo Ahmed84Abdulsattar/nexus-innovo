@@ -69,7 +69,7 @@
 
   /* Type: Poppins (self-hosted, @fontsource), Calibri as the brand fallback */
   --font-sans: 'Poppins', Calibri, ui-sans-serif, system-ui, 'Segoe UI', Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
   --text-base: 1rem;
@@ -130,7 +130,7 @@
   --type-label-line: 1rem; /* 16 */
   --type-meta: 0.8125rem; /* 13 */
   --type-meta-line: 1.125rem; /* 18 */
-  /* Figures, ids and table times. JetBrains Mono is not installed yet (it waits for approval): Consolas until then. */
+  /* Figures, ids and table times: JetBrains Mono 400 and 500, self-hosted (tailwind.css, gate 2). */
   --font-mono: 'JetBrains Mono', Consolas, ui-monospace, monospace;
 
   /* Radius 4 / 6 / 10 / 14, the 44 px target and the 44 px table row. */
@@ -147,6 +147,8 @@
   --glass-tint: #ffffff;
   --glass-satellite-opacity: 94%;
   --glass-satellite-tint: #ffffff;
+  /* While the map pans or zooms: denser and without blur (a moving blur costs frames and blurs text). */
+  --glass-pan-opacity: 96%;
   --glass-hairline: #12202324;
   --glass-highlight: inset 0 1px 0 rgb(255 255 255 / 6%);
 
@@ -164,10 +166,25 @@
   --select: #122023; /* the selection ring (near-white in dark, so Aqua keeps meaning running) */
   --info: #1b6f8c;
 
-  /* The brief highlight behind a value that just changed (LiveText): a neutral tint at 7%, never Aqua. */
-  --live-highlight: #122023;
+  /* The wash: a neutral tint at 7% (gate 2 `--wash`), never Aqua. Behind a value that just changed (LiveText) and
+     on a hovered row. */
+  --wash: #eef0f0;
   --skeleton-base: #d3dddd;
   --skeleton-sheen: #eaf0f0;
+
+  /* The basemap tint (docs/11 "Map basemap"). The 2D basemap is the dark one in both themes, so the parked light
+     theme tints it the same; a light theme (direction A) would pick a light basemap and its own tint. */
+  --map-sea: #0c181a;
+  --map-coast: #132629;
+  --map-land: #1e3337;
+  --map-land-other: #152427;
+  --map-road: #2a4549;
+  --map-road-major: #355257;
+  --map-emirate: #3a5659;
+  --map-border: #5e777b;
+  --map-label: #93a8a9;
+  --map-sea-label: #7d9a9e;
+  --map-halo: #0c181a;
 }
 
 [data-theme='dark'] {
@@ -198,7 +215,7 @@
 
   --state-active: #9ef3ee;
   --state-central-store: #91a6ff;
-  --state-finished: #8ba8c8;
+  --state-finished: #6f8695; /* steel (gate 2) */
   --state-in-bid: #bab1a0;
 
   --status-running: #9ef3ee;
@@ -207,14 +224,14 @@
   --status-off: #8497a3;
   --status-unknown: #a2acab;
 
-  /* Series (gate 2 review): charts sit on screens with status colours, so the order starts with periwinkle and blue,
-     and Aqua (running) comes late. The explorer can chart 8. */
+  /* Series (gate 2): c1 to c4 carry no status meaning; Aqua (c5) and cream (c6) look like running and idle, so a
+     chart reaches them only past four series. The explorer can chart 8. */
   --chart-1: #91a6ff;
   --chart-2: #3fa9cf;
-  --chart-3: #f5f2b8;
-  --chart-4: #bab1a0;
-  --chart-5: #8ba8c8;
-  --chart-6: #9ef3ee;
+  --chart-3: #bab1a0;
+  --chart-4: #8ba8c8;
+  --chart-5: #9ef3ee;
+  --chart-6: #f5f2b8;
   --chart-7: #f2f7f7;
   --chart-8: #ff6666;
 
@@ -223,6 +240,7 @@
   --glass-tint: #122023;
   --glass-satellite-opacity: 88%;
   --glass-satellite-tint: #0e1a1c;
+  --glass-pan-opacity: 92%;
   --glass-hairline: #ffffff1a;
   --surface-chrome: #0c1719;
   --surface-overlay: #253f43;
@@ -233,15 +251,15 @@
   --fg-secondary: #c0cccb; /* fg2 */
   --fg-off: #6c8084;
   --primary-press: #7fe3dd;
-  --primary-busy: #6fb7b3;
+  --primary-busy: #6fadab;
   --select: #f2f7f7;
   --info: #8ba8c8;
-  --live-highlight: #ffffff;
+  --wash: #283a3e; /* neutral white at 7% over the panel */
   --skeleton-base: #20383c;
   --skeleton-sheen: #2a4347;
 
   /* The basemap tint (docs/11 "Map basemap"): the colours components/map/arcgis/basemapTint.ts gives Esri's dark
-     vector basemap. Dark only: without these tokens the basemap keeps Esri's own colours. */
+     vector basemap. A token that is not set leaves its layers in Esri's own colours. */
   --map-sea: #0c181a;
   --map-coast: #132629;
   --map-land: #1e3337;
@@ -303,8 +321,10 @@
     var(--glass-satellite-tint) var(--glass-satellite-opacity),
     transparent
   );
-  /* Glow is for interaction (focus) and selection only, never permanent decoration on a marker or a status. */
-  --glow-soft: 0 0 12px color-mix(in srgb, var(--select) 25%, transparent);
+  --glass-pan-bg: color-mix(in srgb, var(--glass-tint) var(--glass-pan-opacity), transparent);
+  /* The only two glows (gate 2): soft for something being hovered or dragged, focus for the keyboard focus. Never on
+     a status, a marker or a selection (selection is the --select ring). */
+  --glow-soft: 0 0 12px color-mix(in srgb, var(--focus-ring) 30%, transparent);
   --glow-focus:
     0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring),
     0 0 14px 2px color-mix(in srgb, var(--focus-ring) 40%, transparent);
