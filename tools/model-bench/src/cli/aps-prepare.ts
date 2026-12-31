@@ -7,7 +7,7 @@ import {
   CONVERSION_METHODS,
   DEFAULT_CONVERSION_METHOD,
   prepareModel,
-  takeApsCredentials,
+  takeWriteCredentials,
   type ApsRegion,
   type ConversionMethod,
 } from '../lib/aps.js';
@@ -91,7 +91,7 @@ async function main(): Promise<void> {
   }
 
   // Read once and taken out of the environment.
-  const client = new ApsClient(takeApsCredentials());
+  const client = new ApsClient(takeWriteCredentials());
   const result = await prepareModel(client, {
     filePath: ifcPath,
     modelId,

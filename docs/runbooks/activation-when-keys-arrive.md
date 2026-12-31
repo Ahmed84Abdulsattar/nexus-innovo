@@ -82,11 +82,14 @@ How the code behaves (`docs/04-tech-stack.md`, the rows for these names; Q706, Q
 
    Until Forma access exists and the job number of Q600 is read, the run links no project. That is expected.
 5. **The keys alone:** `pnpm keys:check autodesk` (Q775, answered by P2-KEYS-CHECK, Q810). Run it before step 3, and again after Forma access (1.3): the projects then count more than 0, and the manifest line reads one version.
-   - The model bench (`tools/model-bench`, `aps:prepare`) reads other names, `APS_CLIENT_ID` and `APS_CLIENT_SECRET`. It is a developer tool outside the workspace.
+   - The model bench (`tools/model-bench`, a developer tool outside the workspace) now reads the same two names first, `AUTODESK_CLIENT_ID` and `AUTODESK_CLIENT_SECRET` (Q820), with its own `APS_*` pair as the fallback. Its commands that write (`aps:prepare`, `aps:ifc-export`, `spike:prepare`) take the bench's own pair only (Q821).
+   - After the key check, `pnpm --dir tools/model-bench spike:find` lists the buckets and objects the application can see, read-only: the start of the spike (1.2). With the service account set, `spike:find --forma` reads the hub list with it.
 
 **Go back:** empty all five names in `.env` and restart. The worker runs without the model source, and model access answers 503 again. Nothing written so far is deleted.
 
 ### 1.2 The spike P2-41a (the frontend and backend agents, using Ahmed's application)
+
+**It is pre-built (P2-41a-PREP).** The commands, in order, with their times and what each result switches: `tools/model-bench/README.md`, section "Day one with the APS keys: the spike". Main route: a model Innovo has uploaded to a bucket of the application, already translated (`spike:find`, `spike:measure`, `spike:page`, `spike:report`); second: a Forma project (`spike:find --project`); last, only if nothing is translated: `spike:prepare` on a sample file that is not Innovo's. Everything it writes stays in the bench's `out/spike/` folder on that machine (git-ignored).
 
 The task is in `docs/sprints/P2.md`, "P2-41a · Spike: the Autodesk viewer on a sample file". In short:
 
@@ -509,3 +512,4 @@ These were added to `docs/open-questions.md` on 2026-12-30 (P2-DOCS):
 - Q779: `.env.demo` (answered by P2-24: it takes an allow-list only, no keys), and secret scanning on GitHub (open).
 - Q786: the list of required checks.
 - Q787: the ingress transport `http`, and HTTP/2.
+- Q820 to Q827 (P2-41a-PREP): the spike's credential names, the product application that only reads, the viewer version pins, the basemap host of S10(b), the bucket route's reads, the SVF output, the token life given to the viewer, and where the spike's results go.

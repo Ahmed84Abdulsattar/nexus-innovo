@@ -57,17 +57,37 @@ describe('the model bench is never part of the product', () => {
     );
   });
 
-  it("never names the product's Autodesk variables and has no Autodesk SDK", () => {
+  it("names only the product's Autodesk variables it may, and has no Autodesk SDK", () => {
     const own = [
       ...files(path.join(repo, 'tools/model-bench/src'), (name) => name.endsWith('.ts')),
       ...files(path.join(repo, 'tools/model-bench/web'), (name) => /\.(ts|html|css)$/.test(name)),
       path.join(repo, 'tools/model-bench/README.md'),
       path.join(repo, 'tools/model-bench/package.json'),
     ];
+    // P2-41a-PREP (Q820): the application's pair is read in `src/lib/aps.ts` only, and the shape reader's switch is
+    // named by the spike's report only; the README explains them. The connector's addresses are not variables. Any
+    // other name (the service account's, above all) stays with the connector's own sign-in client.
+    const allowed: Record<string, readonly string[]> = {
+      AUTODESK_CLIENT_ID: ['src/lib/aps.ts', 'README.md'],
+      AUTODESK_CLIENT_SECRET: ['src/lib/aps.ts', 'README.md'],
+      AUTODESK_SHAPE_READER_ENABLED: ['src/spike/report.ts', 'README.md'],
+      // The connector's constant naming its variables: the service account is copied by it, in tokens.ts only.
+      AUTODESK_ENV: ['src/spike/tokens.ts'],
+    };
+    const ADDRESSES = new Set(['AUTODESK_API_ORIGIN', 'AUTODESK_TOKEN_URL']);
+    const misplaced: string[] = [];
     for (const file of own) {
-      // Only its own `APS_*` variables. (This test file is not in the list: it has to name the pattern.)
-      expect(readFileSync(file, 'utf8'), file).not.toMatch(/AUTODESK_/);
+      const relative = path
+        .relative(path.join(repo, 'tools/model-bench'), file)
+        .replaceAll('\\', '/');
+      for (const name of new Set(
+        readFileSync(file, 'utf8').match(/\bAUTODESK_[A-Z0-9_]+/g) ?? [],
+      )) {
+        if (ADDRESSES.has(name)) continue;
+        if (!(allowed[name] ?? []).includes(relative)) misplaced.push(`${relative}: ${name}`);
+      }
     }
+    expect(misplaced).toEqual([]);
     const manifest = JSON.parse(
       readFileSync(path.join(repo, 'tools/model-bench/package.json'), 'utf8'),
     ) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
@@ -124,6 +144,20 @@ describe('the model bench is never part of the product', () => {
     expect(reading).toEqual([]);
   });
 
+  it('reaches the service account only where nothing is ordered (P2-41a-PREP)', () => {
+    const sources = files(path.join(repo, 'tools/model-bench/src'), (name) => name.endsWith('.ts'));
+    const text = (file: string) => readFileSync(file, 'utf8');
+    const reaching = sources.filter((file) =>
+      /autodesk-forma\/src\/sign-in|createAutodeskSignInClient/.test(text(file)),
+    );
+    expect(reaching.map((file) => path.basename(file))).toEqual(['tokens.ts']);
+    for (const file of reaching) {
+      expect(text(file), file).not.toMatch(
+        /\.(ensureBucket|upload|startModelTranslation|startConversion|startIfcExport)\(|data:write|bucket:create/,
+      );
+    }
+  });
+
   it('keeps the write scopes in one file', () => {
     const sources = [
       ...files(path.join(repo, 'tools/model-bench/src'), (name) => name.endsWith('.ts')),
@@ -133,5 +167,13 @@ describe('the model bench is never part of the product', () => {
       .filter((file) => /data:write|bucket:create|designdata\/job/.test(readFileSync(file, 'utf8')))
       .map((file) => path.relative(repo, file).replaceAll('\\', '/'));
     expect(withWriteScope).toEqual(['tools/model-bench/src/lib/aps.ts']);
+    // The write file holds the pair only: no copy of the AUTODESK_* variables by their prefix, no service account.
+    const writeFile = readFileSync(path.join(repo, 'tools/model-bench/src/lib/aps.ts'), 'utf8');
+    expect(writeFile).not.toMatch(
+      /startsWith\(\s*(?:['"`]AUTODESK_|SECRET_PREFIXES\s*\[\s*1\s*\])/,
+    );
+    expect(writeFile).not.toMatch(
+      /SERVICE_ACCOUNT|createAutodeskSignInClient|autodesk-forma\/src\/sign-in/,
+    );
   });
 });
