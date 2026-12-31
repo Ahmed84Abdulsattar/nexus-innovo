@@ -1,3 +1,4 @@
+import { IconCheck } from '../icons/MaterialIcon';
 import { cn } from './cn';
 
 /**
@@ -24,20 +25,5 @@ export function Spinner({ className }: { className?: string }) {
   );
 }
 
-/** The check a button shows for a moment after its work succeeded. */
-export function CheckIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={cn('size-4 shrink-0', className)}
-    >
-      <path d="m5 12.5 4.5 4.5L19 7.5" />
-    </svg>
-  );
-}
+/** The check a button shows for a moment after its work succeeded (Material Symbols `check`). */
+export const CheckIcon = IconCheck;
