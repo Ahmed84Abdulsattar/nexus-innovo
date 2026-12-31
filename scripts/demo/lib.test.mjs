@@ -4,7 +4,7 @@
 // Nothing is started, no port is bound and no database is touched; the state and lock files are made in a
 // temporary folder. process.test.mjs starts real processes.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -24,6 +24,7 @@ import {
   DEMO_FILE_NAMES,
   environmentRefusals,
   hasPasswordOrRemoteHost,
+  isLockScript,
   loadDemoConfig,
   parseDemoFile,
   processOwnership,
@@ -32,6 +33,7 @@ import {
   reservedPortReason,
   secondsFromEnv,
   stateFileProblems,
+  stopProcess,
   stopRecorded,
 } from './lib.mjs';
 
@@ -251,6 +253,13 @@ test('a database address in the terminal: the edge cases of hasPasswordOrRemoteH
     ['host=localhost dbname=nexus', notAddress],
     ['host=localhost dbname=nexus_demo user=nexus', notAddress],
     ['https://localhost/nexus_demo', notAddress],
+    // hostaddr and service name the database in a way the demo cannot check.
+    ['postgres://nexus@localhost/nexus_demo?hostaddr=10.0.0.5', 'names a database by hostaddr, which the demo cannot check'],
+    ['postgres://nexus@localhost/nexus_demo?HostAddr=127.0.0.1', 'names a database by hostaddr, which the demo cannot check'],
+    ['postgres:///nexus_demo?service=prod', 'names a database by service, which the demo cannot check'],
+    // A broken %-escape (URIError) is not an address.
+    ['postgres://nexus@localhost/nexus_demo?host=%E0%A4%A', notAddress],
+    ['postgres://nexus@localhost/nexus_demo?host=%25zz', notAddress],
   ];
   for (const [value, expected] of cases) assert.equal(hasPasswordOrRemoteHost(value), expected, value);
   assert.deepEqual(environmentRefusals({ DATABASE_URL: 'postgres://nexus@LOCALHOST/nexus_demo' }), []);
@@ -417,6 +426,35 @@ test('stop: stops ours, leaves another program alone, and keeps the state with e
 
   const stuck = await stopRecorded({ processes: [processes[0]] }, { ownership: () => 'ours', stop: async () => false });
   assert.deepEqual([stuck.exitCode, stuck.keepState], [1, true]);
+
+  // A child that outlived its stopped parent: named, exit 1; the state goes (the parent is gone).
+  const orphan = await stopRecorded(
+    { processes: [processes[2]] },
+    { ownership: () => 'ours', stop: async () => ({ stopped: true, survivors: [77, 78] }) },
+  );
+  assert.deepEqual([orphan.exitCode, orphan.keepState], [1, false]);
+  assert.match(orphan.lines[0], /child processes 77, 78 still run/);
+});
+
+test('Windows stopProcess waits for the listed children too, and reports the ones that survive', async () => {
+  const killed = [];
+  const run = (command, args) => {
+    if (command === 'powershell.exe') return { status: 0, stdout: '21\r\n22\r\n' };
+    killed.push(Number(args[1]));
+    return { status: 0 };
+  };
+  let looks = 0;
+  // The parent and child 21 go at once; child 22 only after a few looks.
+  const slow = (pid) => (pid === 22 ? (looks += 1) < 4 : false);
+  assert.deepEqual(await stopProcess({ pid: 20 }, { run, alive: slow, platform: 'win32' }), {
+    stopped: true,
+    survivors: [],
+  });
+  assert.deepEqual(killed, [20, 21, 22], 'each by its own pid');
+  assert.ok(looks >= 4, 'it waited for child 22');
+  // Child 22 never goes: reported, after the wait.
+  const stuck = await stopProcess({ pid: 20 }, { run, alive: (pid) => pid === 22, platform: 'win32' });
+  assert.deepEqual(stuck, { stopped: true, survivors: [22] });
 });
 
 // ---- The state file and the lock ----
@@ -475,8 +513,9 @@ test('the lock: taken once, refused while its holder runs, taken over when its h
     const file = join(dir, 'lock');
     const release = acquireLock('start', { file });
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, process.pid);
-    // This process holds it and runs: a second start or reset is refused.
-    assert.match(refusalsOf(() => acquireLock('reset', { file }))[0], /another demo:start runs/);
+    // This process holds it and runs as start.mjs: a second start or reset is refused.
+    const asStart = () => 'node scripts/demo/start.mjs';
+    assert.match(refusalsOf(() => acquireLock('reset', { file, readCommandLine: asStart }))[0], /another demo:start runs/);
     release();
     assert.equal(existsSync(file), false);
 
@@ -486,10 +525,114 @@ test('the lock: taken once, refused while its holder runs, taken over when its h
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, process.pid);
     again();
 
+    // A lock whose pid was reused by another program is stale: taken over.
+    writeFileSync(file, JSON.stringify({ pid: 4242, script: 'start' }));
+    const reused = acquireLock('start', { file, alive: () => true, readCommandLine: () => 'C:\\Windows\\notepad.exe' });
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, process.pid);
+    reused();
+
+    // A lock whose live pid cannot be verified is refused, and left as it is.
+    writeFileSync(file, JSON.stringify({ pid: 4242, script: 'start' }));
+    assert.match(
+      refusalsOf(() => acquireLock('start', { file, alive: () => true, readCommandLine: () => null }))[0],
+      /pid 4242, which is alive but could not be verified/,
+    );
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, 4242);
+    rmSync(file);
+
     // A lock that names no pid is refused, not taken over.
     writeFileSync(file, 'garbage');
     assert.match(refusalsOf(() => acquireLock('start', { file }))[0], /delete \.demo\/lock/);
     assert.equal(readFileSync(file, 'utf8'), 'garbage');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the lock scripts are recognised by their command line, with either slash, quoted or not', () => {
+  for (const line of [
+    'node scripts/demo/start.mjs',
+    'node scripts/demo/reset.mjs --yes',
+    '"C:\\Program Files\\nodejs\\node.exe" C:\\nexus\\scripts\\demo\\start.mjs --skip-build',
+    "node '/home/x/nexus/scripts/demo/reset.mjs'",
+    'node start.mjs',
+  ]) {
+    assert.equal(isLockScript(line), true, line);
+  }
+  for (const line of ['', 'C:\\Windows\\notepad.exe', 'node scripts/demo/stop.mjs', 'node restart.mjs', 'node start.mjsx']) {
+    assert.equal(isLockScript(line), false, line);
+  }
+});
+
+test('a stale lock is taken over by one script only, and a lock taken over in between is put back', () => {
+  const dir = scratch();
+  try {
+    const file = join(dir, 'lock');
+    const stale = JSON.stringify({ pid: 999999, script: 'reset', at: 'then' });
+    const fresh = JSON.stringify({ pid: 4242, script: 'start', at: 'now' });
+    const deps = { file, alive: (pid) => pid !== 999999, readCommandLine: () => 'node scripts/demo/start.mjs' };
+
+    // Another script took the stale lock over between this script's read and its rename: its lock is put back
+    // and this script refuses.
+    writeFileSync(file, stale);
+    const lines = refusalsOf(() => acquireLock('start', { ...deps, beforeTakeover: () => writeFileSync(file, fresh) }));
+    assert.match(lines[0], /at the same time/);
+    assert.equal(readFileSync(file, 'utf8'), fresh, 'the other script keeps its lock');
+    assert.deepEqual(readdirSync(dir), ['lock'], 'nothing is left aside');
+
+    // Two scripts found it stale; the other one renamed it first. This one finds it gone, then the other's lock:
+    // refused (its holder runs as start.mjs).
+    writeFileSync(file, stale);
+    const second = refusalsOf(() =>
+      acquireLock('start', {
+        ...deps,
+        beforeTakeover: () => {
+          rmSync(file);
+          writeFileSync(file, fresh);
+        },
+      }),
+    );
+    assert.match(second[0], /at the same time|another demo:start runs/);
+    assert.equal(readFileSync(file, 'utf8'), fresh);
+
+    // The other script renamed it away and has not written its own yet: the rename here finds nothing, and this
+    // script takes the lock with 'wx' (the other one's 'wx' then fails, and it sees this script's lock).
+    writeFileSync(file, stale);
+    const gone = acquireLock('start', { ...deps, beforeTakeover: () => rmSync(file) });
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, process.pid);
+    gone();
+
+    // With no race, the stale lock goes and this script holds a new one.
+    writeFileSync(file, stale);
+    const release = acquireLock('start', deps);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, process.pid);
+    assert.deepEqual(readdirSync(dir), ['lock']);
+    release();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a lock file held open by another program (EPERM, EBUSY, EACCES) is a clear refusal, not a crash', () => {
+  const dir = scratch();
+  try {
+    const file = join(dir, 'lock');
+    const failWith = (code) => () => {
+      throw Object.assign(new Error(`${code}: operation not permitted`), { code });
+    };
+    for (const code of ['EPERM', 'EBUSY', 'EACCES']) {
+      // On the open of a new lock.
+      assert.deepEqual(refusalsOf(() => acquireLock('start', { file, open: failWith(code) })), [
+        `.demo/lock is in use by another program (${code}); try again in a moment, or check that .demo is writable by you`,
+      ]);
+      // On the rename of a stale one.
+      writeFileSync(file, JSON.stringify({ pid: 999999, script: 'reset', at: 'then' }));
+      const lines = refusalsOf(() => acquireLock('start', { file, alive: () => false, rename: failWith(code) }));
+      assert.deepEqual(lines, [`.demo/lock is in use by another program (${code}); try again in a moment, or check that .demo is writable by you`]);
+      rmSync(file, { force: true });
+    }
+    // Any other error is not hidden.
+    assert.throws(() => acquireLock('start', { file, open: failWith('ENOSPC') }), /ENOSPC/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
