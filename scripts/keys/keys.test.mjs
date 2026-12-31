@@ -30,6 +30,8 @@ import {
   readEnv,
   runKeyChecks,
 } from './lib.mjs';
+// The laptop demo's own call of the key check (P2-25-PREP, Q836): it runs here, after keys:build, with the real check.
+import { demoKeysCheck, loadDemoConfig } from '../demo/lib.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const readText = (path) => readFile(join(root, path), 'utf8');
@@ -737,4 +739,39 @@ test('the redactor removes a PEM key in either form, and the parts of a Basic cr
   const secret = plant('pw');
   r.addAuthorization(`Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}`);
   assert.equal(r.scrub(`${id} ${secret}`), '[redacted] [redacted]');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// The laptop demo's key check (pnpm demo:start --real, P2-25-PREP Q836, review N2)
+// ---------------------------------------------------------------------------------------------------------------
+
+test('demo:start --real runs the real Autodesk key check on the .env.demo keys and prints no key, secret or token', async () => {
+  const env = autodeskEnv();
+  // As .env.demo holds them: the PEM in double quotes, its line breaks kept.
+  const file = Object.entries(env)
+    .map(([name, value]) => `${name}="${value}"`)
+    .join('\n');
+  const config = loadDemoConfig({ env: {}, demoFileText: file, real: true });
+  const tokens = [];
+  const handler = autodeskHandler({ tokens });
+  const calls = [];
+  const fetch = async (input, init = {}) => {
+    const url = new URL(String(input));
+    calls.push(url);
+    assert.equal(url.hostname, AD, 'only the Autodesk API host');
+    const answer = await handler(url, init);
+    if (!answer) throw new Error(`unexpected request in a test: ${url.pathname}`);
+    return answer;
+  };
+  const lines = [];
+  await demoKeysCheck(config, { fetch, log: (line) => lines.push(line) });
+  const out = lines.join('\n');
+  assert.ok(tokens.length > 0 && calls.length > 0, 'the check exchanged tokens and read through the fake');
+  assert.match(out, /autodesk calls: \d+ of at most 24/);
+  assert.doesNotMatch(out, /^\s+FAIL\s/m);
+  assert.match(out, /summary: \d+ PASS, 0 FAIL/);
+  const pemLines = env.AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY.split('\n').filter(
+    (l) => l.length >= 16 && !l.startsWith('-----'),
+  );
+  assertNoneShown(out, [...Object.values(env), ...pemLines, ...tokens]);
 });

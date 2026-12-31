@@ -49,6 +49,24 @@ export const DEFAULT_DATABASE = 'nexus_demo';
 export const PROTECTED_DATABASES = ['nexus', 'nexus_preview'];
 /** `nexus_demo`, or `nexus_demo_` and a short suffix of lower-case letters and digits (a second demo, CI). */
 const DEMO_DATABASE_PATTERN = /^nexus_demo(?:_[a-z0-9]{1,32})?$/;
+/** The real-content database (P2-25-PREP, Q830): `nexus_demo_real`, or with a suffix. Never the synthetic one's name. */
+export const DEFAULT_REAL_DATABASE = 'nexus_demo_real';
+const REAL_DATABASE_PATTERN = /^nexus_demo_real(?:_[a-z0-9]{1,32})?$/;
+
+/**
+ * The reason a demo database name does not fit the mode, or undefined: real content only in `nexus_demo_real…`,
+ * synthetic content never there, so the two never share a database. The database's own mark (`databaseModeRefusal`
+ * by name here, `assertDatabaseMode` on the server) holds it a second time.
+ */
+export function databaseModeRefusal(name, real) {
+  if (real && !REAL_DATABASE_PATTERN.test(name)) {
+    return `"${name}" is not a real-content database: --real uses ${DEFAULT_REAL_DATABASE} or ${DEFAULT_REAL_DATABASE}_<letters and digits>, so synthetic and real content never mix`;
+  }
+  if (!real && REAL_DATABASE_PATTERN.test(name)) {
+    return `"${name}" is the real-content database; without --real the demo uses ${DEFAULT_DATABASE}`;
+  }
+  return undefined;
+}
 
 /**
  * The reason a database name may not be used by the demo scripts, or undefined when it may. Every script calls
@@ -59,8 +77,8 @@ export function databaseNameRefusal(name) {
   if (PROTECTED_DATABASES.includes(name.toLowerCase())) {
     return `"${name}" is the ${name.toLowerCase() === 'nexus' ? 'development' : 'preview'} database; the demo uses its own database (${DEFAULT_DATABASE}) and never touches ${PROTECTED_DATABASES.join(' or ')}`;
   }
-  if (!DEMO_DATABASE_PATTERN.test(name)) {
-    return `"${name}" is not a demo database name: it must be ${DEFAULT_DATABASE} or ${DEFAULT_DATABASE}_<letters and digits>`;
+  if (!DEMO_DATABASE_PATTERN.test(name) && !REAL_DATABASE_PATTERN.test(name)) {
+    return `"${name}" is not a demo database name: it must be ${DEFAULT_DATABASE} or ${DEFAULT_DATABASE}_<letters and digits>, or ${DEFAULT_REAL_DATABASE} or ${DEFAULT_REAL_DATABASE}_<letters and digits> with --real`;
   }
   return undefined;
 }
@@ -121,6 +139,34 @@ export const DEMO_FILE_NAMES = [
   // signed-in browser. Without it the map says "Map key not configured" and the rest of the demo works.
   'ARCGIS_API_KEY',
 ];
+
+/**
+ * The Autodesk service account (docs/04, the worker's `AUTODESK_ENV_NAMES`; a worker test checks that the two lists
+ * agree). Read from `.env.demo` by `--real` only (Q830).
+ */
+export const AUTODESK_ACCOUNT_NAMES = [
+  'AUTODESK_CLIENT_ID',
+  'AUTODESK_CLIENT_SECRET',
+  'AUTODESK_SERVICE_ACCOUNT_ID',
+  'AUTODESK_SERVICE_ACCOUNT_KEY_ID',
+  'AUTODESK_SERVICE_ACCOUNT_PRIVATE_KEY',
+];
+/** What `--real` reads from `.env.demo`: the account, the shape reader switch (Q764) and the API's viewer token choice. */
+/**
+ * The OSS buckets the models are uploaded to, and their region (P2-OSS #61, Q815): given to the worker when set (a
+ * worker before #61 ignores them) and to the key check at the start. Not secrets.
+ */
+export const AUTODESK_OSS_NAMES = ['AUTODESK_OSS_BUCKETS', 'AUTODESK_OSS_REGION'];
+export const REAL_FILE_NAMES = [
+  ...AUTODESK_ACCOUNT_NAMES,
+  'AUTODESK_SHAPE_READER_ENABLED',
+  'AUTODESK_VIEWER_TOKEN_CHOICE',
+  ...AUTODESK_OSS_NAMES,
+];
+/** What `--live-datoms` reads from `.env.demo` (Q833): the switch, the key, the organisation and which key it is. */
+export const LIVE_DATOMS_FILE_NAMES = ['DATOMS_LIVE', 'DATOMS_TOKEN', 'DATOMS_ORG_ID', 'DEMO_DATOMS_KEY_KIND'];
+/** docs/04: the provisional read-only test key, or the contract key. */
+const DATOMS_KEY_KINDS = ['test', 'contract'];
 
 /** Hosts the demo database may be on: this machine only (the dev sign-in needs it, docs/08 section 7). */
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '::1', '[::1]'];
@@ -225,30 +271,71 @@ export class DemoRefusal extends Error {
 }
 
 /**
- * Reads `.env.demo` text. Only the names of DEMO_FILE_NAMES are accepted; any other name is a refusal, so the
- * file can never carry a DATOMS, Autodesk or Entra secret into the demo.
+ * Reads `.env.demo` text. Only the names of DEMO_FILE_NAMES are accepted, and the names of the real-content mode
+ * (REAL_FILE_NAMES, with `--real`) and of live DATOMS (LIVE_DATOMS_FILE_NAMES, with `--live-datoms`) only with their
+ * switch; any other name is a refusal, so the file can never carry a secret into a demo that did not ask for it.
+ * `tolerate`: names that may stay in the file but are NOT read (dropped from `values`): demo:check --real and
+ * demo:reset --real tolerate the live DATOMS lines that demo:start --real --live-datoms needs (P2-25-PREP review).
  */
-export function parseDemoFile(text) {
-  const values = parseEnv(text);
+export function parseDemoFile(text, { real = false, liveDatoms = false, tolerate = [] } = {}) {
+  const parsed = parseEnv(text);
+  const values = Object.fromEntries(Object.entries(parsed).filter(([name]) => !tolerate.includes(name)));
+  const allowed = [...DEMO_FILE_NAMES, ...(real ? REAL_FILE_NAMES : []), ...(liveDatoms ? LIVE_DATOMS_FILE_NAMES : [])];
   const refused = Object.keys(values)
-    .filter((name) => !DEMO_FILE_NAMES.includes(name))
-    .map((name) => `${name} (in .env.demo): not a demo setting; .env.demo takes only ${DEMO_FILE_NAMES.join(', ')}`);
+    .filter((name) => !allowed.includes(name))
+    .map((name) =>
+      REAL_FILE_NAMES.includes(name)
+        ? `${name} (in .env.demo): an Autodesk setting, read only by pnpm demo:start --real (and demo:check --real, demo:reset --real)`
+        : LIVE_DATOMS_FILE_NAMES.includes(name)
+          ? `${name} (in .env.demo): a live DATOMS setting, read only with --live-datoms`
+          : `${name} (in .env.demo): not a demo setting; .env.demo takes only ${DEMO_FILE_NAMES.join(', ')} (and the names of --real and --live-datoms, docs/runbooks/laptop-demo.md)`,
+    );
   return { values, refused };
 }
 
+/** The two switches of a command line: `--real` (real content, P2-25) and `--live-datoms`. */
+export function demoSwitches(argv = process.argv.slice(2)) {
+  return { real: argv.includes('--real'), liveDatoms: argv.includes('--live-datoms') };
+}
+
 /**
- * The demo's settings from the process environment and `.env.demo` (the process wins). Throws a DemoRefusal with
- * every reason at once when the demo must not run.
+ * The demo's settings from the process environment and `.env.demo` (the process wins for the DEMO_ settings).
+ * Throws a DemoRefusal with every reason at once when the demo must not run.
+ *
+ * `real` (P2-25-PREP, Q830): the real-content mode. Its own database (`nexus_demo_real`), no synthetic content, and
+ * the Autodesk service account, taken from `.env.demo` ONLY: the same names in the terminal are still refused, and
+ * without `real` they are refused in the file too. `liveDatoms` (Q833): DATOMS_LIVE=true, the key and the
+ * organisation from `.env.demo` only, and only with `real`. The secrets are kept on a property that is not enumerable, so printing or
+ * serialising the config shows none of them. `requireKeys` false (demo:reset --real, demo:check --real): the live DATOMS lines are tolerated, unread, and the
+ * account may be missing; then `secrets.autodesk` is undefined.
  */
-export function loadDemoConfig({ env = process.env, demoFileText } = {}) {
+export function loadDemoConfig({
+  env = process.env,
+  demoFileText,
+  real = false,
+  liveDatoms = false,
+  requireKeys = true,
+} = {}) {
+  // Live DATOMS goes into the real-content database only, never next to synthetic content (P2-25-PREP review M2).
+  if (liveDatoms && !real) {
+    throw new DemoRefusal([
+      '--live-datoms needs --real: live DATOMS goes into the real-content database only (Q833); use pnpm demo:start --real --live-datoms',
+    ]);
+  }
   const fileText = demoFileText ?? (existsSync(DEMO_ENV_FILE) ? readFileSync(DEMO_ENV_FILE, 'utf8') : '');
-  const { values: file, refused } = parseDemoFile(fileText);
-  const merged = { ...file };
-  for (const [name, value] of Object.entries(env)) if (value !== undefined) merged[name] = value;
+  // demo:check --real and demo:reset --real (real, requireKeys false) tolerate the live DATOMS lines that
+  // demo:start --real --live-datoms reads: they stay in the file and are never read (no secret is loaded).
+  const tolerate = real && !requireKeys && !liveDatoms ? LIVE_DATOMS_FILE_NAMES : [];
+  const { values: file, refused } = parseDemoFile(fileText, { real, liveDatoms, tolerate });
+  // The demo settings of the file are checked with the terminal's names (a name not on its list is refused once,
+  // above); the names of the switches asked for are read from the file only, below.
+  const fileChecked = Object.fromEntries(Object.entries(file).filter(([name]) => DEMO_FILE_NAMES.includes(name)));
+  const terminal = Object.fromEntries(Object.entries(env).filter(([, value]) => value !== undefined));
+  const merged = { ...fileChecked, ...terminal };
   const errors = [...refused, ...environmentRefusals(merged)];
 
-  const database = merged.DEMO_DB_NAME?.trim() || DEFAULT_DATABASE;
-  const dbReason = databaseNameRefusal(database);
+  const database = merged.DEMO_DB_NAME?.trim() || (real ? DEFAULT_REAL_DATABASE : DEFAULT_DATABASE);
+  const dbReason = databaseNameRefusal(database) ?? databaseModeRefusal(database, real);
   if (dbReason) errors.push(`DEMO_DB_NAME: ${dbReason}`);
   const pgHost = merged.DEMO_PG_HOST?.trim().toLowerCase() || 'localhost';
   if (!LOCAL_HOSTS.includes(pgHost)) {
@@ -262,13 +349,73 @@ export function loadDemoConfig({ env = process.env, demoFileText } = {}) {
   const api = parsePort('DEMO_API_PORT', merged.DEMO_API_PORT, DEFAULT_PORTS.api, errors);
   const web = parsePort('DEMO_WEB_PORT', merged.DEMO_WEB_PORT, DEFAULT_PORTS.web, errors);
   if (api === web) errors.push('DEMO_WEB_PORT: must differ from DEMO_API_PORT');
+
+  const secrets = { autodesk: undefined, datoms: undefined };
+  let shapeReaderEnabled = false;
+  let viewerTokenChoice;
+  let oss = {};
+  if (real) {
+    const missing = AUTODESK_ACCOUNT_NAMES.filter((name) => !isSet(file[name]));
+    if (missing.length > 0 && missing.length < AUTODESK_ACCOUNT_NAMES.length) {
+      // Some but not all: never half an account, whatever the command (the worker would refuse it too).
+      errors.push(`the Autodesk service account in .env.demo is not complete; not set there: ${missing.join(', ')}`);
+    } else if (missing.length > 0 && requireKeys) {
+      errors.push(
+        `--real needs the Autodesk service account in .env.demo; not set there: ${missing.join(', ')} ` +
+          '(the keys have not arrived yet? Then use pnpm demo:start without --real)',
+      );
+    } else if (missing.length === 0) {
+      secrets.autodesk = Object.fromEntries(AUTODESK_ACCOUNT_NAMES.map((name) => [name, file[name]]));
+    }
+    const shape = file.AUTODESK_SHAPE_READER_ENABLED?.trim() ?? '';
+    if (!['', 'true', 'false'].includes(shape)) {
+      errors.push('AUTODESK_SHAPE_READER_ENABLED (in .env.demo): true or false');
+    }
+    shapeReaderEnabled = shape === 'true';
+    viewerTokenChoice = isSet(file.AUTODESK_VIEWER_TOKEN_CHOICE) ? file.AUTODESK_VIEWER_TOKEN_CHOICE.trim() : undefined;
+    if (viewerTokenChoice !== undefined && !/^[a-z_]{1,64}$/.test(viewerTokenChoice)) {
+      errors.push('AUTODESK_VIEWER_TOKEN_CHOICE (in .env.demo): one of the choices of docs/04');
+    }
+    oss = Object.fromEntries(AUTODESK_OSS_NAMES.filter((name) => isSet(file[name])).map((name) => [name, file[name].trim()]));
+    if (oss.AUTODESK_OSS_REGION !== undefined && !/^[A-Za-z0-9_-]{1,32}$/.test(oss.AUTODESK_OSS_REGION)) {
+      errors.push('AUTODESK_OSS_REGION (in .env.demo): a region name such as US or EMEA (default US)');
+    }
+  }
+  let datomsKeyKind;
+  if (liveDatoms) {
+    if (file.DATOMS_LIVE?.trim() !== 'true') {
+      errors.push('--live-datoms needs DATOMS_LIVE=true in .env.demo (the switch is never read from the terminal)');
+    }
+    if (!isSet(file.DATOMS_TOKEN)) errors.push('--live-datoms needs DATOMS_TOKEN in .env.demo');
+    if (!/^[0-9]{1,18}$/.test(file.DATOMS_ORG_ID?.trim() ?? '')) {
+      errors.push('--live-datoms needs DATOMS_ORG_ID in .env.demo: the numeric DATOMS organisation id');
+    }
+    datomsKeyKind = file.DEMO_DATOMS_KEY_KIND?.trim();
+    if (!DATOMS_KEY_KINDS.includes(datomsKeyKind)) {
+      errors.push(
+        `--live-datoms needs DEMO_DATOMS_KEY_KIND in .env.demo: ${DATOMS_KEY_KINDS.join(' or ')} (which DATOMS key DATOMS_TOKEN is, docs/04)`,
+      );
+    }
+    if (errors.length === 0) {
+      secrets.datoms = Object.fromEntries(['DATOMS_TOKEN', 'DATOMS_ORG_ID'].map((name) => [name, file[name].trim()]));
+    }
+  }
   if (errors.length > 0) throw new DemoRefusal(errors);
-  return {
+  const config = {
+    mode: real ? 'real' : 'synthetic',
+    liveDatoms,
+    datomsKeyKind,
+    shapeReaderEnabled,
+    viewerTokenChoice,
+    oss,
     database,
     pg: { host: pgHost, port: pgPort, adminUser: pgAdminUser },
     ports: { api, web },
     arcgisApiKey: isSet(merged.ARCGIS_API_KEY) ? merged.ARCGIS_API_KEY.trim() : undefined,
   };
+  // Not enumerable: JSON.stringify, console.log and util.inspect of the config show no secret.
+  Object.defineProperty(config, 'secrets', { value: secrets, enumerable: false });
+  return config;
 }
 
 function parsePortAllowingPostgres(value, errors) {
@@ -379,6 +526,7 @@ const WEB_BLOCKED = [
 /** The environment of each step and process of the demo. Pure: tested by lib.test.mjs. */
 export function childEnvs(config, env = process.env) {
   const base = baseEnv(env);
+  const secrets = config.secrets ?? {};
   const urls = demoUrls(config);
   const local = { ...base, APP_ENV: 'local', NODE_ENV: 'development', LOG_LEVEL: 'info' };
   return {
@@ -396,14 +544,28 @@ export function childEnvs(config, env = process.env) {
       CORS_ALLOWED_ORIGINS: webOrigin(config),
       LIVE_MODE: 'poll',
       ...(config.arcgisApiKey ? { ARCGIS_API_KEY: config.arcgisApiKey } : {}),
+      // --real (Q830): the API's model viewer signs in with the same service account (apps/api/src/config/env.ts).
+      ...(secrets.autodesk ?? {}),
+      ...(config.viewerTokenChoice ? { AUTODESK_VIEWER_TOKEN_CHOICE: config.viewerTokenChoice } : {}),
     },
     worker: {
       ...local,
       WORKER_DATABASE_URL: urls.worker,
-      // docs/04: fixtures, never live. ADR 0005: a local worker uses at most a tenth of the shared quota.
-      DATOMS_LIVE: 'false',
+      // docs/04: fixtures unless --live-datoms (Q833). ADR 0005: a local worker uses at most a tenth of the shared
+      // quota, live or not.
+      DATOMS_LIVE: secrets.datoms ? 'true' : 'false',
+      ...(secrets.datoms ?? {}),
       DATOMS_MAX_SHARE_CEILING: '0.1',
       LIVE_MODE: 'poll',
+      // --real (Q830): with the five AUTODESK_* names the worker builds the Forma connector and registers
+      // bim-source-sync with the production steps (jobs.module.ts); the shape reader only when asked (Q764).
+      ...(secrets.autodesk
+        ? {
+            ...secrets.autodesk,
+            AUTODESK_SHAPE_READER_ENABLED: config.shapeReaderEnabled ? 'true' : 'false',
+            ...config.oss,
+          }
+        : {}),
     },
     web: {
       ...base,
@@ -479,8 +641,8 @@ export function runPnpm(label, args, options) {
 }
 
 /** A TypeScript entry point of the repository, run with the loader the apps use in development. */
-export function runTypeScript(label, dir, file, env) {
-  runStep(label, process.execPath, ['--import', '@swc-node/register/esm-register', file], {
+export function runTypeScript(label, dir, file, env, args = []) {
+  runStep(label, process.execPath, ['--import', '@swc-node/register/esm-register', file, ...args], {
     cwd: join(REPO_ROOT, dir),
     env,
   });
@@ -713,6 +875,9 @@ export function stateFileProblems(state) {
   const problems = [];
   if (typeof state.runId !== 'string' || !/^[0-9a-f]{8}$/.test(state.runId)) {
     problems.push('its runId is not 8 hexadecimal characters');
+  }
+  if (state.mode !== undefined && !['synthetic', 'real'].includes(state.mode)) {
+    problems.push('its mode is not synthetic or real');
   }
   const port = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
   if (state.ports !== undefined && !(port(state.ports?.api) && port(state.ports?.web))) {
@@ -951,11 +1116,55 @@ export function databaseExists(config) {
   });
 }
 
-/** Creates the demo database when it does not exist. Returns true when it was created. */
+/** The mark a demo database carries (`COMMENT ON DATABASE`): which content it was made for (Q830). */
+export const databaseMark = (config) => `nexus-demo:${config.mode === 'real' ? 'real' : 'synthetic'}`;
+
+/** Creates the demo database when it does not exist, with its mark. Returns true when it was created. */
 export async function ensureDatabase(config) {
   if (await databaseExists(config)) return false;
-  await withMaintenance(config, (c) => c.query(`CREATE DATABASE ${quoted(config.database)}`));
+  await withMaintenance(config, async (c) => {
+    await c.query(`CREATE DATABASE ${quoted(config.database)}`);
+    await c.query(`COMMENT ON DATABASE ${quoted(config.database)} IS '${databaseMark(config)}'`);
+  });
   return true;
+}
+
+/**
+ * The reason a database's mark does not fit the mode, or undefined. A synthetic demo database made before the
+ * marks (none) counts as synthetic; a real-content one must carry its mark.
+ */
+export function databaseMarkRefusal(config, mark) {
+  const want = databaseMark(config);
+  if (mark === want) return undefined;
+  if (mark === null && config.mode !== 'real') return undefined;
+  return `the database ${config.database} was made for ${mark === null ? 'an unknown content' : mark.replace('nexus-demo:', '') + ' content'}, not ${want.replace('nexus-demo:', '')} content; nothing was changed (pnpm demo:reset${config.mode === 'real' ? ' --real' : ''} makes it new)`;
+}
+
+/** The mark of the demo database: its text, null when it has none, undefined when there is no such database. */
+export function readDatabaseMark(config) {
+  return withMaintenance(config, async (c) => {
+    const r = await c.query(
+      `SELECT shobj_description(oid, 'pg_database') AS mark FROM pg_database WHERE datname = $1`,
+      [assertDemoDatabase(config.database)],
+    );
+    return r.rows.length === 0 ? undefined : (r.rows[0].mark ?? null);
+  });
+}
+
+/** Refuses when the existing demo database was made for the other mode (its mark). */
+export async function assertDatabaseMode(config) {
+  const mark = (await readDatabaseMark(config)) ?? null;
+  const reason = databaseMarkRefusal(config, mark);
+  if (reason) throw new DemoRefusal([`DEMO_DB_NAME: ${reason}`]);
+}
+
+/**
+ * The reason demo:reset may not drop the database, or undefined. It may drop one with no mark (a crash between
+ * CREATE and COMMENT leaves one; the reset makes it new and marked), and never one marked for the other mode.
+ */
+export function resetMarkRefusal(config, mark) {
+  if (mark === undefined || mark === null || mark === databaseMark(config)) return undefined;
+  return `DEMO_DB_NAME: the database ${config.database} is marked ${mark}, not ${databaseMark(config)}; demo:reset${config.mode === 'real' ? ' --real' : ''} does not drop it`;
 }
 
 /** Drops the demo database, and only it: the name passes the guard first. */
@@ -963,9 +1172,178 @@ export function dropDatabase(config) {
   return withMaintenance(config, (c) => c.query(`DROP DATABASE IF EXISTS ${quoted(config.database)} WITH (FORCE)`));
 }
 
+// ---- Live DATOMS (P2-25-PREP, Q833) ----------------------------------------------------------------------
+
+/** A database polled DATOMS live when one of its DATOMS runs of this many minutes says mode 'live'. */
+export const LIVE_POLL_RECENT_MINUTES = 15;
+/**
+ * The DATOMS jobs. Each writes `details.mode`, 'live' or 'fixtures' (packages/shared/src/sync-run.ts; live_poll,
+ * catalogue_sync, asset_state, events_sync). Only that mode counts (P2-25-PREP review M1): `integration.api_call`
+ * also holds the recorded answers of a worker on fixtures, so it is no sign of a live key.
+ */
+export const DATOMS_RUN_JOBS = ['live_poll', 'catalogue_sync', 'asset_state', 'events_sync'];
+export const LIVE_SIGN_SQL = `SELECT 1 FROM integration.sync_run
+  WHERE job IN (${DATOMS_RUN_JOBS.map((j) => `'${j}'`).join(', ')}) AND details->>'mode' = 'live'
+    AND started_at > now() - make_interval(mins => ${LIVE_POLL_RECENT_MINUTES}) LIMIT 1`;
+/** The live-scan sessions (review L1): read-only, and short, so a busy or locked database cannot hold the start. */
+export const LIVE_SCAN_CLIENT = {
+  connectionTimeoutMillis: 5000,
+  options: '-c default_transaction_read_only=on -c statement_timeout=5000 -c lock_timeout=2000',
+};
+
+/**
+ * The other databases of the local PostgreSQL that polled DATOMS live in the last LIVE_POLL_RECENT_MINUTES minutes:
+ * one polling environment per DATOMS key (Q359). Each is read in a read-only session, as the local administrator,
+ * with two queries and nothing written: the `to_regclass('integration.sync_run')` check, then LIVE_SIGN_SQL (each
+ * 5 s at most). A database that cannot be read is listed too, as unknown, with its error
+ * code: the start refuses either way.
+ * `listDatabases` and `query` are for the tests: () => names, and (databaseName, sql) => rowCount or a throw.
+ */
+export async function livePollingDatabases(config, { listDatabases, query } = {}) {
+  const ask =
+    query ??
+    (async (name, sqlText) => {
+      const pg = loadPg();
+      const host = config.pg.host.includes(':') && !config.pg.host.startsWith('[') ? `[${config.pg.host}]` : config.pg.host;
+      const client = new pg.Client({
+        connectionString: `postgres://${config.pg.adminUser}@${host}:${config.pg.port}/${encodeURIComponent(name)}`,
+        application_name: 'nexus-demo-live-check',
+        ...LIVE_SCAN_CLIENT,
+      });
+      await client.connect();
+      try {
+        const exists = await client.query(`SELECT to_regclass('integration.sync_run') IS NOT NULL AS ok`);
+        if (!exists.rows[0]?.ok) return 0;
+        return (await client.query(sqlText)).rowCount;
+      } finally {
+        await client.end();
+      }
+    });
+  const names = listDatabases
+    ? await listDatabases()
+    : await withMaintenance(config, async (c) =>
+        (
+          await c.query(
+            'SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate AND datname <> $1 ORDER BY datname',
+            [config.database],
+          )
+        ).rows.map((r) => r.datname),
+      );
+  const out = [];
+  for (const name of names) {
+    try {
+      if ((await ask(name, LIVE_SIGN_SQL)) > 0) {
+        out.push({ name, why: `polled DATOMS live in the last ${LIVE_POLL_RECENT_MINUTES} minutes` });
+      }
+    } catch (error) {
+      const code = typeof error?.code === 'string' && /^[A-Za-z0-9_]{1,32}$/.test(error.code) ? error.code : 'unknown';
+      out.push({ name, why: `could not be checked (error ${code})` });
+    }
+  }
+  return out;
+}
+
+/**
+ * The checks of --live-datoms before anything starts (Q833): no other local database polls live, then a typed
+ * confirmation, every time. `ask` is for the tests: (question) => the typed answer, or undefined with no terminal.
+ * Prints which key kind is used (never the key).
+ */
+export async function confirmLiveDatoms(config, { others, ask, isTTY = process.stdin.isTTY, log = console.log } = {}) {
+  if (others.length > 0) {
+    throw new DemoRefusal(
+      others.map(
+        (o) =>
+          `database ${o.name} ${o.why}; one polling environment per DATOMS key (Q359): stop that worker first, or start without --live-datoms`,
+      ),
+    );
+  }
+  const kind = config.datomsKeyKind === 'contract' ? 'the contract key' : 'the provisional test key';
+  log(`\n[demo] Live DATOMS with ${kind} (DEMO_DATOMS_KEY_KIND=${config.datomsKeyKind}), into ${config.database} only.`);
+  log('[demo] Live DATOMS on the laptop needs Ahmed\'s go for this run (Q359).');
+  if (!isTTY && ask === undefined) throw new DemoRefusal(['--live-datoms needs a terminal to confirm in, every time']);
+  const expected = `live ${config.database}`;
+  const typed = ask
+    ? await ask(expected)
+    : await (async () => {
+        const { createInterface } = await import('node:readline/promises');
+        const rl = createInterface({ input: process.stdin, output: process.stdout });
+        try {
+          return await rl.question(`Type "${expected}" to poll DATOMS live: `);
+        } finally {
+          rl.close();
+        }
+      })();
+  if (typed?.trim() !== expected) throw new DemoRefusal(['--live-datoms was not confirmed; nothing was started']);
+}
+
+/**
+ * `pnpm keys:check autodesk` (P2-KEYS-CHECK, Q810) on the keys of `.env.demo`, at the start of demo:start --real
+ * (Q836): read-only, at most CALL_CAPS.autodesk calls, names printed and never a value. Any FAIL stops the start
+ * before anything is created or started. The key check gets only the Autodesk names (never the DATOMS key: its live
+ * calls need their own confirmation, `pnpm keys:check datoms`). `run` and `fetch` are for the tests: (deps) => exit
+ * code, and the transport (default: the global fetch).
+ */
+export async function demoKeysCheck(config, { run, fetch = globalThis.fetch, log = console.log } = {}) {
+  const env = {
+    ...config.secrets.autodesk,
+    ...(config.viewerTokenChoice ? { AUTODESK_VIEWER_TOKEN_CHOICE: config.viewerTokenChoice } : {}),
+    ...config.oss,
+  };
+  const runner =
+    run ??
+    (async (deps) => {
+      // Imported here: the key check runs the built connector (dist/), which the start has just built.
+      const [{ runKeyChecks }, { checkAutodesk }] = await Promise.all([
+        import('../keys/lib.mjs'),
+        import('../keys/autodesk.mjs'),
+      ]);
+      return runKeyChecks(['autodesk'], { ...deps, checks: { autodesk: checkAutodesk } });
+    });
+  log('\n[demo] pnpm keys:check autodesk, on the keys in .env.demo (read-only):');
+  let code;
+  try {
+    code = await runner({
+      env,
+      fetch,
+      write: (line) => log(line),
+      confirm: async () => false,
+      now: Date.now,
+      readText: (path) => readFileSync(join(REPO_ROOT, path), 'utf8'),
+    });
+  } catch (error) {
+    throw new DemoRefusal([
+      `pnpm keys:check autodesk could not run (${typeof error?.code === 'string' && /^[A-Za-z0-9_]{1,32}$/.test(error.code) ? error.code : 'error'}); start without --skip-build, so the packages it runs are built`,
+    ]);
+  }
+  if (code !== 0) {
+    throw new DemoRefusal([
+      'the Autodesk keys in .env.demo did not pass pnpm keys:check autodesk (its FAIL lines are above); nothing was started',
+    ]);
+  }
+}
+
+/**
+ * --live-datoms before anything starts, in this order: the scan of the other local databases, then the typed
+ * confirmation. A database that polls live refuses before anything is asked. `scan` and the confirmation's `ask`
+ * are for the tests.
+ */
+export async function liveDatomsGate(config, { scan = livePollingDatabases, ...confirm } = {}) {
+  const others = await scan(config);
+  await confirmLiveDatoms(config, { ...confirm, others });
+}
+
 /** Migrates and seeds the demo database, then loads the synthetic phase 2 content (once). */
 export function prepareDatabase(config, envs) {
   runTypeScript(`migrate ${config.database}`, 'db', 'scripts/migrate.ts', envs.db);
+  if (config.mode === 'real') {
+    // Real content (Q830, Q831): the local roles and logins, but no fictional sample project and no synthetic
+    // content. The projects come from the sources (the DATOMS catalogue), the models from the worker's own sync.
+    runTypeScript(`seed ${config.database} (local roles and logins; no sample projects)`, 'db', 'scripts/seed.ts', envs.db, [
+      '--skip',
+      'dev-sample-projects.sql',
+    ]);
+    return;
+  }
   runTypeScript(`seed ${config.database} (local roles, logins, sample projects)`, 'db', 'scripts/seed.ts', envs.db);
   runTypeScript(
     'synthetic phase 2 content through the worker steps (once)',

@@ -35,7 +35,7 @@ These docs are the single source of truth for people **and** for Claude Code age
 | — | `proposals/phase2/` | Phase 2 research and design: `01` benchmark and brief, `02` 3D / BIM, `03` other sources, `04` security and privacy, `05` architecture, `06` model loading, `08` the Autodesk viewer, `model-route-bakeoff.md`, and `openapi-phase2.yaml` (the API the frontend's mock serves). Where they differ from ADR 0026, the ADR wins |
 | — | `adr/` | Decisions and their reasons (list below) |
 | — | `source/` | Client brief, structure sheet, DATOMS API reference, DATOMS parameter list, sprint sheet (inputs; read-only; `source/README.md` says which file is current). Agents read the markdown copies: `brief.md`, `structure.md`, `datoms-api-v4.md` (the 21 Oct 2026 reference), `datoms-parameters.md`, `backlog.md`. |
-| — | `open-questions.md` | Questions for Innovo, DATOMS, Ahmed or the orchestrator, with their answers (Q1–Q849 on 2026-12-30, with gaps in the numbers; phase 2 questions start at Q342, the plan review, and its build questions at Q496). Never guess these into code. |
+| — | `open-questions.md` | Questions for Innovo, DATOMS, Ahmed or the orchestrator, with their answers (Q1–Q850 on 2026-12-31, with gaps in the numbers; phase 2 questions start at Q342, the plan review, and its build questions at Q496). Never guess these into code. |
 
 ## Decision records (`adr/`)
 | ADR | Decision |
