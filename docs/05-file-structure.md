@@ -142,16 +142,18 @@ nexus/
 │   │   │   │   ├── schema.d.ts       # GENERATED from apps/api openapi.json (do not edit)
 │   │   │   │   └── queries/          # TanStack Query hooks per resource (useProjects, useDeviceCard…); refresh.ts = the 60 s refresh (ADR 0017)
 │   │   │   ├── components/
-│   │   │   │   ├── ui/               # Button (+ useBusyAction, Spinner), GlassPanel, Card, Tag, Table, Tabs, SidePanel, ConfirmDialog, InfoBox… (Radix + Tailwind)
+│   │   │   │   ├── ui/               # Button (+ useBusyAction, Spinner), GlassPanel (+ GlassBackdropContext), Card, Tag, Table, Tabs, SidePanel, ConfirmDialog, InfoBox… (Radix + Tailwind)
 │   │   │   │   ├── brand/            # InnovoLogo, BrandRings (Innovo brand)
+│   │   │   │   ├── icons/            # Material Symbols Outlined (UI-01, gate 2): one SVG file per icon from @material-symbols/svg-400
 │   │   │   │   ├── map/              # provider-neutral map wrapper (pages import only from here)
 │   │   │   │   │   ├── MapView.tsx           # the wrapper used by pages; lazy-loads the adapter
 │   │   │   │   │   ├── types.ts, adapter.ts  # MapMarker, MapMode (2d|satellite|3d); what an adapter receives
 │   │   │   │   │   ├── icons.ts              # asset type code → icon key (missing or unknown → generic)
-│   │   │   │   │   └── arcgis/               # the ONLY place @arcgis/* is imported: view setup, layers, symbols, camera
+│   │   │   │   │   └── arcgis/               # the ONLY place @arcgis/* is imported: view setup, layers, symbols, camera;
+│   │   │   │   │                             #   basemapTint.ts (the Slate tint of the dark 2D basemap, pure)
 │   │   │   │   ├── data/             # ReportedValue, Freshness, StatusTag, Missing, ReadMark, ValuesAsOf, unreadCount, ClockIcon; labels.ts (freshness words, one place)
 │   │   │   │   ├── feedback/         # LoadingState, EmptyState, ErrorState, RefreshFailed, NotFound, RouteError; the loading family (Skeleton, Loaders, Toast, loadingCue)
-│   │   │   │   ├── motion/           # the motion layer (UI-01): motion.ts (keyframes, reduced motion), PageTransition, viewTransitions, LiveValue, Crossfade
+│   │   │   │   ├── motion/           # the motion layer (UI-01): motion.ts (keyframes, reduced motion), PageTransition, viewTransitions, LiveText, Crossfade
 │   │   │   │   └── model-viewer/     # NOT BUILT. Phase 2, ADR 0025 (planned, frontend package F-3b): <ModelViewer>, the model panel of the
 │   │   │   │       │                 #   project page; pages import only from here, never a viewer library
 │   │   │   │       └── aps/          # the ONLY place that loads the Autodesk viewer script or uses Autodesk.* (twin of map/arcgis/)
@@ -171,7 +173,7 @@ nexus/
 │   │   │   ├── lib/                  # format-dubai, format-reported, dubai-days, bucket-line, useUrlFilters, return-focus
 │   │   │   └── test/                 # MSW handlers and sample data (also the mock API of `pnpm --filter @nexus/web dev`)
 │   │   ├── test/                     # Vitest component and unit tests (setup.ts), incl. the boundary checks (ArcGIS, ECharts)
-│   │   ├── e2e/                      # Playwright specs with mocked APIs (playwright.config.ts)
+│   │   ├── e2e/                      # Playwright specs with mocked APIs (playwright.config.ts); settle.ts (wait for motion before axe)
 │   │   ├── e2e-nav/                  # Playwright: navigation by role against the dev sign-in picker, API mocked (playwright.nav.config.ts)
 │   │   └── e2e-api/                  # Playwright specs against the real local API (playwright.api.config.ts, docs/14):
 │   │                                 # db.ts (the database guard and withDb, the only way specs reach PostgreSQL),
