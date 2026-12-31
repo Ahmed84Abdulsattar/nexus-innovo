@@ -142,7 +142,7 @@ nexus/
 │   │   │   │   ├── schema.d.ts       # GENERATED from apps/api openapi.json (do not edit)
 │   │   │   │   └── queries/          # TanStack Query hooks per resource (useProjects, useDeviceCard…); refresh.ts = the 60 s refresh (ADR 0017)
 │   │   │   ├── components/
-│   │   │   │   ├── ui/               # Button, Card, Tag, Table, Tabs, SidePanel, ConfirmDialog, InfoBox… (Radix + Tailwind)
+│   │   │   │   ├── ui/               # Button (+ useBusyAction, Spinner), GlassPanel, Card, Tag, Table, Tabs, SidePanel, ConfirmDialog, InfoBox… (Radix + Tailwind)
 │   │   │   │   ├── brand/            # InnovoLogo, BrandRings (Innovo brand)
 │   │   │   │   ├── map/              # provider-neutral map wrapper (pages import only from here)
 │   │   │   │   │   ├── MapView.tsx           # the wrapper used by pages; lazy-loads the adapter
@@ -150,7 +150,8 @@ nexus/
 │   │   │   │   │   ├── icons.ts              # asset type code → icon key (missing or unknown → generic)
 │   │   │   │   │   └── arcgis/               # the ONLY place @arcgis/* is imported: view setup, layers, symbols, camera
 │   │   │   │   ├── data/             # ReportedValue, Freshness, StatusTag, Missing, ReadMark, ValuesAsOf, unreadCount, ClockIcon; labels.ts (freshness words, one place)
-│   │   │   │   ├── feedback/         # LoadingState, EmptyState, ErrorState, RefreshFailed, NotFound, RouteError
+│   │   │   │   ├── feedback/         # LoadingState, EmptyState, ErrorState, RefreshFailed, NotFound, RouteError; the loading family (Skeleton, Loaders, Toast, loadingCue)
+│   │   │   │   ├── motion/           # the motion layer (UI-01): motion.ts (keyframes, reduced motion), PageTransition, viewTransitions, LiveValue, Crossfade
 │   │   │   │   └── model-viewer/     # NOT BUILT. Phase 2, ADR 0025 (planned, frontend package F-3b): <ModelViewer>, the model panel of the
 │   │   │   │       │                 #   project page; pages import only from here, never a viewer library
 │   │   │   │       └── aps/          # the ONLY place that loads the Autodesk viewer script or uses Autodesk.* (twin of map/arcgis/)
@@ -166,7 +167,7 @@ nexus/
 │   │   │   │   │                     #   integrations/ (integration health), linking/ (linking to-do, DATOMS sites)
 │   │   │   │   └── dev/              # components and states pages (dev builds only, S0-06); never in the production bundle
 │   │   │   ├── assets/brand/         # Innovo logo SVGs
-│   │   │   ├── styles/               # tailwind.css, tokens.css + tokens.ts (colours incl. status/state colours)
+│   │   │   ├── styles/               # tailwind.css, tokens.css + tokens.ts (colours incl. status/state colours), motion.ts (motion tokens for script)
 │   │   │   ├── lib/                  # format-dubai, format-reported, dubai-days, bucket-line, useUrlFilters, return-focus
 │   │   │   └── test/                 # MSW handlers and sample data (also the mock API of `pnpm --filter @nexus/web dev`)
 │   │   ├── test/                     # Vitest component and unit tests (setup.ts), incl. the boundary checks (ArcGIS, ECharts)
