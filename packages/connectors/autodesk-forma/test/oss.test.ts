@@ -440,9 +440,27 @@ describe('the order of a conversion: the one write-like call (ADR 0027)', () => 
       state: 'failed',
       sourceState: 'failed',
     });
+    // An older svf copy opens in the viewer too: ready.
     fake.manifests.set(objectId, {
       ...AUTODESK_SHAPED_MANIFEST,
       derivatives: AUTODESK_SHAPED_MANIFEST.derivatives.map((d) => ({ ...d, outputType: 'svf' })),
+    });
+    expect(await connector.translator.translationState(version)).toMatchObject({ state: 'ready' });
+    // Review nit: the manifest says success, but no viewer derivative succeeded by its own status.
+    fake.manifests.set(objectId, {
+      ...AUTODESK_SHAPED_MANIFEST,
+      derivatives: AUTODESK_SHAPED_MANIFEST.derivatives.map((d) => ({ ...d, status: 'failed' })),
+    });
+    expect(await connector.translator.translationState(version)).toMatchObject({
+      state: 'missing_format',
+    });
+    // Nor does a thumbnail alone.
+    fake.manifests.set(objectId, {
+      ...AUTODESK_SHAPED_MANIFEST,
+      derivatives: AUTODESK_SHAPED_MANIFEST.derivatives.map((d) => ({
+        ...d,
+        outputType: 'thumbnail',
+      })),
     });
     expect(await connector.translator.translationState(version)).toMatchObject({
       state: 'missing_format',
