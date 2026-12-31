@@ -10,7 +10,7 @@ import {
   TopEdgeBar,
   useToast,
 } from '../../components/feedback';
-import { LiveValue } from '../../components/motion';
+import { LiveText } from '../../components/motion';
 import { Button, Card, CardTitle, GlassPanel, useBusyAction } from '../../components/ui';
 
 /*
@@ -141,11 +141,11 @@ function Motion() {
       <CardTitle id="ui01-motion">Motion</CardTitle>
       <p className="mb-3 text-sm text-fg-muted">
         Pages rise in as they open and settle back on Back. A value that changes on refresh fades in
-        with a brief Aqua highlight; it never counts up. With reduced motion nothing moves.
+        with a brief neutral highlight; it never counts up. With reduced motion nothing moves.
       </p>
       <div className="flex flex-wrap items-center gap-4">
         <p className="text-2xl font-semibold">
-          <LiveValue>{DEMO_READINGS[reading]}</LiveValue>
+          <LiveText>{DEMO_READINGS[reading]}</LiveText>
         </p>
         <Button variant="secondary" onClick={() => setReading((n) => (n + 1) % 3)}>
           New reading (demo)

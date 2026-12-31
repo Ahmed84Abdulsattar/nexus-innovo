@@ -130,8 +130,8 @@
  * opacity are animated. Every rule that moves something is switched off under prefers-reduced-motion at the end.
  */
 
-/* A panel floating over the map: `glass` over the dark basemap, `glass-satellite` over imagery. Without
-   backdrop-filter both fall back to the opaque surface. */
+/* A panel floating over the map (GlassPanel): the plain tint over the dark basemap, the denser one over imagery
+   (`data-over='imagery'`: satellite and 3D). Without backdrop-filter both fall back to the opaque surface. */
 @utility glass {
   background-color: var(--surface);
   border: 1px solid var(--glass-hairline);
@@ -143,13 +143,14 @@
     background-color: var(--glass-bg);
     -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.15);
     backdrop-filter: blur(var(--glass-blur)) saturate(1.15);
-    &[data-over='satellite'] {
-      background-color: var(--glass-satellite-bg);
+    &[data-over='imagery'] {
+      background-color: var(--glass-imagery-bg);
     }
   }
 }
 
-/* Aqua glow for a live or selected thing; glow-focus adds it to the focus ring (the outline stays). */
+/* glow-soft: a near-white halo for a selected thing; glow-focus: the Aqua focus ring with a halo (the outline stays).
+   Interaction and selection only, never a permanent glow on a marker or a status. */
 @utility glow-soft {
   box-shadow: var(--glow-soft);
 }
@@ -284,7 +285,7 @@
   /* A loading cue still waits 300 ms (that is not motion), then appears at once instead of fading in: no text is
      ever half-faded, so it is never read at a low contrast. */
   .cue-delay {
-    animation-timing-function: steps(1, end);
+    animation-timing-function: steps(1, start);
   }
   /* A spinner that cannot spin still says it is busy: it pulses its opacity, a slow change, not a movement. */
   .spin {

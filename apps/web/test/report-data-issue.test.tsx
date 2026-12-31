@@ -513,7 +513,9 @@ describe.each([1440, 390])('a 404 to a report with a time (Q141), at %i px', (wi
     const button = withoutTime()!;
     fireEvent.click(button);
     fireEvent.click(button);
-    await waitFor(() => expect(within(dialog()).getByText('Sending…')).toHaveFocus());
+    await waitFor(() =>
+      expect(within(dialog()).getByText('Sending…').closest('button')).toHaveFocus(),
+    );
     expect(box()).toHaveAttribute('readonly');
     fireEvent.click(within(dialog()).getByText('Sending…'));
     release();

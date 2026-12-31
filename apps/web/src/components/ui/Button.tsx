@@ -1,14 +1,5 @@
 import { Slot } from '@radix-ui/react-slot';
-import {
-  useCallback,
-  useId,
-  useLayoutEffect,
-  useRef,
-  type ButtonHTMLAttributes,
-  type MouseEvent,
-  type Ref,
-  type RefObject,
-} from 'react';
+import { useId, type ButtonHTMLAttributes, type MouseEvent, type Ref } from 'react';
 import { cn } from './cn';
 import { CheckIcon, Spinner } from './Spinner';
 import { type BusyStatus } from './useBusyAction';
@@ -26,7 +17,10 @@ export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   status?: BusyStatus;
   /** Shorthand for `status="busy"`, for work tracked elsewhere (a query's `isFetching`, a mutation's `isPending`). */
   busy?: boolean;
-  /** What the button says while busy ("Signing in…"). The button keeps the width of its widest label. */
+  /**
+   * What the button says while busy ("Signing in…"). The button keeps the width of its widest label: all its labels
+   * share one grid cell, the ones not shown invisible.
+   */
   busyLabel?: string;
   /** What it says for a moment after success ("Saved"). Without it, the button goes straight back to its label. */
   successLabel?: string;
@@ -44,63 +38,24 @@ const variants = {
   ghost: 'bg-transparent text-fg border-transparent hover:bg-surface',
 } as const;
 
+/** Every label of a stateful button shares one grid cell: the cell is as wide as the widest, so it never jumps. */
+const STACK = 'col-start-1 row-start-1 inline-flex items-center justify-center gap-2';
+
 /**
- * A busy or success label that only holds its width: out of the flow, invisible, its words in CSS content (so they
- * are neither page text nor part of the button's name). `useReservedWidth` reads it.
+ * A label that only holds its width (the busy or success label while another one shows): in the same grid cell,
+ * invisible, its words in CSS content, so they are neither page text nor part of the button's name. `withIcon`
+ * keeps the room of the spinner or the check next to it.
  */
-function Reserve({ label }: { label: string }) {
+function Reserve({ label, withIcon }: { label: string; withIcon: boolean }) {
   return (
     <span
       aria-hidden="true"
       data-reserve=""
-      className="pointer-events-none invisible absolute top-0 left-0 inline-flex items-center gap-2 whitespace-nowrap"
+      className={cn(STACK, 'pointer-events-none invisible whitespace-nowrap')}
     >
-      <span className="size-4 shrink-0" />
+      {withIcon ? <span className="size-4 shrink-0" /> : null}
       <span className="reserve-label" data-label={label} />
     </span>
-  );
-}
-
-/**
- * Keeps a button at the width of its widest label, so it does not jump when "Download CSV" turns into "Preparing
- * the CSV…" and back. The label itself stays plain text in the button (its name, and what tests find).
- */
-function useReservedWidth(active: boolean, settled: boolean) {
-  const ref = useRef<HTMLButtonElement | null>(null);
-  const natural = useRef(0);
-  useLayoutEffect(() => {
-    const button = ref.current;
-    if (!button) return;
-    if (!active) {
-      if (button.style.minWidth) button.style.minWidth = '';
-      return;
-    }
-    const style = getComputedStyle(button);
-    const chrome = ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth']
-      .map((key) => parseFloat(style[key as 'paddingLeft']) || 0)
-      .reduce((a, b) => a + b, 0);
-    if (settled) {
-      button.style.minWidth = '';
-      natural.current = button.offsetWidth;
-    }
-    let width = settled ? 0 : natural.current;
-    for (const reserve of button.querySelectorAll<HTMLElement>('[data-reserve]')) {
-      width = Math.max(width, reserve.offsetWidth + chrome);
-    }
-    button.style.minWidth = width > 0 ? `${Math.ceil(width)}px` : '';
-  });
-  return ref;
-}
-
-/** Both refs get the element. */
-function useMergedRef<T>(a: RefObject<T | null>, b: Ref<T> | undefined) {
-  return useCallback(
-    (node: T | null) => {
-      a.current = node;
-      if (typeof b === 'function') b(node);
-      else if (b) (b as RefObject<T | null>).current = node;
-    },
-    [a, b],
   );
 }
 
@@ -124,7 +79,14 @@ export function Button({
   const state: BusyStatus = busy ? 'busy' : (status ?? 'idle');
   const isBusy = state === 'busy';
   const blocked = isBusy || disabledReason !== undefined;
-  const stateful = !asChild && (busyLabel !== undefined || successLabel !== undefined || isBusy);
+  // Passing `busy` or `status` at all (even false or idle) makes the button keep room for its spinner and its other
+  // labels from the first render, so it does not grow when the work starts.
+  const stateful =
+    !asChild &&
+    (busy !== undefined ||
+      status !== undefined ||
+      busyLabel !== undefined ||
+      successLabel !== undefined);
   const shown = state === 'success' && successLabel === undefined ? 'idle' : state;
 
   const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
@@ -136,15 +98,32 @@ export function Button({
     onClick?.(event);
   };
 
-  const widthRef = useReservedWidth(stateful, shown === 'idle' || shown === 'error');
-  const mergedRef = useMergedRef(widthRef, ref);
+  const label =
+    shown === 'busy' ? (busyLabel ?? children) : shown === 'success' ? successLabel : children;
+  // The labels not shown now, as reserves: the idle label only when it is plain text (it is the button's name).
+  const reserves: { key: string; text: string; withIcon: boolean }[] = [];
+  if (stateful) {
+    if (shown !== 'idle' && shown !== 'error' && typeof children === 'string') {
+      reserves.push({ key: 'idle', text: children, withIcon: false });
+    }
+    if (shown !== 'busy') {
+      const text = busyLabel ?? (typeof children === 'string' ? children : undefined);
+      if (text !== undefined) reserves.push({ key: 'busy', text, withIcon: true });
+    }
+    if (successLabel !== undefined && shown !== 'success') {
+      reserves.push({ key: 'success', text: successLabel, withIcon: true });
+    }
+  }
 
   const content = stateful ? (
     <>
-      {shown === 'busy' ? <Spinner /> : shown === 'success' ? <CheckIcon /> : null}
-      {shown === 'busy' ? (busyLabel ?? children) : shown === 'success' ? successLabel : children}
-      {busyLabel !== undefined && shown !== 'busy' ? <Reserve label={busyLabel} /> : null}
-      {successLabel !== undefined && shown !== 'success' ? <Reserve label={successLabel} /> : null}
+      <span data-label-shown="" className={STACK}>
+        {shown === 'busy' ? <Spinner /> : shown === 'success' ? <CheckIcon /> : null}
+        {label}
+      </span>
+      {reserves.map((r) => (
+        <Reserve key={r.key} label={r.text} withIcon={r.withIcon} />
+      ))}
     </>
   ) : (
     children
@@ -152,7 +131,7 @@ export function Button({
 
   const button = (
     <Comp
-      ref={asChild ? ref : mergedRef}
+      ref={ref}
       type={asChild ? undefined : type}
       data-status={stateful ? shown : undefined}
       aria-busy={isBusy || undefined}
@@ -160,17 +139,18 @@ export function Button({
       aria-disabled={blocked || props['aria-disabled'] || undefined}
       aria-describedby={
         disabledReason !== undefined
-          ? cn(props['aria-describedby'], reasonId)
+          ? [props['aria-describedby'], reasonId].filter(Boolean).join(' ')
           : props['aria-describedby']
       }
       onClick={handleClick}
       className={cn(
-        'inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-md border px-4 text-sm font-medium',
+        'min-h-11 min-w-11 items-center justify-center rounded-md border px-4 text-sm font-medium',
+        // A stateful button stacks its labels in one grid cell (CSS only, no measuring).
+        stateful ? 'inline-grid' : 'inline-flex gap-2',
         'transition-[background-color,border-color,color,box-shadow,opacity] duration-150 ease-out-quart',
         'active:not-aria-disabled:not-disabled:opacity-85',
         'disabled:cursor-not-allowed disabled:opacity-60',
         disabledReason !== undefined && 'aria-disabled:cursor-not-allowed aria-disabled:opacity-60',
-        stateful && 'relative',
         isBusy && 'cursor-progress',
         variants[variant],
         // Busy: the design system's busy primary; the other variants fade a little.

@@ -11,7 +11,10 @@ export type BusyAction<A extends unknown[], R> = {
   busy: boolean;
   /** What the last run threw, until the next run starts (show it inline, next to the button). */
   error: unknown;
-  /** Back to `idle`, dropping the error (for example when the dialog that showed it closes). */
+  /**
+   * Back to `idle`, dropping the error (for example when the dialog that showed it closes). A run still going is
+   * let go: its end changes nothing here, and the button can start a new one.
+   */
   reset: () => void;
 };
 
@@ -30,6 +33,9 @@ export function useBusyAction<A extends unknown[], R>(
   const { showSuccess = false } = options;
   const [status, setStatus] = useState<BusyStatus>('idle');
   const [error, setError] = useState<unknown>(null);
+  // The run that owns the button: a new run or `reset` takes it, so a run that `reset` left behind (a dialog
+  // closed while it ran) neither clears the guard of a newer run nor sets a status when it ends.
+  const current = useRef(0);
   const inFlight = useRef(false);
   const mounted = useRef(true);
   const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -49,16 +55,18 @@ export function useBusyAction<A extends unknown[], R>(
     async (...args: A): Promise<R | undefined> => {
       if (inFlight.current) return undefined;
       inFlight.current = true;
+      const id = ++current.current;
+      const owns = () => mounted.current && current.current === id;
       clearTimeout(hold.current);
       setError(null);
       setStatus('busy');
       try {
         const result = await latest.current(...args);
-        if (mounted.current) {
+        if (owns()) {
           if (showSuccess) {
             setStatus('success');
             hold.current = setTimeout(() => {
-              if (mounted.current) setStatus('idle');
+              if (owns()) setStatus('idle');
             }, SUCCESS_HOLD_MS);
           } else {
             setStatus('idle');
@@ -66,19 +74,21 @@ export function useBusyAction<A extends unknown[], R>(
         }
         return result;
       } catch (thrown) {
-        if (mounted.current) {
+        if (owns()) {
           setError(thrown);
           setStatus('error');
         }
         return undefined;
       } finally {
-        inFlight.current = false;
+        if (current.current === id) inFlight.current = false;
       }
     },
     [showSuccess],
   );
 
   const reset = useCallback(() => {
+    current.current += 1;
+    inFlight.current = false;
     clearTimeout(hold.current);
     setError(null);
     setStatus('idle');

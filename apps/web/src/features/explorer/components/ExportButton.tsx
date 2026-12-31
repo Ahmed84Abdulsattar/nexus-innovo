@@ -1,7 +1,7 @@
 import type { ExplorerQuery } from '@nexus/shared';
 import { useExplorerExport } from '../../../api/queries';
 import { useToast } from '../../../components/feedback';
-import { Button } from '../../../components/ui';
+import { Button, useBusyAction } from '../../../components/ui';
 import { describeExportError } from '../errors';
 import { dubaiDateKey } from '../time';
 import { ExplorerError } from './ExplorerError';
@@ -29,23 +29,24 @@ export function saveFile(blob: Blob, fileName: string): void {
 export function ExportButton({ body }: { body: ExplorerQuery | undefined }) {
   const exporter = useExplorerExport();
   const toast = useToast();
+  // One export at a time: the ref guard of useBusyAction holds even for two clicks in the same task, before React
+  // has rendered the button busy (a double click starts exactly one export).
+  const exportCsv = useBusyAction(async (query: ExplorerQuery) => {
+    const { blob, fileName } = await exporter.mutateAsync(query);
+    saveFile(blob, fileName ?? `nexus-explorer-${dubaiDateKey()}.csv`);
+    toast('CSV ready');
+  });
   return (
     <div className="space-y-2">
       <Button
         variant="secondary"
-        busy={exporter.isPending}
+        status={exportCsv.status}
         busyLabel="Preparing the CSV…"
         disabledReason={
           body === undefined ? 'Chart a series with a valid range to download it.' : undefined
         }
         onClick={() => {
-          if (!body || exporter.isPending) return;
-          exporter.mutate(body, {
-            onSuccess: ({ blob, fileName }) => {
-              saveFile(blob, fileName ?? `nexus-explorer-${dubaiDateKey()}.csv`);
-              toast('CSV ready');
-            },
-          });
+          if (body) void exportCsv.run(body);
         }}
       >
         Download CSV

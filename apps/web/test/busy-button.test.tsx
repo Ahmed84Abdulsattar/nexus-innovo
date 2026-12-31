@@ -120,7 +120,7 @@ describe('busy button (useBusyAction + Button status)', () => {
     expect(screen.getByRole('button')).toHaveAccessibleName('Save');
   });
 
-  it('keeps the label as plain text in the button and the reserved labels out of the text and the name', () => {
+  it('stacks every label in one grid cell (CSS only); the hidden ones are out of the text and the name', () => {
     render(
       <Button busyLabel="Preparing the CSV…" successLabel="Downloaded">
         Download CSV
@@ -128,7 +128,34 @@ describe('busy button (useBusyAction + Button status)', () => {
     );
     const button = screen.getByRole('button', { name: 'Download CSV' });
     expect(button).toHaveTextContent(/^Download CSV$/);
-    expect(screen.getByText('Download CSV')).toBe(button);
+    expect(button).toHaveClass('inline-grid');
+    const shown = screen.getByText('Download CSV');
+    expect(button).toContainElement(shown);
+    const reserves = [...button.querySelectorAll('[data-reserve]')];
+    expect(
+      reserves.map((r) => r.querySelector('[data-label]')?.getAttribute('data-label')),
+    ).toEqual(['Preparing the CSV…', 'Downloaded']);
+    // Same cell as the label shown, invisible, hidden from screen readers: no style is set by script.
+    for (const el of [shown.closest('[data-label-shown]')!, ...reserves]) {
+      expect(el).toHaveClass('col-start-1', 'row-start-1');
+    }
+    for (const r of reserves) {
+      expect(r).toHaveAttribute('aria-hidden', 'true');
+      expect(r).toHaveClass('invisible');
+    }
+    expect(button.style.minWidth).toBe('');
+  });
+
+  it('keeps the spinner slot from the first render whenever `busy` is passed', () => {
+    render(
+      <Button busy={false} onClick={() => undefined}>
+        Refresh now
+      </Button>,
+    );
+    const button = screen.getByRole('button', { name: 'Refresh now' });
+    const reserve = button.querySelector('[data-reserve]');
+    expect(reserve).not.toBeNull();
+    expect(reserve?.querySelector('.size-4')).not.toBeNull();
   });
 
   it('a disabled reason is shown in words, describes the button, and blocks the click', async () => {
@@ -164,5 +191,51 @@ describe('busy button (useBusyAction + Button status)', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Refresh now' }));
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('unmounting while busy is quiet: the work ends without a state update or an error', async () => {
+    const gate = deferred();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const user = userEvent.setup();
+    const { unmount } = render(<Harness work={() => gate.promise} />);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    unmount();
+    await act(async () => gate.resolve());
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+  });
+
+  it('reset lets a running action go: its end changes nothing, and a new run can start', async () => {
+    const first = deferred();
+    const second = deferred();
+    const gates = [first, second];
+    const work = vi.fn(() => gates[work.mock.calls.length - 1]!.promise);
+    function Resettable() {
+      const action = useBusyAction(work);
+      return (
+        <>
+          <Button status={action.status} busyLabel="Saving…" onClick={() => void action.run()}>
+            Save
+          </Button>
+          <button type="button" onClick={action.reset}>
+            Reset
+          </button>
+          <p data-testid="status">{action.status}</p>
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Resettable />);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByTestId('status')).toHaveTextContent('busy');
+    await user.click(screen.getByRole('button', { name: 'Reset' }));
+    expect(screen.getByTestId('status')).toHaveTextContent('idle');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(work).toHaveBeenCalledTimes(2);
+    // The first run ends late, with an error: the second run still owns the button.
+    await act(async () => first.reject(new Error('late')));
+    expect(screen.getByTestId('status')).toHaveTextContent('busy');
+    await act(async () => second.resolve());
+    expect(screen.getByTestId('status')).toHaveTextContent('idle');
   });
 });

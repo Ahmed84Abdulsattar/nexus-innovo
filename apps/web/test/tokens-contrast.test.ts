@@ -14,12 +14,17 @@ it('tokens.ts lists exactly the state and status tokens declared in tokens.css',
   expect([...new Set(declared)].sort()).toEqual([...STATE_STATUS_TOKENS].sort());
 });
 
-/** Token values of one block (`:root` = light, `[data-theme='dark']` = dark). */
+/**
+ * Token values of every block with this exact selector, merged in file order (`:root` = the light block and the
+ * UI-01 additions, `[data-theme='dark']` = dark). Only six-digit hex values; the composite block (`:root,` with
+ * other selectors) holds no colours of its own.
+ */
 function block(selector: string): Record<string, string> {
-  const start = css.indexOf(selector);
-  const body = css.slice(css.indexOf('{', start) + 1, css.indexOf('\n}', start));
   const out: Record<string, string> = {};
-  for (const m of body.matchAll(/--([a-z0-9-]+):\s*(#[0-9a-fA-F]{6})\b/g)) out[m[1]!] = m[2]!;
+  const escaped = selector.replace(/[[\]'.]/g, '\\$&');
+  for (const m of css.matchAll(new RegExp(`^${escaped} \\{([\\s\\S]*?)^\\}`, 'gm'))) {
+    for (const v of m[1]!.matchAll(/--([a-z0-9-]+):\s*(#[0-9a-fA-F]{6})\b/g)) out[v[1]!] = v[2]!;
+  }
   return out;
 }
 
@@ -129,6 +134,44 @@ describe.each(Object.entries(slateThemes))('%s (S8-03)', (_name, t) => {
   it('markers, the focus ring and primary are at least 3:1 on every Slate surface', () => {
     for (const bg of surfaces) {
       for (const token of [...SWATCHES.map((s) => s.token), 'focus-ring', 'primary']) {
+        expect(contrast(read(t, token), read(t, bg)), `${token} on ${bg}`).toBeGreaterThanOrEqual(
+          3,
+        );
+      }
+    }
+  });
+});
+
+// UI-01 (gate 2): the new surfaces, text and action colours, in both themes.
+describe.each(Object.entries(themes))('%s theme, design system pairs (UI-01)', (_name, t) => {
+  const surfaces = [
+    'bg',
+    'surface',
+    'surface-raised',
+    'surface-overlay',
+    'surface-zebra',
+    'surface-row-hover',
+    'surface-inset',
+  ];
+  it.each(['fg', 'fg-secondary', 'fg-muted', 'error', 'info'])(
+    'text --%s is at least 4.5:1 on every surface',
+    (fg) => {
+      for (const bg of surfaces) {
+        expect(contrast(read(t, fg), read(t, bg)), bg).toBeGreaterThanOrEqual(4.5);
+      }
+    },
+  );
+
+  it.each(['primary', 'primary-hover', 'primary-press', 'primary-busy'])(
+    'the primary button text is at least 4.5:1 on --%s',
+    (bg) => {
+      expect(contrast(read(t, 'primary-fg'), read(t, bg))).toBeGreaterThanOrEqual(4.5);
+    },
+  );
+
+  it('the selection ring, the focus ring and the markers are at least 3:1 on every surface', () => {
+    for (const bg of surfaces) {
+      for (const token of ['select', 'focus-ring', ...SWATCHES.map((s) => s.token)]) {
         expect(contrast(read(t, token), read(t, bg)), `${token} on ${bg}`).toBeGreaterThanOrEqual(
           3,
         );

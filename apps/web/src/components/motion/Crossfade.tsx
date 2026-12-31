@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { CUE_DELAY_MS, EASE, MOTION_MS } from '../../styles/motion';
 import { fadeInKeyframes, play, useReducedMotion } from './motion';
 
@@ -12,13 +12,16 @@ export function Crossfade({
   skeleton,
   children,
   className,
+  as: Tag = 'div',
 }: {
   loading: boolean;
   skeleton: ReactNode;
   children: ReactNode;
   className?: string;
+  /** `span` inside text (a tile's number in a `p`), else `div`. */
+  as?: 'div' | 'span';
 }) {
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLElement>(null);
   const loadingSince = useRef<number | null>(loading ? Date.now() : null);
   const reduced = useReducedMotion();
   useLayoutEffect(() => {
@@ -37,8 +40,12 @@ export function Crossfade({
   }, [loading, reduced]);
   return loading ? (
     <>{skeleton}</>
+  ) : Tag === 'span' ? (
+    <span ref={ref as RefObject<HTMLSpanElement | null>} data-crossfade="" className={className}>
+      {children}
+    </span>
   ) : (
-    <div ref={ref} data-crossfade="" className={className}>
+    <div ref={ref as RefObject<HTMLDivElement | null>} data-crossfade="" className={className}>
       {children}
     </div>
   );

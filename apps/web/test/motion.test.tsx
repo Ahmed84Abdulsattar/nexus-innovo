@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   enterKeyframes,
   fadeInKeyframes,
-  LiveValue,
+  LiveText,
   playPageEnter,
   slideInKeyframes,
   targetPath,
@@ -134,11 +134,11 @@ describe('reduced motion', () => {
     expect(Math.max(...(delays as number[]))).toBe(5 * STAGGER_MS);
   });
 
-  it('a LiveValue change moves nothing with reduced motion (only the highlight fades)', () => {
+  it('a LiveText change moves nothing with reduced motion (only the highlight fades)', () => {
     stubAnimate();
     setReducedMotion(true);
-    const { rerender } = render(<LiveValue>12 kW</LiveValue>);
-    rerender(<LiveValue>15 kW</LiveValue>);
+    const { rerender } = render(<LiveText>12 kW</LiveText>);
+    rerender(<LiveText>15 kW</LiveText>);
     const calls = animate.mock.calls as unknown as [Keyframe[], KeyframeAnimationOptions][];
     for (const [frames] of calls) expect(animated(frames).has('transform')).toBe(false);
   });
@@ -163,16 +163,16 @@ describe('reduced motion', () => {
   });
 });
 
-describe('LiveValue', () => {
+describe('LiveText', () => {
   it('shows the new value at once and never an in-between number (no counting)', () => {
     vi.useFakeTimers();
     stubAnimate();
     setReducedMotion(false);
     const seen = new Set<string>();
-    const { container, rerender } = render(<LiveValue>12</LiveValue>);
+    const { container, rerender } = render(<LiveText>12</LiveText>);
     const observer = new MutationObserver(() => seen.add(container.textContent ?? ''));
     observer.observe(container, { subtree: true, childList: true, characterData: true });
-    rerender(<LiveValue>15</LiveValue>);
+    rerender(<LiveText>15</LiveText>);
     expect(container).toHaveTextContent(/^15$/);
     act(() => vi.advanceTimersByTime(2000));
     observer.disconnect();
@@ -184,11 +184,11 @@ describe('LiveValue', () => {
   it('highlights only when the value changed, not on the first render or a same-value refresh', () => {
     stubAnimate();
     setReducedMotion(false);
-    const { rerender } = render(<LiveValue>12</LiveValue>);
+    const { rerender } = render(<LiveText>12</LiveText>);
     expect(animate).not.toHaveBeenCalled();
-    rerender(<LiveValue>12</LiveValue>);
+    rerender(<LiveText>12</LiveText>);
     expect(animate).not.toHaveBeenCalled();
-    rerender(<LiveValue>13</LiveValue>);
+    rerender(<LiveText>13</LiveText>);
     const calls = animate.mock.calls as unknown as [Keyframe[], KeyframeAnimationOptions][];
     expect(calls.length).toBeGreaterThan(0);
     for (const [frames] of calls) {
@@ -197,12 +197,10 @@ describe('LiveValue', () => {
   });
 
   it('keeps the value readable: no live region, the highlight hidden from screen readers', () => {
-    render(<LiveValue>412.5 kW</LiveValue>);
+    render(<LiveText>412.5 kW</LiveText>);
     const value = screen.getByText('412.5 kW');
     expect(value.closest('[aria-live]')).toBeNull();
-    expect(
-      value.closest('[data-live-value]')?.querySelector('[aria-hidden="true"]'),
-    ).not.toBeNull();
+    expect(value.closest('[data-live-text]')?.querySelector('[aria-hidden="true"]')).not.toBeNull();
   });
 });
 

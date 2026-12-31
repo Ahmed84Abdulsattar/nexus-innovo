@@ -149,36 +149,23 @@
   --glass-satellite-tint: #ffffff;
   --glass-hairline: #12202324;
   --glass-highlight: inset 0 1px 0 rgb(255 255 255 / 6%);
-  --glass-bg: color-mix(in srgb, var(--glass-tint) var(--glass-opacity), transparent);
-  --glass-satellite-bg: color-mix(
-    in srgb,
-    var(--glass-satellite-tint) var(--glass-satellite-opacity),
-    transparent
-  );
-
-  /* Glow: only on live and selected things and on focus, never as decoration. */
-  --glow-color: #157a6e;
-  --glow-soft: 0 0 12px color-mix(in srgb, var(--glow-color) 30%, transparent);
-  --glow-focus:
-    0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring),
-    0 0 14px 2px color-mix(in srgb, var(--glow-color) 40%, transparent);
 
   /* More surfaces, lines, text and action colours of the design system (light values; dark below). */
   --surface-chrome: #122023; /* the top bar */
   --surface-overlay: #ffffff; /* menus, popovers, dialogs */
   --surface-zebra: #f4f7f7; /* every other table row */
   --surface-row-hover: #eef3f3;
-  --surface-inset: #e4ecec; /* wells, inputs */
+  --surface-inset: #e9efef; /* wells, inputs */
   --border-line-strong: #b5c4c4; /* a stronger divider; --border-strong is the control outline */
   --fg-secondary: #2c3e42; /* between --fg and --fg-muted */
   --fg-off: #75807f; /* disabled text only, never data */
   --primary-press: #0b1517;
   --primary-busy: #4a5e62;
   --select: #122023; /* the selection ring (near-white in dark, so Aqua keeps meaning running) */
-  --info: #208aae;
+  --info: #1b6f8c;
 
-  /* The brief highlight behind a value that just changed (LiveValue), and the skeleton. */
-  --live-highlight: #9ef3ee;
+  /* The brief highlight behind a value that just changed (LiveText): a neutral tint at 7%, never Aqua. */
+  --live-highlight: #122023;
   --skeleton-base: #d3dddd;
   --skeleton-sheen: #eaf0f0;
 }
@@ -200,8 +187,8 @@
   --accent-fg: #122023;
   --selected: #1c4448;
   --focus-ring: #9ef3ee;
-  /* Lifted from the brand red: #ff6666 is 4.34:1 on the raised panel, under AA for text. */
-  --error: #ff7a7a;
+  /* Error text (gate 2 review): lifted from the brand red, which is 4.34:1 on the raised panel, under AA. */
+  --error: #ff8585;
 
   /* Slate-tinted shadows. --shadow-lg (dialogs, menus) is the design system's overlay shadow; --shadow-md (cards
      over the map) stays short, so it does not darken a selected marker's ring next to the card. */
@@ -220,13 +207,14 @@
   --status-off: #8497a3;
   --status-unknown: #a2acab;
 
-  /* Series c1 to c6 of the design system; the explorer can chart 8, so 7 and 8 stay as they were. */
-  --chart-1: #9ef3ee;
-  --chart-2: #91a6ff;
+  /* Series (gate 2 review): charts sit on screens with status colours, so the order starts with periwinkle and blue,
+     and Aqua (running) comes late. The explorer can chart 8. */
+  --chart-1: #91a6ff;
+  --chart-2: #3fa9cf;
   --chart-3: #f5f2b8;
-  --chart-4: #3fa9cf;
-  --chart-5: #bab1a0;
-  --chart-6: #8ba8c8;
+  --chart-4: #bab1a0;
+  --chart-5: #8ba8c8;
+  --chart-6: #9ef3ee;
   --chart-7: #f2f7f7;
   --chart-8: #ff6666;
 
@@ -236,7 +224,6 @@
   --glass-satellite-opacity: 88%;
   --glass-satellite-tint: #0e1a1c;
   --glass-hairline: #ffffff1a;
-  --glow-color: #9ef3ee;
   --surface-chrome: #0c1719;
   --surface-overlay: #253f43;
   --surface-zebra: #1b3034;
@@ -249,9 +236,23 @@
   --primary-busy: #6fb7b3;
   --select: #f2f7f7;
   --info: #8ba8c8;
-  --live-highlight: #9ef3ee;
+  --live-highlight: #ffffff;
   --skeleton-base: #20383c;
   --skeleton-sheen: #2a4347;
+
+  /* The basemap tint (docs/11 "Map basemap"): the colours components/map/arcgis/basemapTint.ts gives Esri's dark
+     vector basemap. Dark only: without these tokens the basemap keeps Esri's own colours. */
+  --map-sea: #0c181a;
+  --map-coast: #132629;
+  --map-land: #1e3337;
+  --map-land-other: #152427;
+  --map-road: #2a4549;
+  --map-road-major: #355257;
+  --map-emirate: #3a5659;
+  --map-border: #5e777b;
+  --map-label: #93a8a9;
+  --map-sea-label: #7d9a9e;
+  --map-halo: #0c181a;
 
   color-scheme: dark;
 }
@@ -274,9 +275,8 @@
   --focus-ring: #9ef3ee;
   --selected: #1f4247;
   /* Error text and the state and status colours take their dark values on Slate (S8-03: the light
-     values are under 3:1, or 4.5:1 for text, on these surfaces). Error is lifted a little more than
-     in dark, because the raised Slate surface is lighter. */
-  --error: #ff7a7a;
+     values are under 3:1, or 4.5:1 for text, on these surfaces). */
+  --error: #ff8585;
   --state-active: #9ef3ee;
   --state-central-store: #91a6ff;
   --state-finished: #8ba8c8;
@@ -288,4 +288,24 @@
   --status-unknown: #a2acab;
   background: var(--brand-slate);
   color: var(--fg);
+}
+
+/*
+ * Composite tokens: built from the tokens above, so they are declared again wherever those are re-scoped (a custom
+ * property that uses var() takes the values where it is declared). Glass, glow and focus follow `.surface-slate`.
+ */
+:root,
+[data-theme],
+.surface-slate {
+  --glass-bg: color-mix(in srgb, var(--glass-tint) var(--glass-opacity), transparent);
+  --glass-imagery-bg: color-mix(
+    in srgb,
+    var(--glass-satellite-tint) var(--glass-satellite-opacity),
+    transparent
+  );
+  /* Glow is for interaction (focus) and selection only, never permanent decoration on a marker or a status. */
+  --glow-soft: 0 0 12px color-mix(in srgb, var(--select) 25%, transparent);
+  --glow-focus:
+    0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring),
+    0 0 14px 2px color-mix(in srgb, var(--focus-ring) 40%, transparent);
 }

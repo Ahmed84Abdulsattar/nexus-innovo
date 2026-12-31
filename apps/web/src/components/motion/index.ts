@@ -1,5 +1,5 @@
 export { Crossfade } from './Crossfade';
-export { LiveValue } from './LiveValue';
+export { LIVE_HIGHLIGHT_OPACITY, LiveText, type LiveTextProps } from './LiveText';
 export {
   enterKeyframes,
   fadeInKeyframes,
@@ -12,5 +12,5 @@ export {
   type MotionDirection,
   type SlideFrom,
 } from './motion';
-export { PageTransition } from './PageTransition';
+export { directionOf, PageTransition } from './PageTransition';
 export { canUseViewTransitions, targetPath, withViewTransitions } from './viewTransitions';
