@@ -1,7 +1,10 @@
 import { Logger, Module } from '@nestjs/common';
 import {
   createAutodeskShapeReader,
+  ossBuildingNameOf,
   type AutodeskFormaConnector,
+  OSS_MODEL_FILE_TYPES,
+  type AutodeskOssConnector,
 } from '@nexus/connectors-autodesk-forma';
 import { createDatomsConnector, datomsMode } from '@nexus/connectors-datoms';
 import type { Database } from '@nexus/db';
@@ -15,11 +18,22 @@ import { DatomsAuthGate } from './datoms-auth-gate.js';
 import { AssetStateJob } from './asset-state.job.js';
 import {
   AUTODESK_CONNECTOR,
+  AUTODESK_OSS_CONNECTOR,
+  AUTODESK_SHARED,
   autodeskModelSource,
   createWorkerAutodeskConnector,
+  createWorkerAutodeskShared,
+  createWorkerOssConnector,
+  ossModelSource,
+  type WorkerAutodeskShared,
 } from './bim-source-sync/autodesk-model-source.js';
 import { createBimSourceSyncSteps } from './bim-source-sync/bim-source-sync-steps.factory.js';
-import { BimSourceSyncJob } from './bim-source-sync/bim-source-sync.job.js';
+import {
+  BimSourceSyncJob,
+  OSS_BIM_SOURCE_SYNC_STEPS,
+  OSS_MODEL_SOURCE,
+  OssBimSourceSyncJob,
+} from './bim-source-sync/bim-source-sync.job.js';
 import {
   BIM_SOURCE_SYNC_STEPS,
   MODEL_SOURCE,
@@ -49,6 +63,31 @@ export function workerBimSourceSyncSteps(
 ): BimSourceSyncSteps | null {
   if (!connector) return null;
   return createBimSourceSyncSteps(connector, {
+    ...(config.autodeskShapeReaderEnabled === true
+      ? { shapeReader: createAutodeskShapeReader(connector) }
+      : {}),
+    ...(config.spatialMaxShapeDistanceM !== undefined
+      ? { shape: { maxDistanceM: config.spatialMaxShapeDistanceM } }
+      : {}),
+  });
+}
+
+/**
+ * P2-OSS: the steps of `bim-source-sync` for the Forge bucket source (ADR 0027), or none without it. The same list
+ * as Forma's, with the model-translate step first of `afterVersions` (`levels-plans` then reads only versions whose
+ * conversion is ready), the building named by the key's folder (`ossBuildingNameOf`), and the shape fill on the same
+ * switch as Forma's (`AUTODESK_SHAPE_READER_ENABLED`).
+ */
+export function workerOssBimSourceSyncSteps(
+  connector: AutodeskOssConnector | null,
+  config: WorkerConfig,
+): BimSourceSyncSteps | null {
+  if (!connector) return null;
+  return createBimSourceSyncSteps(connector, {
+    translate: { translator: connector.translator, listing: connector },
+    // Review L7: Revit and IFC are models of this source (one per building: `several_models_for_building`).
+    modelFileTypes: OSS_MODEL_FILE_TYPES,
+    modelSync: { buildingName: (file) => ossBuildingNameOf(file.path) },
     ...(config.autodeskShapeReaderEnabled === true
       ? { shapeReader: createAutodeskShapeReader(connector) }
       : {}),
@@ -130,11 +169,21 @@ export function workerBimSourceSyncSteps(
     // P2-28: the model source catalogue sync (Q706). The Autodesk connector is built only when the five AUTODESK_*
     // variables are set (config/env.ts; some but not all refuses the start-up). With none: no connector, no model
     // source, no steps, and the job is not registered, so nothing calls outside.
+    // ONE sign-in client and ONE request budget for both Autodesk sources (P2-OSS, review M2): the conversion
+    // order's scopes only with buckets set.
+    {
+      provide: AUTODESK_SHARED,
+      inject: [WORKER_CONFIG],
+      useFactory: (config: WorkerConfig): WorkerAutodeskShared | null =>
+        createWorkerAutodeskShared(config.autodesk, config.autodeskOss !== undefined),
+    },
     {
       provide: AUTODESK_CONNECTOR,
-      inject: [WORKER_CONFIG],
-      useFactory: (config: WorkerConfig): AutodeskFormaConnector | null =>
-        createWorkerAutodeskConnector(config.autodesk),
+      inject: [WORKER_CONFIG, AUTODESK_SHARED],
+      useFactory: (
+        config: WorkerConfig,
+        shared: WorkerAutodeskShared | null,
+      ): AutodeskFormaConnector | null => createWorkerAutodeskConnector(config.autodesk, shared),
     },
     {
       provide: MODEL_SOURCE,
@@ -150,6 +199,28 @@ export function workerBimSourceSyncSteps(
       useFactory: workerBimSourceSyncSteps,
     },
     BimSourceSyncJob,
+    // P2-OSS: the Forge bucket source (ADR 0027). Only with AUTODESK_OSS_BUCKETS (and the five AUTODESK_*); without
+    // it no connector, no source, no steps, and the job is not registered.
+    {
+      provide: AUTODESK_OSS_CONNECTOR,
+      inject: [WORKER_CONFIG, AUTODESK_SHARED],
+      useFactory: (
+        config: WorkerConfig,
+        shared: WorkerAutodeskShared | null,
+      ): AutodeskOssConnector | null => createWorkerOssConnector(shared, config.autodeskOss),
+    },
+    {
+      provide: OSS_MODEL_SOURCE,
+      inject: [AUTODESK_OSS_CONNECTOR],
+      useFactory: (connector: AutodeskOssConnector | null): ModelSource | null =>
+        connector ? ossModelSource(connector) : null,
+    },
+    {
+      provide: OSS_BIM_SOURCE_SYNC_STEPS,
+      inject: [AUTODESK_OSS_CONNECTOR, WORKER_CONFIG],
+      useFactory: workerOssBimSourceSyncSteps,
+    },
+    OssBimSourceSyncJob,
   ],
   exports: [
     CatalogueSyncJob,
@@ -159,6 +230,7 @@ export function workerBimSourceSyncSteps(
     RollupJob,
     EventsSyncJob,
     BimSourceSyncJob,
+    OssBimSourceSyncJob,
     SchedulerService,
   ],
 })

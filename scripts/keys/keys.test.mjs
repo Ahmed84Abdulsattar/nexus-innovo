@@ -12,7 +12,10 @@ import { checkArcgis, basemapOf, ARCGIS_SETTINGS_FILE } from './arcgis.mjs';
 import { AUTODESK_STEP_CALLS, checkAutodesk } from './autodesk.mjs';
 // The Autodesk host by the connector's constant: no file outside the connector names an Autodesk host
 // (packages/config/test/no-conversion.guard.test.ts).
-import { AUTODESK_API_HOST as AD } from '../../packages/connectors/autodesk-forma/dist/index.js';
+import {
+  AUTODESK_API_HOST as AD,
+  TRANSLATE_JOB_SCOPES,
+} from '../../packages/connectors/autodesk-forma/dist/index.js';
 import { checkDatoms, keyKindOf, refusesLatest } from './datoms.mjs';
 import { checkEntra, jwksUrlOf, issuerOf, PLACEHOLDER_IDS } from './entra.mjs';
 import {
@@ -270,14 +273,42 @@ test('autodesk: AUTODESK_OSS_BUCKETS unset is a SKIP line; set, each bucket is r
   assertNoneShown(out, [...buckets, ...Object.values(env)]);
 });
 
+test('autodesk: with buckets set, the order token is asked for (the order scopes, two-legged) and no order is sent', async () => {
+  const orderScopes = [...TRANSLATE_JOB_SCOPES].sort().join(' ');
+  const unset = await run(['autodesk'], { env: autodeskEnv(), handler: autodeskHandler() });
+  assert.equal(statusOf(unset.out, 'autodesk.oss.order_token'), 'SKIP');
+  const tokens = [];
+  const env = { ...autodeskEnv(), AUTODESK_OSS_BUCKETS: 'nexus-models' };
+  const { code, out, calls } = await run(['autodesk'], { env, handler: autodeskHandler({ tokens }) });
+  assert.equal(code, EXIT.ok, out);
+  assert.equal(statusOf(out, 'autodesk.oss.order_token'), 'PASS');
+  assert.ok(lineOf(out, 'autodesk.oss.order_token').includes(orderScopes));
+  const exchanges = calls.filter((c) => c.url.pathname === '/authentication/v2/token');
+  const asked = exchanges.map((c) => new URLSearchParams(String(c.init?.body)));
+  const order = asked.filter((b) => b.get('scope') === orderScopes);
+  assert.equal(order.length, 1);
+  assert.equal(order[0].get('grant_type'), 'client_credentials');
+  // A token only: every POST is a token exchange, so no order was sent.
+  assert.deepEqual(
+    calls.filter((c) => c.method === 'POST' && c.url.pathname !== '/authentication/v2/token'),
+    [],
+  );
+  assert.ok(calls.length <= CALL_CAPS.autodesk);
+  assertNoneShown(out, [...tokens, ...Object.values(env)]);
+  const write = TRANSLATE_JOB_SCOPES.find((s) => s !== 'data:read');
+  const lacking = await run(['autodesk'], { env, handler: autodeskHandler({ scopesOf: (asked) => asked.filter((s) => s !== write) }) });
+  assert.equal(statusOf(lacking.out, 'autodesk.oss.order_token'), 'FAIL');
+  assert.ok(lineOf(lacking.out, 'autodesk.oss.order_token').includes(`lacks the scope ${write}`));
+});
+
 test('autodesk: more buckets than the step cap are not read; a bad entry or a 403 fails', async () => {
   const many = Array.from({ length: 5 }, (_, i) => `nexus-bucket-${i}-${randomBytes(4).toString('hex')}`);
-  const capped = await run(['autodesk'], { env: { ...autodeskEnv(), AUTODESK_OSS_BUCKETS: many.join(' ') }, handler: autodeskHandler() });
+  const capped = await run(['autodesk'], { env: { ...autodeskEnv(), AUTODESK_OSS_BUCKETS: many.join(',') }, handler: autodeskHandler() });
   assert.equal(capped.calls.filter((c) => c.url.pathname.startsWith('/oss/')).length, AUTODESK_STEP_CALLS.buckets);
   assert.match(lineOf(capped.out, 'autodesk.oss'), /2 more not read/);
   const bad = await run(['autodesk'], { env: { ...autodeskEnv(), AUTODESK_OSS_BUCKETS: 'good-bucket,Bad Bucket!' }, handler: autodeskHandler() });
   assert.equal(statusOf(bad.out, 'autodesk.oss'), 'FAIL');
-  assert.match(lineOf(bad.out, 'autodesk.oss'), /entry 2, 3 is not a bucket key/);
+  assert.match(lineOf(bad.out, 'autodesk.oss'), /entry 2 is not a bucket key/);
   const denied = await run(['autodesk'], { env: { ...autodeskEnv(), AUTODESK_OSS_BUCKETS: 'nexus-models' }, handler: autodeskHandler({ bucketStatus: 403 }) });
   assert.equal(denied.code, EXIT.fail);
   assert.match(lineOf(denied.out, 'autodesk.oss'), /bucket 1: HTTP 403, not allowed/);

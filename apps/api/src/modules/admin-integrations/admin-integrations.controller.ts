@@ -259,7 +259,7 @@ export class AdminIntegrationsController {
       : (decoded?.from ?? new Date(to.getTime() - RUNS_DEFAULT_RANGE_DAYS * DAY_MS));
     assertTimeRange(query, from.getTime(), to.getTime(), RUNS_MAX_RANGE_DAYS);
     const { items, next } = await this.repository.runs(
-      { job: query.job, status: query.status, from, to },
+      { job: query.job, status: query.status, sourceSystem: query.sourceSystem, from, to },
       query.limit,
       decoded?.keyset ?? null,
     );

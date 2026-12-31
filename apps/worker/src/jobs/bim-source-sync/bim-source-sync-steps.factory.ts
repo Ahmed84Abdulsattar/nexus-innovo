@@ -22,6 +22,10 @@ import {
 } from '../bim-zone-sync/bim-zone-sync.step.js';
 import type { BimSourceSyncStep, BimSourceSyncSteps } from './bim-source-steps.js';
 import { createLevelsPlansStep, type LevelsPlansStepOptions } from './levels-plans-step.js';
+import {
+  createModelTranslateStep,
+  type ModelTranslateStepOptions,
+} from './model-translate-step.js';
 
 /**
  * What the steps read through: the model source's connector, which lists the catalogue, reads a version's levels
@@ -51,6 +55,17 @@ export interface BimSourceSyncStepsOptions {
   modelSync?: ModelSyncOptions;
   /** Where the model sync gets a viewer reference. Default: the connector. */
   viewableRefs?: ModelViewableRefSource;
+  /**
+   * P2-OSS (ADR 0027): the source's translator, for a source whose files Nexus orders converted (the Forge
+   * buckets). Given: the model-translate step runs FIRST of `afterVersions`, and `levels-plans` reads only versions
+   * it found ready (`onlyTranslated`). Not given (Forma): neither.
+   */
+  translate?: ModelTranslateStepOptions;
+  /**
+   * P2-OSS review L7: the file types that are models of this source (`markTracked`). Default `MODEL_FILE_TYPES`
+   * (Revit, Q491); the Forge bucket source gives Revit and IFC.
+   */
+  modelFileTypes?: readonly string[];
 }
 
 /**
@@ -59,7 +74,9 @@ export interface BimSourceSyncStepsOptions {
  *
  *   link           `model-link-track`  P2-50: links source projects by their code, before the walks (Q701)
  *   markTracked    `model-track`       P2-50: marks the files the walks found
- *   afterVersions  `levels-plans`      P2-39: manifest state, 2D views and levels of new versions
+ *   afterVersions  `model-translate`   P2-OSS: only with a translator (the Forge buckets): orders the conversion
+ *                                      of a new version once, and says when it is ready (ADR 0027)
+ *                  `levels-plans`      P2-39: manifest state, 2D views and levels of new versions
  *                  `model-sync`        P2-50: models, versions, buildings, levels, plan links
  *                  `shape-fill`        P2-48b: right after the model sync, only with a shape reader
  *                  `zones`             P2-51: LAST, only with a room reader (`withZoneStep`)
@@ -79,13 +96,22 @@ export function createBimSourceSyncSteps(
       : []),
   ];
   const afterVersions: BimSourceSyncStep[] = [
-    createLevelsPlansStep(connector, options.levelsPlans),
+    ...(options.translate ? [createModelTranslateStep(options.translate)] : []),
+    createLevelsPlansStep(connector, {
+      ...options.levelsPlans,
+      ...(options.translate ? { onlyTranslated: true } : {}),
+    }),
     createModelSyncStep(options.viewableRefs ?? connector, options.modelSync),
     ...afterModelSync,
   ];
   return {
-    link: createModelLinkTrackStep(options.linkTrack),
-    markTracked: createModelTrackStep(),
+    link: createModelLinkTrackStep({
+      ...options.linkTrack,
+      ...(options.modelFileTypes ? { modelFileTypes: options.modelFileTypes } : {}),
+    }),
+    markTracked: createModelTrackStep(
+      options.modelFileTypes ? { modelFileTypes: options.modelFileTypes } : {},
+    ),
     afterVersions: options.zoneReader
       ? withZoneStep(
           afterVersions,

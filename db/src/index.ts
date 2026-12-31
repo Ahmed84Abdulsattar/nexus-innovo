@@ -67,6 +67,7 @@ export type {
   BimSourceProjectWorkerInsert,
   BimSourceProjectWorkerUpdate,
   BimSourceVersionWorkerInsert,
+  BimSourceVersionTranslateUpdate,
   BimSourceVersionWorkerUpdate,
   BimSourceViewWorkerInsert,
   BimSourceViewWorkerUpdate,

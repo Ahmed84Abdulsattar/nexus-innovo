@@ -92,16 +92,21 @@ export async function linkSourceProjects(
 }
 
 /**
- * Marks the files to show (`bim.source_item.tracked`): a live file of a type of `MODEL_FILE_TYPES` in a live,
- * linked source project. Every other live file of this source is not tracked. Returns the rows changed.
+ * Marks the files to show (`bim.source_item.tracked`): a live file of a type of `fileTypes` (default
+ * `MODEL_FILE_TYPES`; the Forge bucket source gives Revit and IFC, P2-OSS review L7) in a live, linked source
+ * project. Every other live file of this source is not tracked. Returns the rows changed.
  */
-export async function markModelFiles(trx: Transaction<DB>, sourceSystem: string): Promise<number> {
+export async function markModelFiles(
+  trx: Transaction<DB>,
+  sourceSystem: string,
+  fileTypes: readonly string[] = MODEL_FILE_TYPES,
+): Promise<number> {
   const result = await sql`
     UPDATE bim.source_item i
        SET tracked = w.want
       FROM (SELECT f.id,
                    sp.project_id IS NOT NULL
-                     AND coalesce(f.file_type = ANY(${[...MODEL_FILE_TYPES]}::text[]), false) AS want
+                     AND coalesce(f.file_type = ANY(${[...fileTypes]}::text[]), false) AS want
               FROM bim.source_item f
               JOIN bim.source_project sp ON sp.id = f.source_project_id
              WHERE sp.source_system = ${sourceSystem} AND sp.retired_at IS NULL

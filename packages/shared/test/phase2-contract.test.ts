@@ -525,9 +525,12 @@ describe('modules: the live fields, the modules list and the overview', () => {
     expect(component('SyncNotShownItem', 'properties', 'name', 'maxLength')).toBe(
       shared.SYNC_NOT_SHOWN_NAME_MAX,
     );
-    // Every member but the optional `count` of a counted line (P2-INTEG-W) is required.
+    // Every member but the optional `count` of a counted line (P2-INTEG-W) and the optional `sourceState` of a
+    // failed conversion (P2-OSS) is required.
     expect(component('SyncNotShownItem', 'required')).toEqual(
-      Object.keys(shared.syncNotShownItemSchema.shape).filter((key) => key !== 'count'),
+      Object.keys(shared.syncNotShownItemSchema.shape).filter(
+        (key) => key !== 'count' && key !== 'sourceState',
+      ),
     );
     expect(Object.keys(component('SyncNotShownItem', 'properties') as Json)).toEqual(
       Object.keys(shared.syncNotShownItemSchema.shape),

@@ -1,7 +1,8 @@
 // `pnpm keys:check autodesk`: the APS application and its Secure Service Account (docs/07b section 8), through the
 // connector's own code (`packages/connectors/autodesk-forma`): its sign-in client for the tokens, and
 // `AutodeskFormaConnector` for the hubs, the projects, one folder walk and one manifest, as the worker reads them;
-// with AUTODESK_OSS_BUCKETS set, one page of objects of each of those buckets (the connector's address, counts only).
+// with AUTODESK_OSS_BUCKETS set, one page of objects of each of those buckets (the connector's address, counts only),
+// and the two-legged token of the conversion order's scopes (`TRANSLATE_JOB_SCOPES`; a token only: no order is sent).
 //
 // At most CALL_CAPS.autodesk requests (token exchanges included), no retry, no download, nothing written: the
 // transport sends a POST only for the sign-in client (the token exchange) and a GET only for the connector.
@@ -12,13 +13,15 @@ import {
   AutodeskFormaConnector,
   AutodeskRequestError,
   AUTODESK_API_HOST,
-  OSS_BUCKET_KEY,
+  OSS_BUCKETS_MAX,
   SCOPE_DATA_READ,
   SCOPE_VIEWABLES_READ,
+  TRANSLATE_JOB_SCOPES,
   createAutodeskSignInClient,
   isViewerTokenChoice,
   VIEWER_TOKEN_CHOICES,
   autodeskUrls,
+  parseOssBuckets,
 } from '../../packages/connectors/autodesk-forma/dist/index.js';
 import { CALL_CAPS, describeError, guardedFetch, readEnv } from './lib.mjs';
 
@@ -33,17 +36,6 @@ export const AUTODESK_STEP_CALLS = { list: 6, walk: 8, versions: 1, manifest: 1,
 /** Objects asked per bucket: one page; more is said as "at least". */
 const BUCKET_PAGE = 100;
 
-/**
- * The bucket keys of AUTODESK_OSS_BUCKETS: separated by commas, semicolons or spaces. Q815: the format is the one of
- * P2-OSS's config; when that lands, its own parser replaces this one.
- */
-export function bucketKeysOf(raw) {
-  const entries = String(raw ?? '')
-    .split(/[\s,;]+/)
-    .filter(Boolean);
-  const invalid = entries.map((e, i) => (OSS_BUCKET_KEY.test(e) ? undefined : i + 1)).filter(Boolean);
-  return { keys: [...new Set(entries.filter((e) => OSS_BUCKET_KEY.test(e)))], invalid };
-}
 /** The model types the folder walk looks for (`bim.source_file_types` without the drawings). */
 export const MODEL_FILE_TYPES = ['rvt', 'ifc', 'nwd'];
 /** How deep the walk opens folders to find one model (the worker's default is 12; one model is enough here). */
@@ -139,10 +131,13 @@ export async function checkAutodesk({ env, fetch, report, redactor, counter, exp
     );
   }
   let signIn;
+  /** The variables the sign-in client was built from: the order token's client is built from the same. */
+  let signInEnv;
   let serviceAccount = false;
   if (missing.length === 0) {
     try {
       signIn = createAutodeskSignInClient(view, { fetch: signInFetch });
+      signInEnv = view;
       serviceAccount = true;
     } catch (error) {
       problems.push(
@@ -155,16 +150,14 @@ export async function checkAutodesk({ env, fetch, report, redactor, counter, exp
     // The two-legged grant uses only the client id and secret. The sign-in client is built with a service account,
     // so it gets a throwaway one (a key made now, in memory) that no request of this run uses.
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-    signIn = createAutodeskSignInClient(
-      {
-        [AUTODESK_ENV.clientId]: view[AUTODESK_ENV.clientId],
-        [AUTODESK_ENV.clientSecret]: view[AUTODESK_ENV.clientSecret],
-        [AUTODESK_ENV.serviceAccountId]: 'not-used-by-the-two-legged-grant',
-        [AUTODESK_ENV.keyId]: 'not-used-by-the-two-legged-grant',
-        [AUTODESK_ENV.privateKey]: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-      },
-      { fetch: signInFetch },
-    );
+    signInEnv = {
+      [AUTODESK_ENV.clientId]: view[AUTODESK_ENV.clientId],
+      [AUTODESK_ENV.clientSecret]: view[AUTODESK_ENV.clientSecret],
+      [AUTODESK_ENV.serviceAccountId]: 'not-used-by-the-two-legged-grant',
+      [AUTODESK_ENV.keyId]: 'not-used-by-the-two-legged-grant',
+      [AUTODESK_ENV.privateKey]: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    };
+    signIn = createAutodeskSignInClient(signInEnv, { fetch: signInFetch });
   }
   if (problems.length > 0) report.fail('autodesk.config', problems.join('; '));
   else report.pass('autodesk.config', 'all five AUTODESK_* are set; the private key is an RSA key in PEM form');
@@ -193,6 +186,7 @@ export async function checkAutodesk({ env, fetch, report, redactor, counter, exp
 
   // 2a. The OSS buckets the models are uploaded to, with the application's token (counts only).
   await checkBuckets({ view, report, redactor, counter, readFetch, appToken, app });
+  await checkOrderToken({ view, report, redactor, counter, signInFetch, signInEnv, app });
 
   // 3. The service account's tokens: data:read (the worker) and viewables:read (the API's default viewer token).
   if (!serviceAccount) {
@@ -343,7 +337,8 @@ export async function checkAutodesk({ env, fetch, report, redactor, counter, exp
 async function checkBuckets({ view, report, redactor, counter, readFetch, appToken, app }) {
   const id = 'autodesk.oss';
   if (view[BUCKETS] === undefined) return report.skip(id, `${BUCKETS} is not set`);
-  const { keys, invalid } = bucketKeysOf(view[BUCKETS]);
+  // Q815: the worker's own parser (a comma list), so the check and the worker read the variable alike.
+  const { keys, invalid } = parseOssBuckets(view[BUCKETS]);
   for (const key of keys) redactor.add(key, { secret: false });
   if (invalid.length > 0) {
     return report.fail(
@@ -352,6 +347,9 @@ async function checkBuckets({ view, report, redactor, counter, readFetch, appTok
     );
   }
   if (keys.length === 0) return report.fail(id, `${BUCKETS} names no bucket`);
+  if (keys.length > OSS_BUCKETS_MAX) {
+    return report.fail(id, `${BUCKETS} names ${keys.length} buckets; the worker accepts at most ${OSS_BUCKETS_MAX}`);
+  }
   if (!app || !appToken) return report.skip(id, 'needs the two-legged token of the APS application');
   const checked = keys.slice(0, AUTODESK_STEP_CALLS.buckets);
   const counts = [];
@@ -392,6 +390,32 @@ async function checkBuckets({ view, report, redactor, counter, readFetch, appTok
   const more = keys.length > checked.length ? `; ${keys.length - checked.length} more not read (the first ${checked.length} only)` : '';
   if (failures.length > 0) report.fail(id, `${failures.join('; ')}${counts.length ? `; ${counts.join(', ')}` : ''}${more}`);
   else report.pass(id, `the buckets of ${BUCKETS} were read: ${counts.join(', ')}${more}`);
+}
+
+/**
+ * Review L5: the token of the conversion order (ADR 0027): two-legged, exactly `TRANSLATE_JOB_SCOPES`, through a
+ * sign-in client built as the worker builds its own with buckets set (`jobScopes`). A token exchange only: the order
+ * is never sent (the read transport refuses every POST but the exchange). Only with AUTODESK_OSS_BUCKETS set.
+ */
+async function checkOrderToken({ view, report, redactor, counter, signInFetch, signInEnv, app }) {
+  const id = 'autodesk.oss.order_token';
+  if (view[BUCKETS] === undefined) return report.skip(id, `${BUCKETS} is not set`);
+  if (!app || !signInEnv) return report.skip(id, `${AUTODESK_ENV.clientId} and ${AUTODESK_ENV.clientSecret} are needed`);
+  const scopes = [...TRANSLATE_JOB_SCOPES];
+  try {
+    const orderSignIn = createAutodeskSignInClient(signInEnv, { fetch: signInFetch, jobScopes: scopes });
+    counter.step(1);
+    const token = await orderSignIn.getToken({ grant: 'two_legged', scopes });
+    redactor.add(token.accessToken);
+    const { missing: lacking, readable } = scopeProblem(token, scopes);
+    if (lacking.length > 0) return report.fail(id, `the token lacks the scope ${lacking.join(', ')}`);
+    report.pass(
+      id,
+      `token issued for ${scopes.join(' ')} (the conversion order's; no order was sent)${readable ? ', and it carries the scopes' : ''}`,
+    );
+  } catch (error) {
+    report.fail(id, whyFailed(error, counter));
+  }
 }
 
 function finish(report, counter) {

@@ -3,12 +3,16 @@ import { fileURLToPath } from 'node:url';
 import {
   AUTODESK_SHAPED_IDS as IDS,
   MODEL_SOURCE_METHODS,
+  OssShapedBuckets,
   drain,
   writeLikeMethods,
 } from '@nexus/connectors-core/testing';
 import { describe, expect, it } from 'vitest';
 import { AUTODESK_TOKEN_URL, autodeskUrls } from '../src/endpoints.js';
-import { fakeAutodesk, makeConnector } from './fake-autodesk.js';
+import { AutodeskOssConnector } from '../src/oss/connector.js';
+import { TRANSLATE_JOB_SCOPES } from '../src/oss/translate-job.js';
+import { AutodeskSignInClient } from '../src/sign-in.js';
+import { fakeAutodesk, makeConnector, syntheticAccount } from './fake-autodesk.js';
 import {
   SYNTHETIC_LEVEL_DATA,
   SYNTHETIC_MANIFEST_BOTH,
@@ -18,7 +22,10 @@ import {
 import { makeZip } from './zip-builder.js';
 
 /**
- * P2-29, ADR 0025 decision 2: NO CALL OF THIS PACKAGE CAN WRITE TO AUTODESK OR START A CONVERSION THERE.
+ * P2-29, ADR 0025 decision 2: NO CALL OF THIS PACKAGE CAN WRITE TO AUTODESK OR START A CONVERSION THERE, with ONE
+ * exception since P2-OSS (ADR 0027): the order of a conversion of a Forge bucket file, in `src/oss/translate-job.ts`
+ * and nowhere else. That file is the only one that may name the job address, `data:write` and `x-ads-force`, and the
+ * only caller of the transport's one POST (`postJson`). No object of a bucket is ever written, moved or deleted.
  *
  * Three guards:
  * 1. a scan of the package's source: the only HTTP methods are GET and the one POST of the token exchange, and no
@@ -29,6 +36,7 @@ import { makeZip } from './zip-builder.js';
  * A new file, a new address or a new method is covered the day it is added.
  */
 
+const TRANSLATE_FILE = 'oss/translate-job.ts';
 const src = fileURLToPath(new URL('../src/', import.meta.url));
 const sources = (readdirSync(src, { recursive: true }) as string[])
   .filter((name) => name.endsWith('.ts'))
@@ -104,6 +112,10 @@ describe('the source of the package', () => {
       'http.ts',
       'index.ts',
       'mapping.ts',
+      'oss/connector.ts',
+      'oss/factory.ts',
+      'oss/keys.ts',
+      'oss/translate-job.ts',
       'shape-reader.ts',
       'shape-transform.ts',
       'sign-in.ts',
@@ -111,19 +123,54 @@ describe('the source of the package', () => {
     ]);
   });
 
-  it('names no address, scope or method that writes or starts a job, anywhere', () => {
+  it('names no address, scope or method that writes or starts a job, but in the one translate file', () => {
     const found: string[] = [];
     for (const { name, text } of sources) {
       for (const [what, pattern] of FORBIDDEN) {
         const match = pattern.exec(text);
-        if (match) found.push(`${name}: ${what} (${match[0]})`);
+        if (match) found.push(`${name}: ${what}`);
       }
     }
-    expect(found).toEqual([]);
+    expect(found.sort()).toEqual(
+      [
+        `${TRANSLATE_FILE}: a Model Derivative job address`,
+        `${TRANSLATE_FILE}: a write scope`,
+        `${TRANSLATE_FILE}: a job option`,
+      ].sort(),
+    );
+    // And there, the write scope is `data:write` only, the job option the one header, the address the one job.
+    const translate = sources.find((s) => s.name === TRANSLATE_FILE)!.text;
+    expect([...translate.matchAll(/data:(write|create|search)/gi)].map((m) => m[0])).toEqual(
+      expect.arrayContaining(['data:write']),
+    );
+    expect(translate).not.toMatch(
+      /data:(create|search)|bucket:|generateMasterViews|x-ads-derivative-format/i,
+    );
+    expect([...translate.matchAll(/https?:\/\/[^\s'"`]+/g)].map((m) => m[0])).toEqual([
+      'https://aps.autodesk.com/en/docs/model-derivative/v2/reference/http/jobs/job-POST/',
+    ]);
+    expect(translate).toMatch(
+      /TRANSLATE_JOB_URL = `\$\{AUTODESK_API_ORIGIN\}\/modelderivative\/v2\/designdata\/job`;/,
+    );
   });
 
-  it('sends GET everywhere, and POST once: the token exchange', () => {
-    expect(methodsOf(sources).sort()).toEqual(["http.ts: 'GET'", "sign-in.ts: 'POST'"]);
+  it("the transport's one POST is called from the translate file only, to the job address only", () => {
+    const callers = sources.filter(({ text }) => /\.postJson\b/.test(text)).map((s) => s.name);
+    expect(callers).toEqual([TRANSLATE_FILE]);
+    const translate = sources.find((s) => s.name === TRANSLATE_FILE)!.text;
+    expect([...translate.matchAll(/\.postJson\(/g)]).toHaveLength(1);
+    expect(translate).toMatch(/\.postJson\(\s*\{\s*url: TRANSLATE_JOB_URL,/);
+    // The bucket connector builds the translator, but never calls it: only the worker's translate step does.
+    const oss = sources.find((s) => s.name === 'oss/connector.ts')!.text;
+    expect(oss).not.toMatch(/startTranslation\(/);
+  });
+
+  it("sends GET everywhere, and POST twice: the token exchange and the transport's one POST", () => {
+    expect(methodsOf(sources).sort()).toEqual([
+      "http.ts: 'GET'",
+      "http.ts: 'POST'",
+      "sign-in.ts: 'POST'",
+    ]);
     // The POST goes to the token address, a constant, and nowhere else.
     const signIn = sources.find((s) => s.name === 'sign-in.ts')!.text;
     expect(signIn).toMatch(/this\.#fetch\(AUTODESK_TOKEN_URL,\s*\{[^}]*method: 'POST'/s);
@@ -169,9 +216,11 @@ describe('every address the package can build is a known read address', () => {
     /^https:\/\/developer\.api\.autodesk\.com\/data\/v1\/projects\/[^/]+\/items\/[^/]+\/versions\?page%5Bnumber%5D=\d+&page%5Blimit%5D=\d+$/,
     /^https:\/\/developer\.api\.autodesk\.com\/data\/v1\/projects\/[^/]+\/versions\/[^/]+$/,
     /^https:\/\/developer\.api\.autodesk\.com\/oss\/v2\/buckets\/[^/]+\/objects\/[^/]+\/signeds3download$/,
-    /^https:\/\/developer\.api\.autodesk\.com\/oss\/v2\/buckets\/[^/]+\/objects\?limit=\d+$/,
     /^https:\/\/developer\.api\.autodesk\.com\/modelderivative\/v2\/designdata\/[^/]+\/manifest$/,
     /^https:\/\/developer\.api\.autodesk\.com\/modelderivative\/v2\/designdata\/[^/]+\/manifest\/[^/]+\/signedcookies$/,
+    // A page of a bucket's list (the bucket source of P2-OSS and `pnpm keys:check`), and one object's details.
+    /^https:\/\/developer\.api\.autodesk\.com\/oss\/v2\/buckets\/[^/]+\/objects\?limit=\d+(&beginsWith=[^&#/]+)?(&startAt=[^&#/]+)?$/,
+    /^https:\/\/developer\.api\.autodesk\.com\/oss\/v2\/buckets\/[^/]+\/objects\/[^/]+\/details\?with=lastModifiedDate$/,
   ];
 
   it('each builder gives one of them, also for an id that tries to leave its place', () => {
@@ -184,10 +233,17 @@ describe('every address the package can build is a known read address', () => {
       itemVersions: autodeskUrls.itemVersions(hostile, hostile, 0, 200),
       version: autodeskUrls.version(hostile, hostile),
       storedFileAddress: autodeskUrls.storedFileAddress(hostile, hostile),
-      bucketObjects: autodeskUrls.bucketObjects(hostile, 100),
       manifest: autodeskUrls.manifest(hostile),
       derivativeAddress: autodeskUrls.derivativeAddress(hostile, hostile),
+      bucketObjects: autodeskUrls.bucketObjects(hostile, 100, {
+        beginsWith: hostile,
+        startAt: hostile,
+      }),
+      objectDetails: autodeskUrls.objectDetails(hostile, hostile),
     };
+    // The page limit is clamped to what the page allows, and the plain form (the key check's) is a read address too.
+    expect(autodeskUrls.bucketObjects('b-1', 1000)).toMatch(/\?limit=100$/);
+    expect(autodeskUrls.bucketObjects('b-1', 0)).toMatch(/\?limit=1$/);
     // A builder that is added without a line here fails the type of `built`; one with no read address fails below.
     expect(Object.keys(built).sort()).toEqual(Object.keys(autodeskUrls).sort());
     for (const [name, url] of Object.entries(built)) {
@@ -230,6 +286,9 @@ describe('what the connector really sends', () => {
         'readDerivativeFile',
         'nothingOf',
         'call',
+        // P2-OSS: the stored-file read of `downloadVersion`, shared with the bucket connector (both GETs).
+        'downloadStoredObject',
+        'streamStoredFile',
         // Sends nothing: it changes how long a later read may wait for room in the request budget (P2-28).
         'setMaxBudgetWaitMs',
         'viewableRef',
@@ -292,6 +351,85 @@ describe('what the connector really sends', () => {
     for (const call of fake.calls) {
       if (call.method === 'GET') expect(call.body, call.path).toBeUndefined();
       expect(call.path, call.path).not.toMatch(/\/job\b|\/references\b|\/commands\b|\/storage\b/);
+    }
+  });
+});
+
+describe('what the Forge bucket connector really sends (P2-OSS)', () => {
+  const BUCKET = 'synthetic-models';
+
+  it('has only read methods; the translator is a separate object', () => {
+    const fake = new OssShapedBuckets({ buckets: [BUCKET] });
+    const connector = new AutodeskOssConnector({
+      signIn: new AutodeskSignInClient({ serviceAccount: syntheticAccount(), fetch: fake.fetch }),
+      buckets: [BUCKET],
+      fetch: fake.fetch,
+    });
+    expect(writeLikeMethods(connector)).toEqual([]);
+    const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(connector)).filter(
+      (name) => name !== 'constructor',
+    );
+    expect(methods.sort()).toEqual(
+      [
+        ...MODEL_SOURCE_METHODS,
+        'listingNotShown',
+        'readManifest',
+        'readLevelData',
+        'readOutline',
+        'readVersionDetail',
+        'viewableRef',
+        'objectRef',
+        'listBucket',
+        'call',
+        'setMaxBudgetWaitMs',
+      ].sort(),
+    );
+  });
+
+  it('runs every read and sends only GETs and data:read token requests, even on a worker client with job scopes', async () => {
+    const fake = new OssShapedBuckets({ buckets: [BUCKET] });
+    const objectId = fake.put(BUCKET, 'JOB-A/Tower/Tower.rvt', 'tower');
+    fake.put(BUCKET, 'JOB-A/Villa.rvt', 'villa');
+    fake.put(BUCKET, 'Loose.rvt', 'no job number');
+    const connector = new AutodeskOssConnector({
+      signIn: new AutodeskSignInClient({
+        serviceAccount: syntheticAccount(),
+        fetch: fake.fetch,
+        jobScopes: TRANSLATE_JOB_SCOPES,
+      }),
+      buckets: [BUCKET],
+      region: 'EMEA',
+      fetch: fake.fetch,
+    });
+    const project = { externalId: `${BUCKET}/JOB-A`, hubExternalId: BUCKET, region: 'EMEA' };
+    await connector.health();
+    await drain(connector.listProjects());
+    await drain(connector.walkFolders(project));
+    const [version] = (await connector.listVersions({ externalId: objectId, project })).versions;
+    const ref = { externalId: version!.externalId, project };
+    await drain(
+      (await connector.downloadVersion(ref, { maxBytes: 1000 })) as AsyncIterable<unknown>,
+    );
+    // Never converted: the place where a careless reader would order a conversion.
+    await connector.readManifest(ref);
+    await connector.readVersionDetail(ref);
+    await connector.readLevelData(ref);
+    await connector.readOutline(ref);
+    fake.converted(objectId);
+    await connector.readManifest(ref);
+    await connector.readLevelData(ref);
+    connector.viewableRef(ref);
+
+    expect(fake.calls.filter((c) => c.redirect !== 'error').map((c) => c.url)).toEqual([]);
+    const notGet = fake.calls.filter((c) => c.method !== 'GET');
+    expect(new Set(notGet.map((c) => c.url))).toEqual(new Set([AUTODESK_TOKEN_URL]));
+    for (const call of notGet) {
+      expect(new URLSearchParams(call.body).get('scope')).toBe('data:read');
+    }
+    expect(fake.jobs).toEqual([]);
+    for (const call of fake.calls) {
+      if (call.method === 'GET') expect(call.body, call.path).toBeUndefined();
+      expect(call.path, call.path).not.toMatch(/\/job\b|signeds3upload|\/copyto\/|\/references\b/);
     }
   });
 });

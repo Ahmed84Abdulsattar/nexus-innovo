@@ -654,6 +654,7 @@ describe('the manifest: what Forma has already converted', () => {
       progress: 'complete',
       region: 'EMEA',
       outputTypes: ['svf2', 'thumbnail'],
+      readyOutputTypes: ['svf2', 'thumbnail'],
       viewables: [
         {
           guid: 'syn-3d-guid',

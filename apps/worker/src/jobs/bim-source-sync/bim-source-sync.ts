@@ -461,8 +461,12 @@ export async function runBimSourceSync(
   // ---- 1. the project list (daily) -------------------------------------------------------------------------
 
   const slot = new Date(latestWalkSlot(startedAt.getTime(), settings.walkHourLocal));
+  // P2-OSS: a source whose listing is cheap lists (and walks, below) at every run (`ModelSource.readEveryRun`).
+  const everyRun = deps.source.readEveryRun === true;
   const listDue =
-    cursor.projectsListedAt === undefined || Date.parse(cursor.projectsListedAt) < slot.getTime();
+    everyRun ||
+    cursor.projectsListedAt === undefined ||
+    Date.parse(cursor.projectsListedAt) < slot.getTime();
 
   const listProjects = async (): Promise<void> => {
     const stored = new Map<string, StoredSourceProject>(
@@ -924,7 +928,9 @@ export async function runBimSourceSync(
   };
 
   if (!mustStop('walks')) {
-    const linkedBefore = new Date(startedAt.getTime() - settings.linkedWalkHours * 3_600_000);
+    const linkedBefore = everyRun
+      ? startedAt
+      : new Date(startedAt.getTime() - settings.linkedWalkHours * 3_600_000);
     const due = await store.dueProjects(slot, linkedBefore);
     details.walks.due = due.length;
     let ended = 0;

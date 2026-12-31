@@ -19,6 +19,13 @@ const orNull = <T extends z.ZodType>(schema: T) => z.union([schema, z.null()]);
 export const AUTODESK_SOURCE_SYSTEM = 'autodesk_forma';
 
 /**
+ * `core.source_system.code` of the second model source: Revit models uploaded to Forge (Autodesk Platform Services
+ * object storage) buckets (P2-OSS, ADR 0027, migration 0041). Equal to the connector's `AUTODESK_OSS_SOURCE_SYSTEM`
+ * (checked in `apps/worker/test/p2-oss-config.test.ts`).
+ */
+export const AUTODESK_OSS_SOURCE_SYSTEM = 'autodesk_oss';
+
+/**
  * `core.source_system.code` of the BIM model registry (migration 0028): the buildings, levels and zones that Nexus
  * takes from a model carry it. Its rows come from a model, never from a site of a source.
  */
@@ -34,6 +41,7 @@ export const BIM_REGISTRY_SOURCE_SYSTEM = 'bim';
 export const MODEL_SOURCE_SYSTEMS: readonly string[] = [
   BIM_REGISTRY_SOURCE_SYSTEM,
   AUTODESK_SOURCE_SYSTEM,
+  AUTODESK_OSS_SOURCE_SYSTEM,
 ];
 
 /** Whether a project can be linked by hand to a site of this source (Q723): every source but the model ones. */
@@ -64,7 +72,15 @@ export const syncRunJobSchema = z.enum(SYNC_RUN_JOBS);
 export const INTEGRATION_HEALTH_JOBS: Readonly<Record<string, readonly SyncRunJob[]>> = {
   datoms: ['catalogue_sync', 'asset_state', 'live_poll', 'rollup', 'maintenance', 'events_sync'],
   [AUTODESK_SOURCE_SYSTEM]: ['bim_source_sync'],
+  // P2-OSS: the same job, run once per model source; each source's rows carry its own code.
+  [AUTODESK_OSS_SOURCE_SYSTEM]: ['bim_source_sync'],
 };
+
+/**
+ * The jobs whose `sync_run` rows carry the code of the source they ran for (P2-OSS): one job, one run per model
+ * source. For them the source of a row is the source asked about, when that source lists the job.
+ */
+export const PER_SOURCE_JOBS: readonly SyncRunJob[] = ['bim_source_sync'];
 
 /**
  * The source systems whose calls the worker records in `integration.api_call` (the DATOMS budget tracker, ADR 0005).
@@ -186,6 +202,17 @@ export const integrationRunsQuerySchema = z.object({
     .max(512)
     .optional()
     .describe('Opaque; copy `nextCursor` from the last page.'),
+  /**
+   * P2-OSS: the source whose runs are listed, for a job that runs once per model source (`bim_source_sync`: Forma
+   * or the Forge buckets). Left out: the job's first source (`autodesk_forma`), as before. Ignored for other jobs.
+   */
+  sourceSystem: z
+    .string()
+    .regex(/^[a-z][a-z0-9_]{0,59}$/)
+    .optional()
+    .describe(
+      'For bim_source_sync: the model source (autodesk_forma or autodesk_oss). Default autodesk_forma.',
+    ),
 });
 export type IntegrationRunsQuery = z.infer<typeof integrationRunsQuerySchema>;
 export const integrationRunPageSchema = pageSchema(integrationRunSchema);

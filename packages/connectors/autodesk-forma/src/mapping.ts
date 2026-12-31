@@ -317,6 +317,11 @@ export interface AutodeskManifest {
   region?: string;
   /** `outputType` of every derivative, as reported. */
   outputTypes: string[];
+  /**
+   * P2-OSS review: `outputType` of each derivative whose OWN `status` is `success`, as reported. The manifest's
+   * status can be `success` while one derivative is not; the bucket source counts a copy as ready only by this.
+   */
+  readyOutputTypes?: string[];
   /** The 2D and 3D viewables, each once. */
   viewables: AutodeskViewable[];
   /** The derivative `urn` of `AECModelData.json` (the level data), when the manifest lists it. */
@@ -339,9 +344,17 @@ function childrenOf(node: Record<string, unknown>): Record<string, unknown>[] {
 /** Maps a manifest answer. `body` undefined: there is no manifest. */
 export function mapManifest(body: unknown, encodedUrn: string): AutodeskManifest {
   if (!isRecord(body)) {
-    return { exists: false, encodedUrn, outputTypes: [], viewables: [], invalidRows: 0 };
+    return {
+      exists: false,
+      encodedUrn,
+      outputTypes: [],
+      readyOutputTypes: [],
+      viewables: [],
+      invalidRows: 0,
+    };
   }
   const outputTypes: string[] = [];
+  const readyOutputTypes: string[] = [];
   const viewables = new Map<string, AutodeskViewable>();
   let levelDataUrn: string | undefined;
   let invalidRows = 0;
@@ -405,6 +418,13 @@ export function mapManifest(body: unknown, encodedUrn: string): AutodeskManifest
     : []) {
     const outputType = text(derivative.outputType);
     if (outputType !== undefined && !outputTypes.includes(outputType)) outputTypes.push(outputType);
+    if (
+      outputType !== undefined &&
+      text(derivative.status) === MANIFEST_STATE_DONE &&
+      !readyOutputTypes.includes(outputType)
+    ) {
+      readyOutputTypes.push(outputType);
+    }
     for (const child of childrenOf(derivative)) visit(child, outputType, 0);
   }
   const state = text(body.status);
@@ -417,6 +437,7 @@ export function mapManifest(body: unknown, encodedUrn: string): AutodeskManifest
     ...(progress !== undefined ? { progress } : {}),
     ...(region !== undefined ? { region } : {}),
     outputTypes,
+    readyOutputTypes,
     viewables: [...viewables.values()],
     ...(levelDataUrn !== undefined ? { levelDataUrn } : {}),
     invalidRows,

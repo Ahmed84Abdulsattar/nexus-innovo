@@ -2600,6 +2600,16 @@
               "maxLength": 512,
               "type": "string"
             }
+          },
+          {
+            "name": "sourceSystem",
+            "required": false,
+            "in": "query",
+            "description": "For bim_source_sync: the model source (autodesk_forma or autodesk_oss). Default autodesk_forma.",
+            "schema": {
+              "pattern": "^[a-z][a-z0-9_]{0,59}$",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -11620,13 +11630,23 @@
                                           "no_view_for_level",
                                           "several_views_for_level",
                                           "unknown_level",
-                                          "no_project_point"
+                                          "no_project_point",
+                                          "object_key_no_job_number",
+                                          "object_key_not_in_layout",
+                                          "object_key_not_scopable",
+                                          "several_models_for_building",
+                                          "bucket_not_readable",
+                                          "translation_failed"
                                         ]
                                       },
                                       "count": {
                                         "type": "integer",
                                         "minimum": 1,
                                         "maximum": 9007199254740991
+                                      },
+                                      "sourceState": {
+                                        "type": "string",
+                                        "pattern": "^[A-Za-z0-9_.-]{1,100}$"
                                       }
                                     },
                                     "required": [
@@ -11961,13 +11981,23 @@
                                   "no_view_for_level",
                                   "several_views_for_level",
                                   "unknown_level",
-                                  "no_project_point"
+                                  "no_project_point",
+                                  "object_key_no_job_number",
+                                  "object_key_not_in_layout",
+                                  "object_key_not_scopable",
+                                  "several_models_for_building",
+                                  "bucket_not_readable",
+                                  "translation_failed"
                                 ]
                               },
                               "count": {
                                 "type": "integer",
                                 "minimum": 1,
                                 "maximum": 9007199254740991
+                              },
+                              "sourceState": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_.-]{1,100}$"
                               }
                             },
                             "required": [
@@ -12549,13 +12579,23 @@
                                   "no_view_for_level",
                                   "several_views_for_level",
                                   "unknown_level",
-                                  "no_project_point"
+                                  "no_project_point",
+                                  "object_key_no_job_number",
+                                  "object_key_not_in_layout",
+                                  "object_key_not_scopable",
+                                  "several_models_for_building",
+                                  "bucket_not_readable",
+                                  "translation_failed"
                                 ]
                               },
                               "count": {
                                 "type": "integer",
                                 "minimum": 1,
                                 "maximum": 9007199254740991
+                              },
+                              "sourceState": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_.-]{1,100}$"
                               }
                             },
                             "required": [
