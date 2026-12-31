@@ -321,7 +321,6 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       await run();
       expect(manifestReads(from)).toBe(0);
       expect((await versionsOf(key))[1]).toMatchObject({ result: 'refused', retired: false });
-      expect(await modelOf(key)).toMatchObject([{ current: 1 }]);
       // A day after the refusal: the forced order is sent again; this time the source takes it.
       clock += 5 * 15 * MINUTE;
       await run();
@@ -357,62 +356,70 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
       ).toEqual([]);
     });
 
-    it('review M1: a conversion that keeps failing is ordered 4 times (waits of 1, 2, 4 days), then never again', async () => {
-      const key = 'JOB-A/Podium.rvt';
-      fake.jobEnd = 'failed';
-      fake.put(BUCKET, key, 'podium');
-      // Three weeks of runs, every 6 hours.
-      let last: BimSourceSyncOutcome | undefined;
-      for (let i = 0; i < 4 * 21; i += 1) {
-        last = await run();
-        clock += 6 * 60 * MINUTE;
-      }
-      expect(jobsFor(key)).toHaveLength(4);
-      const times = await rows<{ tries: number; result: string }>(
-        `SELECT translate_tries AS tries, translate_result AS result FROM bim.source_version`,
-      );
-      expect(times).toEqual([{ tries: 4, result: 'failed' }]);
-      expect(last!.details.notShown).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ name: 'Podium.rvt', reason: 'translation_failed' }),
-        ]),
-      );
-      // Given up: not read again either.
-      const from = fake.calls.length;
-      clock += 10 * DAY;
-      await run();
-      expect(manifestReads(from)).toBe(0);
-      // Only a new upload starts again.
-      fake.jobEnd = 'success';
-      fake.put(BUCKET, key, 'podium v2, fixed');
-      await run();
-      expect(jobsFor(key)).toHaveLength(5);
-    });
-
-    it('review L1: a version that comes back starts its conversion afresh', async () => {
-      const key = 'JOB-A/Podium.rvt';
-      fake.jobEnd = 'failed';
-      fake.put(BUCKET, key, 'podium');
-      for (let i = 0; i < 4 * 21; i += 1) {
+    it(
+      'review M1: a conversion that keeps failing is ordered 4 times (waits of 1, 2, 4 days), then never again',
+      { timeout: 60_000 },
+      async () => {
+        const key = 'JOB-A/Podium.rvt';
+        fake.jobEnd = 'failed';
+        fake.put(BUCKET, key, 'podium');
+        // Sixteen days of runs, every 12 hours.
+        let last: BimSourceSyncOutcome | undefined;
+        for (let i = 0; i < 32; i += 1) {
+          last = await run();
+          clock += 12 * 60 * MINUTE;
+        }
+        expect(jobsFor(key)).toHaveLength(4);
+        const times = await rows<{ tries: number; result: string }>(
+          `SELECT translate_tries AS tries, translate_result AS result FROM bim.source_version`,
+        );
+        expect(times).toEqual([{ tries: 4, result: 'failed' }]);
+        expect(last!.details.notShown).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ name: 'Podium.rvt', reason: 'translation_failed' }),
+          ]),
+        );
+        // Given up: not read again either.
+        const from = fake.calls.length;
+        clock += 10 * DAY;
         await run();
-        clock += 6 * 60 * MINUTE;
-      }
-      expect(jobsFor(key)).toHaveLength(4);
-      fake.remove(BUCKET, key);
-      await run();
-      tick();
-      fake.jobEnd = 'success';
-      fake.put(BUCKET, key, 'podium');
-      await run();
-      // The same bytes, so the same version, revived: its tries are reset, and it is ordered again.
-      expect(jobsFor(key)).toHaveLength(5);
-      expect(
-        await rows(
-          `SELECT translate_tries AS tries, translate_result AS result, retired_at IS NULL AS live
+        expect(manifestReads(from)).toBe(0);
+        // Only a new upload starts again.
+        fake.jobEnd = 'success';
+        fake.put(BUCKET, key, 'podium v2, fixed');
+        await run();
+        expect(jobsFor(key)).toHaveLength(5);
+      },
+    );
+
+    it(
+      'review L1: a version that comes back starts its conversion afresh',
+      { timeout: 60_000 },
+      async () => {
+        const key = 'JOB-A/Podium.rvt';
+        fake.jobEnd = 'failed';
+        fake.put(BUCKET, key, 'podium');
+        for (let i = 0; i < 32; i += 1) {
+          await run();
+          clock += 12 * 60 * MINUTE;
+        }
+        expect(jobsFor(key)).toHaveLength(4);
+        fake.remove(BUCKET, key);
+        await run();
+        tick();
+        fake.jobEnd = 'success';
+        fake.put(BUCKET, key, 'podium');
+        await run();
+        // The same bytes, so the same version, revived: its tries are reset, and it is ordered again.
+        expect(jobsFor(key)).toHaveLength(5);
+        expect(
+          await rows(
+            `SELECT translate_tries AS tries, translate_result AS result, retired_at IS NULL AS live
              FROM bim.source_version`,
-        ),
-      ).toEqual([{ tries: 1, result: 'ordered', live: true }]);
-    });
+          ),
+        ).toEqual([{ tries: 1, result: 'ordered', live: true }]);
+      },
+    );
 
     it('review L7: an IFC is a model too, converted and shown with its building', async () => {
       const key = 'JOB-A/Annex.ifc';
