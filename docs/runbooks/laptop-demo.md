@@ -223,7 +223,7 @@ The real-content mode is ready. It waits for the keys (Q357) and for the answers
   - the worker, which then runs the production model sync against Forma: link, track, levels and plans, model sync, and the shape fill only with `AUTODESK_SHAPE_READER_ENABLED=true` (keep it `false` until the spike P2-41a, Q764). There are no rooms yet: no room reader exists (Q506);
   - the API, which needs them for the model viewer.
 - **The kill switch is honoured:** with `core.source_system.enabled` false for `autodesk_forma` (Q717), the sync makes no call, and the start says so.
-- **At the end it reports the first model-source run:** the start waits for that run (up to 600 s, `DEMO_REAL_SYNC_WAIT_SECONDS`) and prints its status and **how many calls it made to Autodesk**. Compare that count once with the Autodesk application's own usage for the same minutes (Q527).
+- **At the end it reports the first model-source run:** the start waits for that run (up to 600 s, `DEMO_REAL_SYNC_WAIT_SECONDS`) and prints its status and **how many calls it made to Autodesk**. Compare that count once with the Autodesk application's own usage for the same minutes (Q527). First add the key check's own calls: the start prints them before the build ends, as the line `autodesk calls: N of at most 24`.
 
 ### 16.2 The day the keys arrive
 

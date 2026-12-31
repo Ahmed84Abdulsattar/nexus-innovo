@@ -76,12 +76,14 @@ async function main() {
         'powershell -ExecutionPolicy Bypass -File scripts/pg-local.ps1 start (or docker compose up -d)',
     ]);
   }
-  if (config.liveDatoms) await liveDatomsGate(config);
 
   const envs = childEnvs(config);
   if (!skipBuild) buildPackages(envs);
   // The keys first (Q836): a key that does not work stops the start before anything is created or started.
   if (config.mode === 'real') await demoKeysCheck(config);
+  // Then live DATOMS (Q833): the scan and the typed confirmation come last before the database, so a confirmation is
+  // never typed in vain before a long build or an Autodesk FAIL.
+  if (config.liveDatoms) await liveDatomsGate(config);
   const created = await ensureDatabase(config);
   console.log(`\n[demo] database ${config.database}: ${created ? 'created' : 'already there'}`);
   // Its mark says which content it was made for: synthetic and real never share a database (Q830).

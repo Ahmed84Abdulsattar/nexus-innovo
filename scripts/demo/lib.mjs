@@ -1269,9 +1269,10 @@ export async function confirmLiveDatoms(config, { others, ask, isTTY = process.s
  * `pnpm keys:check autodesk` (P2-KEYS-CHECK, Q810) on the keys of `.env.demo`, at the start of demo:start --real
  * (Q836): read-only, at most CALL_CAPS.autodesk calls, names printed and never a value. Any FAIL stops the start
  * before anything is created or started. The key check gets only the Autodesk names (never the DATOMS key: its live
- * calls need their own confirmation, `pnpm keys:check datoms`). `run` is for the tests: (deps) => exit code.
+ * calls need their own confirmation, `pnpm keys:check datoms`). `run` and `fetch` are for the tests: (deps) => exit
+ * code, and the transport (default: the global fetch).
  */
-export async function demoKeysCheck(config, { run, log = console.log } = {}) {
+export async function demoKeysCheck(config, { run, fetch = globalThis.fetch, log = console.log } = {}) {
   const env = {
     ...config.secrets.autodesk,
     ...(config.viewerTokenChoice ? { AUTODESK_VIEWER_TOKEN_CHOICE: config.viewerTokenChoice } : {}),
@@ -1292,7 +1293,7 @@ export async function demoKeysCheck(config, { run, log = console.log } = {}) {
   try {
     code = await runner({
       env,
-      fetch: globalThis.fetch,
+      fetch,
       write: (line) => log(line),
       confirm: async () => false,
       now: Date.now,
@@ -1300,7 +1301,7 @@ export async function demoKeysCheck(config, { run, log = console.log } = {}) {
     });
   } catch (error) {
     throw new DemoRefusal([
-      `pnpm keys:check autodesk could not run (${typeof error?.code === 'string' ? error.code : (error?.name ?? 'error')}); start without --skip-build, so the packages it runs are built`,
+      `pnpm keys:check autodesk could not run (${typeof error?.code === 'string' && /^[A-Za-z0-9_]{1,32}$/.test(error.code) ? error.code : 'error'}); start without --skip-build, so the packages it runs are built`,
     ]);
   }
   if (code !== 0) {

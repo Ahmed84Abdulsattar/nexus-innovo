@@ -956,6 +956,36 @@ test('demo:start --real runs pnpm keys:check autodesk on the keys of .env.demo f
     }),
     /could not run \(ERR_MODULE_NOT_FOUND\); start without --skip-build/,
   );
+  // A code that is not a plain code (it could carry text from outside) is not printed.
+  await assert.rejects(
+    demoKeysCheck(config, {
+      run: async () => {
+        throw Object.assign(new Error('x'), { code: `${KEY} with spaces` });
+      },
+      log: () => {},
+    }),
+    (e) => {
+      assert.match(e.lines[0], /could not run \(error\)/);
+      assert.ok(!e.lines[0].includes(KEY));
+      return true;
+    },
+  );
   // The key check the start imports is where it says.
   for (const path of ['../keys/lib.mjs', '../keys/autodesk.mjs']) assert.ok(existsSync(new URL(path, import.meta.url)), path);
+});
+
+test('demo:start: the key check, then the live-DATOMS gate, after the build and before the database (review L2)', () => {
+  const start = readFileSync(new URL('./start.mjs', import.meta.url), 'utf8');
+  const at = (text) => {
+    const i = start.indexOf(text);
+    assert.ok(i >= 0, text);
+    return i;
+  };
+  const order = [
+    'buildPackages(envs)',
+    'await demoKeysCheck(config)',
+    'await liveDatomsGate(config)',
+    'await ensureDatabase(config)',
+  ].map(at);
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
 });
