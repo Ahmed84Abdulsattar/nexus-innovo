@@ -253,6 +253,9 @@ nexus/
 │       │                             #   entry point (pnpm demo:start | demo:reset, nexus_demo only). A test folder: never in an image or an app.
 │       │                             #   The one import across apps: apps/api/test/p2-24-demo-content-db.test.ts imports synthetic-demo-content.ts
 │       │                             #   from here (a test importing a test helper, so the DB test runs the same content the demo loads)
+│       │                             #   P2-25-PREP (Q834): real-run-summary.ts and its entry real-run-report.ts, the call count demo:start --real
+│       │                             #   prints. Their DB test (test/p2-25-prep-real-demo-db.test.ts) imports the Autodesk test kit's fake HTTP
+│       │                             #   from packages/connectors/autodesk-forma/test/fake-autodesk.ts (a test importing a test helper)
 │       └── src/
 │           ├── main.ts
 │           ├── worker.module.ts

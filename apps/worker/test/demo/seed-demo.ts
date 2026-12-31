@@ -18,7 +18,8 @@ async function main(): Promise<void> {
   if (!url) throw new Error('WORKER_DATABASE_URL is not set.');
   const parsed = new URL(url);
   const database = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
-  if (!DEMO_DATABASE.test(database)) {
+  // Never into the real-content database (P2-25-PREP, Q830): synthetic and real content never mix.
+  if (!DEMO_DATABASE.test(database) || /^nexus_demo_real(?:_|$)/.test(database)) {
     throw new Error(
       'The demo content goes into a demo database only (nexus_demo); this one is not.',
     );
