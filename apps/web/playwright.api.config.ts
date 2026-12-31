@@ -70,7 +70,9 @@ export default defineConfig({
   workers: 1,
   fullyParallel: false,
   expect: { timeout: 60_000 },
-  use: { baseURL: origin, trace: 'off', video: 'off' },
+  // Reduced motion (UI-01): pages and panels enter at once, so axe never measures text mid-fade. The motion itself is
+  // checked with motion on by e2e/motion.spec.ts.
+  use: { baseURL: origin, trace: 'off', video: 'off', reducedMotion: 'reduce' },
   webServer: dbReady
     ? [
         {

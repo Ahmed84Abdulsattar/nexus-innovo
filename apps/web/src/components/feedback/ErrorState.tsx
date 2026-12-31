@@ -46,8 +46,8 @@ export function ErrorState({
         ) : null}
         {showRetry ? (
           <div className="mt-3">
-            <Button variant="secondary" onClick={onRetry} disabled={retrying}>
-              {retrying ? 'Retrying…' : 'Try again'}
+            <Button variant="secondary" onClick={onRetry} busy={retrying} busyLabel="Retrying…">
+              Try again
             </Button>
           </div>
         ) : null}

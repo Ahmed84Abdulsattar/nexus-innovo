@@ -11,7 +11,9 @@ const origin = `http://localhost:${port}`;
 export default defineConfig({
   testDir: './e2e-nav',
   outputDir: './e2e-nav/results',
-  use: { baseURL: origin, trace: 'off', video: 'off' },
+  // Reduced motion (UI-01): pages and panels enter at once, so axe never measures text mid-fade. The motion itself is
+  // checked with motion on by e2e/motion.spec.ts.
+  use: { baseURL: origin, trace: 'off', video: 'off', reducedMotion: 'reduce' },
   webServer: {
     command: `pnpm exec vite --port ${port}`,
     env: { VITE_AUTH_MODE: 'dev', VITE_USE_MOCKS: 'false' },
