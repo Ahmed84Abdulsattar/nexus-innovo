@@ -2,6 +2,7 @@ import {
   AutodeskOssConnector,
   AutodeskSignInClient,
   TRANSLATE_JOB_SCOPES,
+  createAutodeskRequestBudget,
 } from '@nexus/connectors-autodesk-forma';
 import {
   OSS_FAKE_JOB_URL,
@@ -151,6 +152,8 @@ describe.skipIf(testDatabaseAdminUrl === undefined)(
         region: 'EMEA',
         fetch: fake.fetch,
         sleep: () => Promise.resolve(),
+        // The budget on the test's clock: weeks of runs in a second must not wait for real minutes of room.
+        budget: createAutodeskRequestBudget({ now: () => clock }),
       });
       memory = { budgetRestored: false };
     });
